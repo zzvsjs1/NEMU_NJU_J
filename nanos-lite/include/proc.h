@@ -3,17 +3,18 @@
 
 #include <common.h>
 #include <memory.h>
+#include <fs.h>
 
 #define STACK_SIZE (8 * PGSIZE)
 
 enum
 {
-    MAX_NR_PROC = 4,
+    MAX_NR_PROC = 20,
     NR_FOREGROUND_PROC = 3,
     HELLO_PROC = 3,
 };
 
-typedef union
+union PCB
 {
     /*
      * The union gives each PCB one page-aligned kernel stack and lets the process
@@ -28,8 +29,22 @@ typedef union
         AddrSpace as;
         // we do not free memory, so use `max_brk' to determine when to call _map()
         uintptr_t max_brk;
+        FsProcess files;
+
+        /* mmap metadata and its object references belong to this process. */
+        NanosMapping mappings[NANOS_MAX_MAPPINGS];
+
+        /* pid identifies the process; parent_pid links wait and orphan handling. */
+        int pid;
+        int parent_pid;
+
+        /* Forked children inherit the foreground scheduling group. */
+        int group;
+        int exit_status;
+        bool used;
+        bool zombie;
     };
-} PCB;
+};
 
 extern PCB *current;
 
@@ -43,5 +58,10 @@ bool switch_fg_pcb(int index);
  */
 int current_pcb_index(void);
 int foreground_pcb_index(void);
+
+int proc_fork(Context *context);
+int proc_waitpid(int pid, int *status, int options);
+void proc_exit(int status);
+int proc_exec(const char *filename, char *const argv[], char *const envp[]);
 
 #endif

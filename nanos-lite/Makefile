@@ -2,6 +2,34 @@ HAS_NAVY = 1
 RAMDISK_FILE = build/ramdisk.img
 NANOS_INIT ?= games
 
+# NWM and its regression workloads share the same process/IPC implementation.
+# Keep image selection explicit so the default games image remains available.
+ifneq ($(filter nwm nwm-smoke,$(NANOS_INIT)),)
+CFLAGS += -DNANOS_NWM_MODE
+NAVY_APPS := nwm nterm
+NAVY_TESTS :=
+ifeq ($(NANOS_INIT),nwm-smoke)
+CFLAGS += -DNANOS_NWM_SMOKE
+NAVY_APPS := nwm
+NAVY_TESTS := nwm-client-test
+endif
+NAVY_UPDATE_APP_ARGS += APPS="$(NAVY_APPS)" TESTS="$(NAVY_TESTS)"
+else ifneq ($(NANOS_INIT),games)
+CFLAGS += -DNANOS_SINGLE_APP=\"$(NANOS_INIT)\"
+NAVY_APPS ?=
+NAVY_TESTS ?= $(NANOS_INIT)
+NAVY_UPDATE_APP_ARGS += APPS="$(NAVY_APPS)" TESTS="$(NAVY_TESTS)"
+endif
+
+ifeq ($(STRACE),1)
+CFLAGS += -DSTRACE
+endif
+
+# Every paged MIPS framebuffer needs the direct-mapped DMA bounce buffer.
+ifeq ($(ARCH),mips32-nemu)
+CFLAGS += -DNANOS_INIT_MIPS32_PA4
+endif
+
 # The multiprogram games workload is specific to MIPS32. Other architectures
 # keep their existing game image and process layout unchanged.
 ifeq ($(ARCH),mips32-nemu)

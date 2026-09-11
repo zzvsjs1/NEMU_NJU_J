@@ -68,6 +68,9 @@ endif
 ### Files to be linked: object files (`.o`) and libraries (`.a`)
 OBJS      = $(addprefix $(DST_DIR)/, $(addsuffix .o, $(basename $(SRCS))))
 LIBS     := $(sort $(LIBS)) # lazy evaluation ("=") causes infinite recursions
+# libos supplies working POSIX entry points such as fcntl.  Resolve these before
+# the pinned newlib archive can select its optional ENOSYS fallback objects.
+LIBS     := $(filter libos,$(LIBS)) $(filter-out libos,$(LIBS))
 LINKAGE   = $(OBJS)  # library archives are added by LIB_TEMPLATE below
 
 ## 3. General Compilation Flags

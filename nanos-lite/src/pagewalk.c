@@ -17,8 +17,11 @@
 #define PTE_RWX (PTE_R | PTE_W | PTE_X)
 #define PTE_PPN_SHIFT 10u
 #define X86_PTE_P ((uintptr_t)1u << 0)
+#define X86_PTE_W ((uintptr_t)1u << 1)
+#define X86_PTE_U ((uintptr_t)1u << 2)
 #define X86_PTE_ADDR_MASK (~(PAGE_SIZE - 1u))
 #define MIPS32_PTE_V ((uintptr_t)1u << 1)
+#define MIPS32_PTE_D ((uintptr_t)1u << 2)
 #define MIPS32_PTE_ADDR_MASK ((uintptr_t)0xfffff000u)
 
 #if defined(__ISA_MIPS32__) || defined(NANOS_PAGEWALK_MIPS32)
@@ -87,6 +90,25 @@ static int pte_is_valid(NanosPte pte)
 #endif
 }
 
+static int pte_is_owned_user_entry(NanosPte pte)
+{
+    if (!pte_is_valid(pte))
+    {
+        return 0;
+    }
+
+#if defined(__ISA_X86__)
+    /* protect() borrows supervisor kernel subtrees, including MMIO inside
+     * the advertised user interval. AM sets U on private user directories
+     * and leaves, so ownership needs this bit as well as the address range.
+     * Reject a supervisor directory before touching any of its descendants.
+     */
+    return (pte & X86_PTE_U) != 0;
+#else
+    return 1;
+#endif
+}
+
 #if defined(__ISA_X86__) || defined(NANOS_PAGEWALK_IS_MIPS32)
 /* x86 marks both directory and leaf entries present with bit 0. MIPS likewise
  * permits a read-only leaf to contain only the same V bit as a directory entry.
@@ -136,4 +158,249 @@ void *nanos_pagewalk_lookup_page(void *root, uintptr_t vaddr)
     }
 
     return NULL;
+}
+
+static int pte_leaf_at_level(NanosPte pte, int level)
+{
+#if defined(__ISA_X86__) || defined(NANOS_PAGEWALK_IS_MIPS32)
+    (void)pte;
+    return level == 0;
+#else
+    if (pte_is_leaf(pte))
+    {
+        /* AM creates only base pages. Refuse to reinterpret a superpage as a
+         * table: doing so would corrupt application data during destruction.
+         */
+        assert(level == 0);
+        return 1;
+    }
+
+    return 0;
+#endif
+}
+
+static int pte_protection(NanosPte pte)
+{
+    int writable;
+
+#if defined(NANOS_PAGEWALK_IS_MIPS32)
+    writable = (pte & MIPS32_PTE_D) != 0;
+#elif defined(__ISA_X86__)
+    writable = (pte & X86_PTE_W) != 0;
+#else
+    writable = (pte & PTE_W) != 0;
+#endif
+
+    /* Every page created by the Nanos loader is readable. Preserve the write
+     * bit when cloning so x86 read-only image pages do not become writable.
+     */
+    return 1 | (writable ? 2 : 0);
+}
+
+int nanos_pagewalk_can_map_user_page(void *root, uintptr_t va)
+{
+    const unsigned address_bits = PAGE_SHIFT + PAGEWALK_LEVELS * VPN_BITS;
+
+    if (root == NULL || (va & (PAGE_SIZE - 1u)) != 0 || ((uint64_t)va >> address_bits) != 0)
+    {
+        return 0;
+    }
+
+    NanosPte *table = root;
+
+    for (int level = PAGEWALK_LEVELS - 1; level >= 0; level--)
+    {
+        const uintptr_t vpn = (va >> (PAGE_SHIFT + (uintptr_t)level * VPN_BITS)) & VPN_MASK;
+        const NanosPte pte = table[vpn];
+
+        /* A missing entry ends the path: AM can allocate a private subtree
+         * here because every ancestor examined so far belongs to the user.
+         */
+        if (!pte_is_valid(pte))
+        {
+            return 1;
+        }
+
+        /* Lookup alone cannot distinguish an empty leaf inside a borrowed
+         * x86 table from an empty private slot. Refuse that directory before
+         * descending, and refuse every existing leaf regardless of its owner.
+         */
+        if (!pte_is_owned_user_entry(pte) || pte_leaf_at_level(pte, level))
+        {
+            return 0;
+        }
+
+        assert(level > 0);
+        table = (NanosPte *)pte_page_base(pte);
+    }
+
+    return 0;
+}
+
+static int valid_walk_range(uintptr_t start, uintptr_t end)
+{
+    const unsigned address_bits = PAGE_SHIFT + PAGEWALK_LEVELS * VPN_BITS;
+    const uint64_t address_limit = UINT64_C(1) << address_bits;
+
+    /* uint64_t keeps the top of the 32-bit virtual interval representable on
+     * host tests as well as on the guest. Nanos uses the low Sv39 interval.
+     */
+    return start <= end && ((start | end) & (PAGE_SIZE - 1u)) == 0 && (uint64_t)end <= address_limit;
+}
+
+static int visit_table(NanosPte *table, int level, uint64_t table_base, uint64_t start, uint64_t end,
+                       NanosPageVisitor visitor, void *opaque)
+{
+    const unsigned shift = PAGE_SHIFT + (unsigned)level * VPN_BITS;
+    const uint64_t entry_span = UINT64_C(1) << shift;
+    const size_t first = (size_t)((start - table_base) >> shift);
+    const size_t last = (size_t)(((end - 1u) - table_base) >> shift);
+
+    for (size_t index = first; index <= last; index++)
+    {
+        const NanosPte pte = table[index];
+
+        if (!pte_is_owned_user_entry(pte))
+        {
+            continue;
+        }
+
+        const uint64_t entry_base = table_base + (uint64_t)index * entry_span;
+        int result;
+
+        if (pte_leaf_at_level(pte, level))
+        {
+            result = visitor((uintptr_t)entry_base, (void *)pte_page_base(pte), pte_protection(pte), opaque);
+        }
+        else
+        {
+            assert(level > 0);
+
+            const uint64_t entry_end = entry_base + entry_span;
+            const uint64_t child_start = start > entry_base ? start : entry_base;
+            const uint64_t child_end = end < entry_end ? end : entry_end;
+
+            result = visit_table((NanosPte *)pte_page_base(pte), level - 1, entry_base, child_start, child_end, visitor, opaque);
+        }
+
+        if (result != 0)
+        {
+            return result;
+        }
+    }
+
+    return 0;
+}
+
+int nanos_pagewalk_visit(void *root, uintptr_t start, uintptr_t end, NanosPageVisitor visitor, void *opaque)
+{
+    if (root == NULL || visitor == NULL || !valid_walk_range(start, end))
+    {
+        return -1;
+    }
+
+    if (start == end)
+    {
+        return 0;
+    }
+
+    /* Descend only through present entries. Walking a sparse 1 GiB user area
+     * therefore costs its page-table entries, rather than 262144 lookups.
+     */
+    return visit_table((NanosPte *)root, PAGEWALK_LEVELS - 1, 0, start, end, visitor, opaque);
+}
+
+int nanos_pagewalk_unmap(void *root, uintptr_t va)
+{
+    if (root == NULL || (va & (PAGE_SIZE - 1u)) != 0)
+    {
+        return -1;
+    }
+
+    NanosPte *table = root;
+
+    for (int level = PAGEWALK_LEVELS - 1; level >= 0; level--)
+    {
+        const uintptr_t vpn = (va >> (PAGE_SHIFT + (uintptr_t)level * VPN_BITS)) & VPN_MASK;
+        const NanosPte pte = table[vpn];
+
+        if (!pte_is_owned_user_entry(pte))
+        {
+            return -1;
+        }
+
+        if (pte_leaf_at_level(pte, level))
+        {
+            table[vpn] = 0;
+            return 0;
+        }
+
+        assert(level > 0);
+        table = (NanosPte *)pte_page_base(pte);
+    }
+
+    return -1;
+}
+
+static void release_table(NanosPte *table, int level, void (*release)(void *))
+{
+    const size_t entry_count = (size_t)VPN_MASK + 1u;
+
+    for (size_t index = 0; index < entry_count; index++)
+    {
+        const NanosPte pte = table[index];
+
+        if (!pte_is_owned_user_entry(pte))
+        {
+            continue;
+        }
+
+        void *page = (void *)pte_page_base(pte);
+        table[index] = 0;
+
+        if (pte_leaf_at_level(pte, level))
+        {
+            release(page);
+        }
+        else
+        {
+            assert(level > 0);
+            release_table((NanosPte *)page, level - 1, release);
+        }
+    }
+
+    release(table);
+}
+
+void nanos_pagewalk_destroy(void *root, uintptr_t start, uintptr_t end, void (*release)(void *))
+{
+    const unsigned root_shift = PAGE_SHIFT + (PAGEWALK_LEVELS - 1u) * VPN_BITS;
+    const uintptr_t root_span = (uintptr_t)1u << root_shift;
+
+    assert(root != NULL && release != NULL);
+    assert(valid_walk_range(start, end));
+    assert(((start | end) & (root_span - 1u)) == 0);
+
+    NanosPte *table = root;
+    const size_t first = (size_t)(start >> root_shift);
+    const size_t limit = (size_t)(end >> root_shift);
+
+    for (size_t index = first; index < limit; index++)
+    {
+        const NanosPte pte = table[index];
+
+        if (!pte_is_owned_user_entry(pte))
+        {
+            continue;
+        }
+
+        assert(!pte_leaf_at_level(pte, PAGEWALK_LEVELS - 1));
+        table[index] = 0;
+        release_table((NanosPte *)pte_page_base(pte), PAGEWALK_LEVELS - 2, release);
+    }
+
+    /* Entries outside [first, limit), and x86 supervisor entries within it,
+     * are borrowed. The process owns its root page, but not those subtrees.
+     */
+    release(root);
 }

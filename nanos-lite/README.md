@@ -2,7 +2,7 @@
 
 Nanos-lite is the simplified version of Nanos (http://cslab.nju.edu.cn/opsystem).
 It is ported to the [AM project](https://github.com/NJU-ProjectN/abstract-machine.git).
-It is a two-tasking operating system with the following features
+The original teaching kernel provides the following features:
 * ramdisk device drivers
 * ELF program loader
 * memory management with paging
@@ -13,6 +13,11 @@ It is a two-tasking operating system with the following features
 * 9 system calls
   * open, read, write, lseek, close, gettimeofday, brk, exit, execve
 * scheduler with two tasks
+
+This checkout also supports NWM with forked applications, per-process file
+descriptors, pipes and shared canvases on RV32, RV64, x86 and MIPS32. See
+[Running NWM on Nanos-lite](NWM.md) for the boot command, supported services and
+verification checks.
 
 ## Running ONScripter
 

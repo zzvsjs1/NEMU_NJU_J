@@ -1,111 +1,199 @@
 #include <memory.h>
-#include "proc.h"
+#include <proc.h>
+#include "pagewalk.h"
 
-extern PCB *current;
+static uint16_t *page_refs;
+static uintptr_t page_start;
+static size_t page_count;
+static size_t available_pages;
+static size_t search_start;
 
-static void *pf = NULL;
-
-#ifndef ROUNDUP
-#define ROUNDUP(x, a) (((x) + (a) - 1) & ~((a) - 1))
-#endif
-
-enum
+static uintptr_t page_round_up(uintptr_t value)
 {
-    USTACK_PAGES = 8
-};
+    return (value + PGSIZE - 1u) & ~(uintptr_t)(PGSIZE - 1u);
+}
 
-void *new_page(size_t nr_page)
+/*
+ * A reference belongs to either an allocated page or one installed mapping.
+ * Memory files keep their allocation reference while mappings retain another;
+ * closing an fd therefore cannot release memory still visible to a process.
+ */
+void *new_page(size_t count)
 {
-    // Simple bump allocator, returns a contiguous physical memory region.
-    void *p = pf;
-    pf = (void *)((uintptr_t)pf + nr_page * PGSIZE);
+    if (count == 0 || count > available_pages)
+    {
+        return NULL;
+    }
 
-    // Optional sanity check, avoid running out of heap.
-    assert((uintptr_t)pf <= (uintptr_t)heap.end);
+    size_t begin = search_start;
 
-    return p;
+    for (int pass = 0; pass < 2; pass++)
+    {
+        size_t run = 0;
+
+        for (size_t index = begin; index < page_count; index++)
+        {
+            run = page_refs[index] == 0 ? run + 1 : 0;
+
+            if (run == count)
+            {
+                const size_t first = index + 1 - count;
+
+                for (size_t i = first; i <= index; i++)
+                {
+                    page_refs[i] = 1;
+                }
+
+                available_pages -= count;
+                search_start = index + 1;
+                return (void *)(page_start + first * PGSIZE);
+            }
+        }
+
+        if (begin == 0)
+        {
+            break;
+        }
+
+        /*
+         * Restart across the complete array. Limiting this pass to the pages
+         * before search_start would split a physically contiguous free run at
+         * that search boundary and could reject an allocation that fits.
+         */
+        begin = 0;
+    }
+
+    return NULL;
+}
+
+static size_t page_index(void *page)
+{
+    const uintptr_t address = (uintptr_t)page;
+
+    assert(address >= page_start);
+    assert((address - page_start) % PGSIZE == 0);
+    const size_t index = (address - page_start) / PGSIZE;
+    assert(index < page_count && page_refs[index] != 0);
+    return index;
+}
+
+void retain_page(void *page)
+{
+    const size_t index = page_index(page);
+    assert(page_refs[index] < UINT16_MAX);
+    page_refs[index]++;
+}
+
+void free_page(void *page)
+{
+    if (page == NULL)
+    {
+        return;
+    }
+
+    const size_t index = page_index(page);
+
+    if (--page_refs[index] == 0)
+    {
+        available_pages++;
+
+        if (index < search_start)
+        {
+            search_start = index;
+        }
+    }
+}
+
+size_t free_page_count(void)
+{
+    return available_pages;
 }
 
 #ifdef HAS_VME
-static void *pg_alloc(int n)
+static void *pg_alloc(int bytes)
 {
-    // vme_init() calls pg_alloc(PGSIZE), so n is bytes and is page-aligned.
-    assert(n % PGSIZE == 0);
-    size_t nr_page = (size_t)n / PGSIZE;
-
-    void *p = new_page(nr_page);
-
-    // Zero pages for safety, page tables usually require zero-init.
-    memset(p, 0, n);
-
-    return p;
+    assert(bytes > 0 && bytes % PGSIZE == 0);
+    void *page = new_page((size_t)bytes / PGSIZE);
+    assert(page != NULL);
+    memset(page, 0, (size_t)bytes);
+    return page;
 }
 #endif
 
-void free_page(void *p)
-{
-    panic("not implement yet");
-}
-
-/* The brk() system call handler. */
 int mm_brk(uintptr_t brk)
 {
-    // Some libc implementations may call brk(0) as a no-op in our program.
-    if (brk == 0)
+    if (brk == 0 || current == NULL || brk <= current->max_brk)
     {
         return 0;
     }
 
-#if defined(__ISA_MIPS32__)
-    /* An image entered directly through naive_uload() has no page table to extend. */
-    if (current == NULL)
+    const uintptr_t begin = page_round_up(current->max_brk);
+    const uintptr_t end = page_round_up(brk);
+    const uintptr_t stack_base = (uintptr_t)current->as.area.end - 8u * PGSIZE;
+
+    if (brk < (uintptr_t)current->as.area.start || brk > stack_base || end < brk)
     {
-        return 0;
-    }
-#endif
-
-    // Only grow mappings, we do not reclaim pages when brk shrinks.
-    if (brk <= current->max_brk)
-    {
-        return 0;
-    }
-
-    // map() requires page-aligned VA/PA in our implementation.
-    uintptr_t va_begin = ROUNDUP(current->max_brk, PGSIZE);
-    uintptr_t va_end = ROUNDUP(brk, PGSIZE);
-
-    // Basic sanity: brk should stay inside this process user space.
-    uintptr_t us = (uintptr_t)current->as.area.start;
-    uintptr_t ue = (uintptr_t)current->as.area.end;
-    uintptr_t stack_base = ue - (uintptr_t)USTACK_PAGES * PGSIZE;
-
-    if (brk < us || brk > stack_base)
-    {
-        // Return failure if user requests an invalid brk.
         return -1;
     }
 
-    for (uintptr_t va = va_begin; va < va_end; va += PGSIZE)
+    for (size_t i = 0; i < NANOS_MAX_MAPPINGS; i++)
     {
-        void *pa = new_page(1);
-        assert(pa != NULL);
+        const NanosMapping *mapping = &current->mappings[i];
 
-        // New heap pages must be zero-filled.
-        memset(pa, 0, PGSIZE);
+        if (mapping->length != 0 && begin < mapping->start + mapping->length && end > mapping->start)
+        {
+            return -1;
+        }
+    }
 
-        // Heap pages must remain writable when AM map() starts honouring
-        // protection flags.
-        map(&current->as, (void *)va, pa, MMAP_WRITE);
+    /* Reserve spare pages for intermediate tables as well as heap leaves. */
+    const size_t pages = (end - begin) / PGSIZE;
+
+    if (pages + pages / 512u + 4u > free_page_count())
+    {
+        return -1;
+    }
+
+    /*
+     * Check the whole extension before allocating. On x86, a nominal user
+     * address can sit below a borrowed supervisor directory; even an empty
+     * leaf there belongs to the kernel and must not become a heap page.
+     */
+    for (uintptr_t address = begin; address < end; address += PGSIZE)
+    {
+        if (!nanos_pagewalk_can_map_user_page(current->as.ptr, address))
+        {
+            return -1;
+        }
+    }
+
+    for (uintptr_t address = begin; address < end; address += PGSIZE)
+    {
+        void *page = new_page(1);
+        assert(page != NULL);
+        memset(page, 0, PGSIZE);
+        map(&current->as, (void *)address, page, MMAP_READ | MMAP_WRITE);
     }
 
     current->max_brk = brk;
+    mm_flush_translations();
     return 0;
 }
 
-void init_mm()
+void init_mm(void)
 {
-    pf = (void *)ROUNDUP(heap.start, PGSIZE);
-    Log("free physical pages starting from %p", pf);
+    const uintptr_t begin = page_round_up((uintptr_t)heap.start);
+    const uintptr_t end = (uintptr_t)heap.end & ~(uintptr_t)(PGSIZE - 1u);
+    assert(end > begin);
+
+    const size_t maximum_pages = (end - begin) / PGSIZE;
+    page_refs = (uint16_t *)begin;
+    page_start = page_round_up(begin + maximum_pages * sizeof(*page_refs));
+    page_count = (end - page_start) / PGSIZE;
+    available_pages = page_count;
+    search_start = 0;
+    memset(page_refs, 0, maximum_pages * sizeof(*page_refs));
+    Log("physical allocator: %zu pages starting at %p", page_count, (void *)page_start);
 
 #ifdef HAS_VME
     vme_init(pg_alloc, free_page);

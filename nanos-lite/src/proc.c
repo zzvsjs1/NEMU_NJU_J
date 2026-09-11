@@ -2,7 +2,10 @@
 
 enum
 {
-    FOREGROUND_QUANTA = 5,
+    PROC_ECHILD = 10,
+    PROC_EAGAIN = 11,
+    PROC_EINVAL = 22,
+    PROC_WNOHANG = 1,
 };
 
 void context_uload(PCB *pcb, const char *filename, char *const argv[], char *const envp[]);
@@ -15,11 +18,8 @@ static PCB pcb_boot = {};
 PCB *current = NULL;
 static PCB *fg_pcb = &pcb[0];
 
-/* The foreground app normally runs continuously.  If the optional background
- * slot is loaded, this small budget lets it make progress without giving it
- * ownership of foreground-only devices such as /dev/fb and /dev/sb.
- */
-static int foreground_budget = FOREGROUND_QUANTA;
+static int next_pid = 1;
+static int initial_exit_status;
 
 void switch_boot_pcb()
 {
@@ -28,7 +28,7 @@ void switch_boot_pcb()
 
 static bool pcb_runnable(PCB *pcb)
 {
-    return pcb != NULL && pcb->cp != NULL;
+    return pcb != NULL && pcb->used && !pcb->zombie && pcb->cp != NULL;
 }
 
 // Translate PCB pointers to process-table slots without exposing pcb[] itself.
@@ -62,10 +62,22 @@ bool switch_fg_pcb(int index)
      * primitive. The selected PCB will become active on the next schedule()
      * return, and the trap return path will then load that PCB's saved satp.
      */
-    assert(index >= 0 && index < NR_FOREGROUND_PROC);
+#ifdef NANOS_NWM_MODE
+    (void)index;
+    return false;
+#endif
+
+    if (index < 0 || index >= NR_FOREGROUND_PROC)
+    {
+        return false;
+    }
 
     PCB *next = &pcb[index];
-    assert(pcb_runnable(next));
+
+    if (!pcb_runnable(next))
+    {
+        return false;
+    }
 
     if (fg_pcb != next)
     {
@@ -75,13 +87,12 @@ bool switch_fg_pcb(int index)
          * ordering is what lets lazy framebuffer backing preserve the outgoing
          * app's last physical frame.
          *
-         * Reset the budget and defer audio restoration until the selected process
-         * is actually scheduled.  The old foreground process may still be inside a
-         * syscall while handling the hotkey.
+         * Defer audio restoration until the selected process is actually
+         * scheduled. The old foreground process may still be inside a syscall
+         * while handling the hotkey.
          */
         device_capture_foreground_before_switch();
         fg_pcb = next;
-        foreground_budget = FOREGROUND_QUANTA;
         device_note_foreground_switch();
         Log("Switch foreground to pcb[%d]", index);
         return true;
@@ -89,21 +100,6 @@ bool switch_fg_pcb(int index)
 
     return false;
 }
-
-#if defined(NANOS_INIT_HELLO_KTHREAD) || defined(NANOS_INIT_PAL_KTHREAD)
-static bool context_has_user_as(Context *ctx)
-{
-    assert(ctx != NULL);
-
-#if defined(__ISA_X86__)
-    return ctx->cr3 != NULL;
-#elif defined(__ISA_RISCV32__) || defined(__ISA_RISCV32E__) || defined(__ISA_RISCV64__) || defined(__ISA_MIPS32__)
-    return ctx->pdir != NULL;
-#else
-    return false;
-#endif
-}
-#endif
 
 void context_kload(PCB *pcb, void (*entry)(void *), void *arg)
 {
@@ -135,31 +131,184 @@ void hello_fun(void *arg)
     }
 }
 
-void init_proc()
+static void start_process(int index, const char *path, char *const arguments[])
 {
-    Log("Initializing processes...");
+    static char *const environment[] = {NULL};
+    PCB *process = &pcb[index];
+    process->used = true;
+    process->pid = next_pid++;
+    process->group = index;
+    assert(fs_process_init(&process->files) == 0);
+    fs_process_switch(&process->files);
+    context_uload(process, path, arguments, environment);
+}
 
-    static char *const envp_empty[] = {NULL};
+void init_proc(void)
+{
+    Log("Initialising processes...");
 
-    static char *argv_doom[] = {
-        "/bin/doom", "-iwad", "/share/games/doom/DOOM.WAD", "-nogui", NULL,
+#ifdef NANOS_NWM_MODE
+    static char *arguments[] = {
+        "/bin/nwm",
+#ifdef NANOS_NWM_SMOKE
+        "--smoke-test", "/bin/nwm-client-test",
+#endif
+        NULL,
     };
-    static char *const argv_fceux_am[] = {"/bin/fceux", "/share/games/nes/c.nes", NULL};
-    static char *const argv_onscripter[] = {"/bin/onscripter", "-r", "/share/games/ons", NULL};
-    context_uload(&pcb[2], "/bin/fceux", argv_fceux_am, envp_empty);
-    context_uload(&pcb[1], "/bin/onscripter", argv_onscripter, envp_empty);
-    context_uload(&pcb[0], "/bin/doom", argv_doom, envp_empty);
+    start_process(0, arguments[0], arguments);
+#elif defined(NANOS_SINGLE_APP)
+    static char *arguments[] = {"/bin/" NANOS_SINGLE_APP, NULL};
+    start_process(0, arguments[0], arguments);
+#else
+    static char *doom[] = {"/bin/doom", "-iwad", "/share/games/doom/DOOM.WAD", "-nogui", NULL};
+    static char *fceux[] = {"/bin/fceux", "/share/games/nes/c.nes", NULL};
+    static char *onscripter[] = {"/bin/onscripter", "-r", "/share/games/ons", NULL};
+    start_process(0, doom[0], doom);
+    start_process(1, onscripter[0], onscripter);
+    start_process(2, fceux[0], fceux);
+#endif
 
+    fs_process_switch(NULL);
     fg_pcb = &pcb[0];
-
-    foreground_budget = FOREGROUND_QUANTA;
-
-    // Initialize current to the boot PCB,
-    // so the first schedule() call switches to pcb[0].
     switch_boot_pcb();
+}
 
-    // void naive_uload(PCB *pcb, const char *filename);
-    // naive_uload(NULL, "/bin/pal");
+/* A fork resumes the already-advanced syscall PC on a different kernel stack. */
+int proc_fork(Context *context)
+{
+    if (current == NULL || !current->used || current->as.ptr == NULL)
+    {
+        return -PROC_EAGAIN;
+    }
+
+    PCB *child = NULL;
+
+    /* Keep the original foreground/background slots reserved for games mode. */
+    for (int index = HELLO_PROC + 1; index < MAX_NR_PROC; index++)
+    {
+        if (!pcb[index].used || (pcb[index].zombie && pcb[index].parent_pid == 0))
+        {
+            child = &pcb[index];
+            break;
+        }
+    }
+
+    if (child == NULL || next_pid == INT32_MAX)
+    {
+        return -PROC_EAGAIN;
+    }
+
+    memset(child, 0, sizeof(*child));
+    const int result = mm_clone(child, current);
+
+    if (result < 0)
+    {
+        return result;
+    }
+
+    fs_process_clone(&child->files, &current->files);
+    child->used = true;
+    child->pid = next_pid++;
+    child->parent_pid = current->pid;
+    child->group = current->group;
+    Area stack = {.start = child->stack, .end = child + 1};
+    child->cp = ucontext(&child->as, stack, NULL);
+    *child->cp = *context;
+    child->cp->GPRx = 0;
+
+#if defined(__ISA_X86__)
+    child->cp->cr3 = child->as.ptr;
+    child->cp->esp0 = (uintptr_t)stack.end;
+#else
+    child->cp->pdir = child->as.ptr;
+    child->cp->np = 1;
+#if defined(__ISA_RISCV32__) || defined(__ISA_RISCV64__)
+    child->cp->ksp = stack.end;
+#endif
+#endif
+
+    return child->pid;
+}
+
+int proc_waitpid(int pid, int *status, int options)
+{
+    if ((pid <= 0 && pid != -1) || (options & ~PROC_WNOHANG) != 0)
+    {
+        return -PROC_EINVAL;
+    }
+
+    bool has_child = false;
+
+    for (int index = 0; index < MAX_NR_PROC; index++)
+    {
+        PCB *child = &pcb[index];
+
+        if (!child->used || child->parent_pid != current->pid || (pid != -1 && child->pid != pid))
+        {
+            continue;
+        }
+
+        has_child = true;
+
+        if (child->zombie)
+        {
+            const int child_pid = child->pid;
+
+            if (status != NULL)
+            {
+                *status = child->exit_status;
+            }
+
+            memset(child, 0, sizeof(*child));
+            return child_pid;
+        }
+    }
+
+    if (!has_child)
+    {
+        return -PROC_ECHILD;
+    }
+
+    return (options & PROC_WNOHANG) != 0 ? 0 : -PROC_EAGAIN;
+}
+
+void proc_exit(int status)
+{
+    if (current == NULL || !current->used)
+    {
+        halt(status);
+    }
+
+    fs_process_close_all(&current->files);
+    mm_retire(current);
+    current->zombie = true;
+    current->exit_status = (status & 0xff) << 8;
+
+    if (current == &pcb[0])
+    {
+        initial_exit_status = status;
+    }
+
+    for (int index = 0; index < MAX_NR_PROC; index++)
+    {
+        if (pcb[index].used && pcb[index].parent_pid == current->pid)
+        {
+            /* The initial process may reap orphans while it remains alive. */
+            pcb[index].parent_pid = pcb_runnable(&pcb[0]) ? pcb[0].pid : 0;
+        }
+    }
+}
+
+int proc_exec(const char *filename, char *const argv[], char *const envp[])
+{
+    /*
+     * Keep outgoing argument strings and page tables alive until the new stack
+     * is complete. The next trap releases them after AM has switched roots.
+     */
+    mm_retire(current);
+    context_uload(current, filename, argv, envp);
+    fs_process_exec(&current->files);
+    return 0;
 }
 
 Context *schedule(Context *prev)
@@ -170,45 +319,37 @@ Context *schedule(Context *prev)
         current->cp = prev;
     }
 
-    // Pick the next runnable PCB.
-    // First switch: from boot PCB to the selected foreground process.
-    if (current == &pcb_boot)
+    /*
+     * Scan cyclically from the previous process-table slot. The first runnable
+     * process in the selected foreground group runs next, so the foreground
+     * process and all of its children receive round-robin turns. Other game
+     * groups stay dormant until an F-key switch. The reserved kernel-thread slot
+     * remains eligible when populated.
+     */
+    const int previous = pcb_index_of(current);
+    PCB *next = NULL;
+
+    for (int step = 1; step <= MAX_NR_PROC; step++)
     {
-        // First entry into user space: keep boot as a fake previous owner so the
-        // scheduler has somewhere to save the boot trap context.
-        current = fg_pcb;
-    }
-    else if (current == fg_pcb)
-    {
-        /* Only the optional background slot is time-shared here.  Other foreground
-         * apps remain dormant until selected, so their framebuffer/audio state can
-         * be restored as a simple foreground switch instead of a true compositor.
-         */
-        if (pcb_runnable(&pcb[HELLO_PROC]) && foreground_budget-- <= 0)
+        const int index = (previous + step) % MAX_NR_PROC;
+        PCB *candidate = &pcb[index];
+
+        if (pcb_runnable(candidate) && (candidate->group == fg_pcb->group || index == HELLO_PROC))
         {
-            foreground_budget = FOREGROUND_QUANTA;
-            current = &pcb[HELLO_PROC];
+            next = candidate;
+            break;
         }
     }
-    else
+
+    if (next == NULL)
     {
-        current = fg_pcb;
+        halt(initial_exit_status);
     }
+
+    current = next;
+    fs_process_switch(&current->files);
 
     assert(pcb_runnable(current));
-
-#if defined(NANOS_INIT_HELLO_KTHREAD) || defined(NANOS_INIT_PAL_KTHREAD)
-    if (current == &pcb[HELLO_PROC])
-    {
-        /*
-         * A kernel thread context must keep a NULL address-space marker. The
-         * address-space switcher uses that marker so trap return keeps the
-         * currently active page table instead of treating the kernel thread as
-         * a user process.
-         */
-        assert(!context_has_user_as(current->cp));
-    }
-#endif
 
     if (current == fg_pcb)
     {

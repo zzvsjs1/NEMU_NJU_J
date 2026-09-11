@@ -13,6 +13,7 @@ static volatile int context_replaced = 0;
 
 enum
 {
+    NANOS_EAGAIN = 11,
     NANOS_EFAULT = 14,
     NANOS_EINVAL = 22,
 };
@@ -39,7 +40,7 @@ static uint64_t monotonic_us(void)
 
 static void replace_current_image(const char *filename, char *const argv[], char *const envp[])
 {
-    context_uload(current, filename, argv, envp);
+    proc_exec(filename, argv, envp);
 
     /*
      * Return through the freshly built user context instead of the old syscall
@@ -242,7 +243,8 @@ void do_syscall(Context *c)
         }
 #endif
 
-        halt(arg1);
+        proc_exit((int)arg1);
+        need_resched = 1;
         break;
     }
 
@@ -265,26 +267,72 @@ void do_syscall(Context *c)
 
     case SYS_write:
     {
-        const int fd = (int)arg1;
-        const char *buf = (char *)arg2;
-        const size_t count = (size_t)arg3;
+        c->GPRx = fs_write((int)arg1, (const void *)arg2, (size_t)arg3);
 
-        if (fd == 1 || fd == 2)
+        /* fs_would_block() reports queue state, so check O_NONBLOCK separately. */
+        if ((intptr_t)c->GPRx == -NANOS_EAGAIN &&
+            !fs_is_nonblocking((int)arg1) &&
+            fs_would_block((int)arg1, true))
         {
-            for (size_t i = 0; i < count; i++)
-            {
-                putch(buf[i]);
-            }
-
-            c->GPRx = count;
-        }
-        else
-        {
-            c->GPRx = fs_write(fd, buf, count);
+            need_resched = 1;
+            goto retry;
         }
 
         break;
     }
+
+    case SYS_fork:
+    {
+        c->GPRx = proc_fork(c);
+        break;
+    }
+
+    case SYS_getpid:
+    {
+        c->GPRx = current->pid;
+        break;
+    }
+
+    case SYS_wait:
+    {
+        c->GPRx = proc_waitpid((int)arg1, (int *)arg2, (int)arg3);
+
+        if ((intptr_t)c->GPRx == -NANOS_EAGAIN)
+        {
+            need_resched = 1;
+            goto retry;
+        }
+
+        break;
+    }
+
+    case SYS_pipe2:
+        c->GPRx = fs_pipe2((int *)arg1, (int)arg2);
+        break;
+
+    case SYS_dup:
+        c->GPRx = fs_dup((int)arg1);
+        break;
+
+    case SYS_dup2:
+        c->GPRx = fs_dup2((int)arg1, (int)arg2);
+        break;
+
+    case SYS_fcntl:
+        c->GPRx = fs_fcntl((int)arg1, (int)arg2, arg3);
+        break;
+
+    case SYS_memfd_create:
+        c->GPRx = fs_memfd_create((const char *)arg1, (unsigned)arg2);
+        break;
+
+    case SYS_mmap:
+        c->GPRx = mm_mmap(current, (const void *)arg1, (size_t)arg2);
+        break;
+
+    case SYS_munmap:
+        c->GPRx = mm_munmap(current, arg1, (size_t)arg2);
+        break;
 
     case SYS_brk:
     {
@@ -303,6 +351,15 @@ void do_syscall(Context *c)
     case SYS_read:
     {
         c->GPRx = fs_read((int)arg1, (void *)arg2, (size_t)arg3);
+
+        if ((intptr_t)c->GPRx == -NANOS_EAGAIN &&
+            !fs_is_nonblocking((int)arg1) &&
+            fs_would_block((int)arg1, false))
+        {
+            need_resched = 1;
+            goto retry;
+        }
+
         break;
     }
 
@@ -507,5 +564,21 @@ void do_syscall(Context *c)
 #ifdef STRACE
     /* Normal syscalls trace here so return values are always included. */
     strace_log(num, arg1, arg2, arg3, c->GPRx);
+#endif
+    return;
+
+retry:
+    /* Re-execute the trap with its original arguments after another task runs. */
+    c->GPR1 = num;
+    c->GPR2 = arg1;
+    c->GPR3 = arg2;
+    c->GPR4 = arg3;
+
+#if defined(__ISA_X86__)
+    c->eip -= 2; /* int $0x80 */
+#elif defined(__ISA_MIPS32__)
+    c->epc -= 4;
+#else
+    c->mepc -= 4;
 #endif
 }

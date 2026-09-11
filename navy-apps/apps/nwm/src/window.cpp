@@ -7,6 +7,8 @@
 #include <fcntl.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
+#include <errno.h>
 #ifdef __ISA_NATIVE__
 #include <sys/prctl.h>
 #include <signal.h>
@@ -67,8 +69,15 @@ Window::Window(WindowManager *wm, const char *cmd, const char *const *argv, cons
 {
     this->wm = wm;
     x = y = w = h = 0;
+    fw = fh = dx = dy = 0;
     canvas = nullptr;
     fb = nullptr;
+    child_pid = -1;
+    child_status = 0;
+    smoke_canvas_seen = false;
+    read_fd = write_fd = fbdev_fd = -1;
+    nwm_to_app[0] = nwm_to_app[1] = -1;
+    app_to_nwm[0] = app_to_nwm[1] = -1;
 
     if (cmd)
     {
@@ -82,15 +91,25 @@ Window::Window(WindowManager *wm, const char *cmd, const char *const *argv, cons
                 title = p + 1;
         }
 
-        strcpy(this->title, title);
+        snprintf(this->title, sizeof(this->title), "%s", title);
 
-        // create child process
-        assert(0 == pipe2(nwm_to_app, O_NONBLOCK));
-        assert(0 == pipe2(app_to_nwm, O_NONBLOCK));
+        /* The manager keeps only its two pipe ends after a successful fork. */
+        if (pipe2(nwm_to_app, O_NONBLOCK | O_CLOEXEC) < 0 ||
+            pipe2(app_to_nwm, O_NONBLOCK | O_CLOEXEC) < 0)
+        {
+            perror("nwm: pipe2");
+            return;
+        }
 
         read_fd = app_to_nwm[0];
         write_fd = nwm_to_app[1];
-        fbdev_fd = memfd_create("nwm-fbdev", 0);
+        fbdev_fd = memfd_create("nwm-fbdev", MFD_CLOEXEC);
+
+        if (fbdev_fd < 0)
+        {
+            perror("nwm: memfd_create");
+            return;
+        }
 
         pid_t p = fork();
 
@@ -107,20 +126,62 @@ Window::Window(WindowManager *wm, const char *cmd, const char *const *argv, cons
             }
 #endif
 
-            // FIXME: what if they are overlapped
-            dup2(nwm_to_app[0], 3);
-            dup2(app_to_nwm[1], 4);
-            dup2(fbdev_fd, 5);
+            /*
+             * Save every source above the reserved ABI descriptors before
+             * remapping.  Otherwise an early dup2() could overwrite a source
+             * needed for the next descriptor when fd 3, 4 or 5 was initially free.
+             */
+            const int sources[] = {nwm_to_app[0], app_to_nwm[1], fbdev_fd};
+            int saved[3];
 
-            // close enough files, which fixes the fork-after-SDL issue
-            for (int i = 6; i < 20; i++)
-                close(i);
+            for (int i = 0; i < 3; i++)
+            {
+                saved[i] = fcntl(sources[i], F_DUPFD_CLOEXEC, 6);
+
+                if (saved[i] < 0)
+                    _exit(126);
+            }
+
+            for (int i = 0; i < 3; i++)
+            {
+                if (dup2(saved[i], i + 3) < 0)
+                    _exit(126);
+
+                close(saved[i]);
+            }
+
+            const int inherited[] = {
+                nwm_to_app[0], nwm_to_app[1], app_to_nwm[0], app_to_nwm[1], fbdev_fd,
+            };
+
+            for (int fd : inherited)
+            {
+                if (fd > 5)
+                    close(fd);
+            }
+
+#ifdef __ISA_NATIVE__
+            /* Host SDL may have private descriptors beyond our own pipe ends. */
+            const long max_fd = sysconf(_SC_OPEN_MAX);
+
+            for (int fd = 6; fd < max_fd; fd++)
+                close(fd);
+#endif
 
             execve(argv[0], (char **)argv, (char **)envp);
-            assert(0);
+            perror("nwm: execve");
+            _exit(127);
+        }
+        else if (p > 0)
+        {
+            child_pid = p;
+            close(nwm_to_app[0]);
+            close(app_to_nwm[1]);
+            nwm_to_app[0] = app_to_nwm[1] = -1;
         }
         else
         {
+            perror("nwm: fork");
         }
     }
     else
@@ -146,8 +207,25 @@ void Window::center()
     move((wm->w - w) / 2, (wm->h - h) / 2);
 }
 
-void Window::resize(int width, int height)
+bool Window::resize(int width, int height)
 {
+    const bool choose_client_size = width == 0 && height == 0 && has_titlebar;
+
+    if (choose_client_size)
+    {
+        /* NTerm's zero-size request means a client area that fits this display. */
+        width = wm->w - 2 * border_px;
+        height = wm->h - 2 * border_px - title_px;
+        move(0, 0);
+    }
+
+    /* Reject malformed requests before either allocation or pixel indexing. */
+    if (width <= 0 || height <= 0 || width > wm->w || height > wm->h)
+    {
+        fprintf(stderr, "nwm: invalid canvas size %d x %d\n", width, height);
+        return false;
+    }
+
     draw();
 
     if (canvas)
@@ -156,8 +234,11 @@ void Window::resize(int width, int height)
         canvas = nullptr;
     }
 
-    if (fbdev_fd != -1)
+    if (fb != nullptr)
+    {
         munmap(fb, fw * fh * sizeof(uint32_t));
+        fb = nullptr;
+    }
 
     if (has_titlebar)
     {
@@ -180,10 +261,21 @@ void Window::resize(int width, int height)
     if (fbdev_fd != -1)
     {
         int fbsize = fw * fh * sizeof(uint32_t);
-        ftruncate(fbdev_fd, fbsize);
+
+        if (ftruncate(fbdev_fd, fbsize) < 0)
+        {
+            perror("nwm: ftruncate");
+            return false;
+        }
+
         fb = (uint32_t *)mmap(NULL, fbsize, PROT_READ | PROT_WRITE, MAP_SHARED, fbdev_fd, 0);
-        assert(fb != (void *)-1);
-        write(write_fd, "mmap ok", 7);
+
+        if (fb == MAP_FAILED)
+        {
+            fb = nullptr;
+            perror("nwm: mmap");
+            return false;
+        }
     }
 
     canvas = new uint32_t[w * h];
@@ -219,6 +311,24 @@ void Window::resize(int width, int height)
     }
 
     draw();
+
+    if (fbdev_fd != -1)
+    {
+        /*
+         * Release the client only after its window is ready to render. A client
+         * may immediately start expensive framebuffer writes on receipt of this
+         * reply; sending it earlier can delay our own canvas initialisation.
+         */
+        char response[64];
+        int response_length = choose_client_size
+            ? snprintf(response, sizeof(response), "mmap ok %d %d\n", width, height)
+            : snprintf(response, sizeof(response), "mmap ok\n");
+
+        if (write(write_fd, response, response_length) != response_length)
+            return false;
+    }
+
+    return true;
 }
 
 Window::~Window()
@@ -229,27 +339,39 @@ Window::~Window()
         canvas = nullptr;
     }
 
-    if (fbdev_fd != -1)
+    if (fb != nullptr)
     {
         munmap(fb, fw * fh * sizeof(uint32_t));
         fb = nullptr;
+    }
+
+    if (fbdev_fd != -1)
+    {
         close(fbdev_fd);
         fbdev_fd = -1;
     }
 
-    if (read_fd != -1)
+    for (int i = 0; i < 2; i++)
     {
-        // close pipes
-        for (int i = 0; i < 2; i++)
-        {
+        if (nwm_to_app[i] >= 0)
             close(nwm_to_app[i]);
+
+        if (app_to_nwm[i] >= 0)
             close(app_to_nwm[i]);
-        }
     }
 }
 
-void Window::update()
+bool Window::update()
 {
+    int status;
+
+    if (child_pid > 0 && waitpid(child_pid, &status, WNOHANG) == child_pid)
+    {
+        child_status = status;
+        printf("nwm: child %d exited with status %d\n", (int)child_pid, status);
+        return false;
+    }
+
     if (read_fd != -1)
     {
         do
@@ -257,23 +379,42 @@ void Window::update()
             char buf[64];
             int nread = read(read_fd, buf, sizeof(buf) - 1); // this a non-blocking read
 
-            if (nread == -1)
+            if (nread == 0)
+            {
+                /* Clients close their control pipe after the canvas handshake. */
+                close(read_fd);
+                app_to_nwm[0] = read_fd = -1;
                 break;
+            }
+
+            if (nread < 0)
+                break;
+
             buf[nread] = '\0';
             int w, h;
             int ret = sscanf(buf, "%d %d", &w, &h);
 
-            if (ret == 2)
-                resize(w, h);
+            if (ret != 2 || !resize(w, h))
+            {
+                /* EOF releases a client whose canvas request cannot be served. */
+                close(write_fd);
+                nwm_to_app[1] = write_fd = -1;
+                close(read_fd);
+                app_to_nwm[0] = read_fd = -1;
+                break;
+            }
         } while (1);
+    }
 
-        int y;
-
-        for (y = 0; y < fh; y++)
+    if (fb != nullptr && canvas != nullptr)
+    {
+        for (int y = 0; y < fh; y++)
         {
             memcpy(&canvas[(dy + y) * w + dx], &fb[y * fw], fw * sizeof(uint32_t));
         }
 
         draw();
     }
+
+    return true;
 }

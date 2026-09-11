@@ -11,12 +11,15 @@ WindowManager::WindowManager(int width, int height) : w(width), h(height)
     tw = w / (1 << tile_shift) + 1;
     th = h / (1 << tile_shift) + 1;
     changed = new bool[tw * th];
+    memset(changed, 0, tw * th);
     fb = new uint32_t[w * h];
     font = new BDF_Font("/share/fonts/Courier-7.bdf");
     title_font = new BDF_Font("/share/fonts/Courier-8.bdf");
     focus = nullptr;
     display_switcher = false;
     display_appfinder = true;
+    smoke_test = smoke_failed = false;
+    smoke_validated = smoke_exited = 0;
     memset(windows, 0, sizeof(windows));
     background = new BgImage(this, width, height);
     switcher = new WindowSwitcher(this, width, height);
@@ -32,19 +35,25 @@ WindowManager::~WindowManager()
     delete title_font;
     delete background;
     delete switcher;
+    delete appfinder;
+
+    for (Window *win : windows)
+        delete win;
 }
 
 Window *WindowManager::spawn(const char *path, const char *argv[])
 {
     static int wx = 0, wy = 0;
     char navyhome[128];
-    snprintf(navyhome, sizeof(navyhome), "NAVY_HOME=%s", getenv("NAVY_HOME"));
+    const char *home = getenv("NAVY_HOME");
+    snprintf(navyhome, sizeof(navyhome), "NAVY_HOME=%s", home ? home : "");
 #ifdef __ISA_NATIVE__
     char ld_preload[256];
     snprintf(ld_preload, sizeof(ld_preload), "LD_PRELOAD=%s/libs/libos/build/native.so", getenv("NAVY_HOME"));
 #endif
     const char *envp[] = {
         "NWM_APP=1",
+        smoke_test ? "NWM_SMOKE_TEST=1" : "NWM_SMOKE_TEST=0",
 #ifdef __ISA_NATIVE__
         ld_preload,
 #endif
@@ -57,6 +66,14 @@ Window *WindowManager::spawn(const char *path, const char *argv[])
         if (!win)
         {
             win = new Window(this, path, argv, envp);
+
+            if (win->child_pid < 0)
+            {
+                delete win;
+                win = nullptr;
+                return nullptr;
+            }
+
             focus = win;
             win->move(wx, wy);
             wx += 30;
@@ -131,13 +148,67 @@ void WindowManager::render()
     memset(changed, false, tw * th);
 }
 
+void WindowManager::validate_smoke_canvases()
+{
+    for (Window *win : windows)
+    {
+        if (!win || win->smoke_canvas_seen || !win->fb || !win->canvas)
+            continue;
+
+        if (win->fw != 96 || win->fh != 64)
+        {
+            smoke_failed = true;
+            return;
+        }
+
+        /*
+         * The clients paint different solid colours and wait for this reply.
+         * Checking every shared pixel proves fd 5 writes reached the manager;
+         * checking the composited top-left client pixel also covers rendering.
+         */
+        const uint32_t colour = (win->child_pid & 1) ? 0x00cc6633 : 0x003399cc;
+        const volatile uint32_t *pixels = win->fb;
+        bool ready = true;
+
+        for (int i = 0; i < win->fw * win->fh; i++)
+        {
+            if (pixels[i] != colour)
+            {
+                ready = false;
+                break;
+            }
+        }
+
+        const int sample_x = win->x + win->dx;
+        const int sample_y = win->y + win->dy;
+
+        if (!ready || sample_x < 0 || sample_y < 0 || sample_x >= w || sample_y >= h ||
+            fb[sample_y * w + sample_x] != colour)
+            continue;
+
+        const char reply[] = "nwm smoke ok\n";
+
+        if (write(win->write_fd, reply, sizeof(reply) - 1) != sizeof(reply) - 1)
+        {
+            smoke_failed = true;
+            return;
+        }
+
+        win->smoke_canvas_seen = true;
+        smoke_validated++;
+        printf("NWM_SMOKE_TEST: canvas verified pid=%d\n", (int)win->child_pid);
+    }
+}
+
 void WindowManager::set_focus(Window *win)
 {
     if (focus)
         focus->draw();
 
     focus = win;
-    focus->draw();
+
+    if (focus)
+        focus->draw();
 }
 
 void WindowManager::draw_px(int x, int y, uint32_t color, bool has_alpha)
@@ -153,6 +224,9 @@ void WindowManager::draw_px(int x, int y, uint32_t color, bool has_alpha)
 
 void WindowManager::draw_window(Window *win)
 {
+    if (win->canvas == nullptr)
+        return;
+
     const int T = (1 << tile_shift);
 
     for (int x = 0; x < tw; x++)

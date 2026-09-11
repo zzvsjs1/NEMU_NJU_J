@@ -5,6 +5,10 @@
 #include <assert.h>
 #include <time.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
 #include "syscall.h"
 #include "nanos_abi.h"
 
@@ -76,7 +80,22 @@ static int syscall_ret_errno(int ret, int fallback_errno)
 {
     if (ret < 0)
     {
-        errno = fallback_errno;
+        errno = ret == -1 ? fallback_errno : -ret;
+        return -1;
+    }
+
+    return ret;
+}
+
+/*
+ * New process/IPC calls return precise negative Navy errno values.  Keep the
+ * conversion pointer-sized: an RV64 mapping must not be truncated to an int.
+ */
+static intptr_t syscall_result(intptr_t ret)
+{
+    if (ret < 0 && ret >= -4095)
+    {
+        errno = (int)-ret;
         return -1;
     }
 
@@ -92,12 +111,12 @@ void _exit(int status)
 
 int _open(const char *path, int flags, mode_t mode)
 {
-    return _syscall_(SYS_open, (intptr_t)path, (intptr_t)flags, (intptr_t)mode);
+    return syscall_result(_syscall_(SYS_open, (intptr_t)path, (intptr_t)flags, (intptr_t)mode));
 }
 
 int _write(int fd, void *buf, size_t count)
 {
-    return _syscall_(SYS_write, (intptr_t)fd, (intptr_t)buf, (intptr_t)count);
+    return syscall_result(_syscall_(SYS_write, (intptr_t)fd, (intptr_t)buf, (intptr_t)count));
 }
 
 void *_sbrk(intptr_t increment)
@@ -131,17 +150,17 @@ void *_sbrk(intptr_t increment)
 
 int _read(int fd, void *buf, size_t count)
 {
-    return _syscall_(SYS_read, (intptr_t)fd, (intptr_t)buf, (intptr_t)count);
+    return syscall_result(_syscall_(SYS_read, (intptr_t)fd, (intptr_t)buf, (intptr_t)count));
 }
 
 int _close(int fd)
 {
-    return _syscall_(SYS_close, (intptr_t)fd, (intptr_t)0, (intptr_t)0);
+    return syscall_result(_syscall_(SYS_close, (intptr_t)fd, (intptr_t)0, (intptr_t)0));
 }
 
 off_t _lseek(int fd, off_t offset, int whence)
 {
-    return _syscall_(SYS_lseek, (intptr_t)fd, (intptr_t)offset, (intptr_t)whence);
+    return syscall_result(_syscall_(SYS_lseek, (intptr_t)fd, (intptr_t)offset, (intptr_t)whence));
 }
 
 int _gettimeofday(struct timeval *tv, struct timezone *tz)
@@ -298,20 +317,18 @@ int _kill(int pid, int sig)
 
 pid_t _getpid()
 {
-    _exit(-SYS_getpid);
-    return 1;
+    return syscall_result(_syscall_(SYS_getpid, 0, 0, 0));
 }
 
 pid_t _fork()
 {
-    assert(0);
-    return -1;
+    return syscall_result(_syscall_(SYS_fork, 0, 0, 0));
 }
 
 pid_t vfork()
 {
-    assert(0);
-    return -1;
+    /* A full fork preserves vfork's required parent/child separation safely. */
+    return _fork();
 }
 
 int _link(const char *d, const char *n)
@@ -401,8 +418,12 @@ int getdents(int fd, void *buf, int count)
 
 pid_t _wait(int *status)
 {
-    assert(0);
-    return -1;
+    return waitpid(-1, status, 0);
+}
+
+pid_t waitpid(pid_t pid, int *status, int options)
+{
+    return syscall_result(_syscall_(SYS_wait, (intptr_t)pid, (intptr_t)status, options));
 }
 
 clock_t _times(struct tms *buf)
@@ -420,19 +441,91 @@ clock_t _times(struct tms *buf)
 
 int pipe(int pipefd[2])
 {
-    assert(0);
-    return -1;
+    return syscall_result(_syscall_(SYS_pipe2, (intptr_t)pipefd, 0, 0));
+}
+
+int pipe2(int pipefd[2], int flags)
+{
+    return syscall_result(_syscall_(SYS_pipe2, (intptr_t)pipefd, flags, 0));
 }
 
 int dup(int oldfd)
 {
-    assert(0);
-    return -1;
+    return syscall_result(_syscall_(SYS_dup, oldfd, 0, 0));
 }
 
 int dup2(int oldfd, int newfd)
 {
-    return -1;
+    return syscall_result(_syscall_(SYS_dup2, oldfd, newfd, 0));
+}
+
+int _fcntl(int fd, int command, int argument)
+{
+    return syscall_result(_syscall_(SYS_fcntl, fd, command, argument));
+}
+
+int fcntl(int fd, int command, ...)
+{
+    int argument = 0;
+
+    /* Getter calls have no third argument; reading an absent vararg is invalid. */
+    switch (command)
+    {
+    case F_DUPFD:
+    case F_DUPFD_CLOEXEC:
+    case F_SETFD:
+    case F_SETFL:
+    {
+        va_list args;
+        va_start(args, command);
+        argument = va_arg(args, int);
+        va_end(args);
+        break;
+    }
+
+    case F_GETFD:
+    case F_GETFL:
+        break;
+
+    default:
+        errno = EINVAL;
+        return -1;
+    }
+
+    return _fcntl(fd, command, argument);
+}
+
+int memfd_create(const char *name, unsigned int flags)
+{
+    return syscall_result(_syscall_(SYS_memfd_create, (intptr_t)name, flags, 0));
+}
+
+void *mmap(void *address, size_t length, int protection, int flags, int fd, off_t offset)
+{
+    if (offset < 0)
+    {
+        errno = EINVAL;
+        return MAP_FAILED;
+    }
+
+    const NanosMmapRequest request = {
+        .version = NANOS_MMAP_VERSION,
+        .size = sizeof(NanosMmapRequest),
+        .address = (uintptr_t)address,
+        .length = length,
+        .offset = (uint64_t)offset,
+        .protection = protection,
+        .flags = flags,
+        .fd = fd,
+        .reserved = 0,
+    };
+
+    return (void *)syscall_result(_syscall_(SYS_mmap, (intptr_t)&request, sizeof(request), 0));
+}
+
+int munmap(void *address, size_t length)
+{
+    return syscall_result(_syscall_(SYS_munmap, (intptr_t)address, length, 0));
 }
 
 unsigned int sleep(unsigned int seconds)

@@ -121,6 +121,13 @@ void *nanos_pagewalk_lookup_page(void *root, uintptr_t vaddr)
     return NULL;
 }
 
+int nanos_pagewalk_unmap(void *root, uintptr_t vaddr)
+{
+    (void)root;
+    (void)vaddr;
+    return 0;
+}
+
 int fs_open(const char *pathname, int flags, int mode)
 {
     (void)pathname;

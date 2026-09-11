@@ -81,4 +81,27 @@ typedef struct
     char name[NANOS_NAME_MAX + 1];
 } NanosDirent;
 
+/*
+ * mmap needs six arguments, whilst the AM syscall transport has three argument
+ * registers.  A versioned, fixed-width record keeps the request identical on
+ * RV32, RV64, x86 and MIPS32 and leaves room to reject incompatible extensions.
+ */
+enum
+{
+    NANOS_MMAP_VERSION = 1
+};
+
+typedef struct
+{
+    uint32_t version;
+    uint32_t size;
+    uint64_t address;
+    uint64_t length;
+    uint64_t offset;
+    int32_t protection;
+    int32_t flags;
+    int32_t fd;
+    int32_t reserved;
+} NanosMmapRequest;
+
 #endif

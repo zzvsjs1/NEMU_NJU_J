@@ -4,17 +4,17 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/time.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <fcntl.h>
 #include <assert.h>
+#include <errno.h>
 
 #ifndef CLOCK_MONOTONIC
 #define CLOCK_MONOTONIC ((clockid_t)4)
 int clock_gettime(clockid_t clock_id, struct timespec *tp);
 #endif
 
-static int evtdev = -1;
-static int fbdev = -1;
 static int screen_w = 0, screen_h = 0;
 static int canvas_w = 0, canvas_h = 0;
 static int canvas_x = 0, canvas_y = 0;
@@ -24,6 +24,85 @@ static int eventsFd = -1;
 
 // For framebuffer.
 static int fbFd = -1;
+
+/* Managed clients share pixels with NWM; standalone clients use /dev/fb. */
+static uint32_t *managed_canvas;
+static size_t managed_canvas_bytes;
+
+/*
+ * NWM sends newline-delimited records over a byte stream. A pipe read can end
+ * inside a record or contain several records, so the handshake and event path
+ * must share their unread bytes. Standalone device reads keep their own ABI.
+ */
+enum { NWM_INPUT_CAPACITY = 256 };
+static char nwm_input[NWM_INPUT_CAPACITY];
+static size_t nwm_input_used;
+static int nwm_discarding_record;
+
+static int nwm_read_record(char *buffer, int capacity)
+{
+    if (buffer == NULL || capacity <= 0)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+
+    for (;;)
+    {
+        char *newline = memchr(nwm_input, '\n', nwm_input_used);
+
+        if (newline != NULL)
+        {
+            const size_t record_bytes = (size_t)(newline - nwm_input) + 1;
+
+            if (!nwm_discarding_record)
+            {
+                if (record_bytes > (size_t)capacity)
+                {
+                    /* A later call with more room can still receive this record. */
+                    errno = EMSGSIZE;
+                    return -1;
+                }
+
+                memcpy(buffer, nwm_input, record_bytes);
+
+                if (record_bytes < (size_t)capacity)
+                    buffer[record_bytes] = '\0';
+            }
+
+            memmove(nwm_input, nwm_input + record_bytes, nwm_input_used - record_bytes);
+            nwm_input_used -= record_bytes;
+
+            if (!nwm_discarding_record)
+                return (int)record_bytes;
+
+            /* Discard an oversized record through its delimiter, never its tail
+             * as a separate event. Any following record remains in the buffer.
+             */
+            nwm_discarding_record = 0;
+            continue;
+        }
+
+        if (nwm_input_used == sizeof(nwm_input))
+        {
+            nwm_input_used = 0;
+            nwm_discarding_record = 1;
+            errno = EMSGSIZE;
+            return -1;
+        }
+
+        const ssize_t count = read(eventsFd, nwm_input + nwm_input_used,
+                                   sizeof(nwm_input) - nwm_input_used);
+
+        if (count <= 0)
+        {
+            /* EAGAIN retains a partial record until more bytes arrive. */
+            return (int)count;
+        }
+
+        nwm_input_used += (size_t)count;
+    }
+}
 
 static void clear_full_framebuffer(int width, int height)
 {
@@ -79,7 +158,7 @@ int NDL_PollEvent(char *buf, int len)
 
     if (eventsFd == -1)
     {
-        eventsFd = open("/dev/events", 0);
+        eventsFd = open("/dev/events", O_RDONLY | O_CLOEXEC);
     }
 
     if (eventsFd < 0)
@@ -88,7 +167,9 @@ int NDL_PollEvent(char *buf, int len)
         return 0;
     }
 
-    const int readLen = read(eventsFd, buf, len);
+    const int readLen = getenv("NWM_APP") != NULL
+        ? nwm_read_record(buf, len)
+        : (int)read(eventsFd, buf, len);
     return readLen > 0 ? readLen : 0;
 }
 
@@ -105,31 +186,83 @@ void NDL_OpenCanvas(int *w, int *h)
          * the framebuffer.  Standalone Navy apps skip this path and use /dev/fb.
          */
         int fbctl = 4;
-        fbdev = 5;
+        fbFd = 5;
+        eventsFd = 3;
         screen_w = *w;
         screen_h = *h;
         char buf[64];
         int len = sprintf(buf, "%d %d", screen_w, screen_h);
         // let NWM resize the window and create the frame buffer
-        (void)write(fbctl, buf, len);
+        assert(write(fbctl, buf, len) == len);
 
         while (1)
         {
             // 3 = evtdev
-            int nread = read(3, buf, sizeof(buf) - 1);
+            int nread = nwm_read_record(buf, sizeof(buf));
 
-            if (nread <= 0)
+            if (nread == 0)
+            {
+                /* EOF means the manager has gone away; polling cannot recover. */
+                fprintf(stderr, "NWM closed the window event pipe\n");
+                exit(1);
+            }
+
+            if (nread < 0)
+            {
+                if (errno != EAGAIN && errno != EINTR)
+                {
+                    perror("NWM window handshake");
+                    exit(1);
+                }
+
                 continue;
-            buf[nread] = '\0';
+            }
+
+            /* The parser returns exactly one record, including its newline. */
+            buf[nread - 1] = '\0';
+
+            int negotiated_w, negotiated_h;
+
+            if (sscanf(buf, "mmap ok %d %d", &negotiated_w, &negotiated_h) == 2)
+            {
+                /* Zero-size requests let the manager reserve its decorations. */
+                assert(negotiated_w > 0 && negotiated_h > 0);
+                screen_w = negotiated_w;
+                screen_h = negotiated_h;
+                break;
+            }
 
             if (strcmp(buf, "mmap ok") == 0)
                 break;
         }
 
         close(fbctl);
+
+        /*
+         * A managed canvas is exactly the requested client area.  Its pixels
+         * belong to fd 5 and its events to fd 3; opening physical devices here
+         * would bypass the manager and overwrite another application's display.
+         */
+        canvas_w = screen_w;
+        canvas_h = screen_h;
+        *w = canvas_w;
+        *h = canvas_h;
+        canvas_x = canvas_y = 0;
+        assert(canvas_w > 0 && canvas_h > 0);
+        /*
+         * A full-frame write would copy every pixel inside the kernel with
+         * interrupts masked. Drawing through shared pages keeps that work in
+         * user space, where the timer can give the manager its next turn.
+         */
+        managed_canvas_bytes = (size_t)canvas_w * (size_t)canvas_h * sizeof(uint32_t);
+        managed_canvas = mmap(NULL, managed_canvas_bytes, PROT_READ | PROT_WRITE,
+                              MAP_SHARED, fbFd, 0);
+        assert(managed_canvas != MAP_FAILED);
+        memset(managed_canvas, 0, managed_canvas_bytes);
+        return;
     }
 
-    const int fd = open("/proc/dispinfo", O_CLOEXEC);
+    const int fd = open("/proc/dispinfo", O_RDONLY | O_CLOEXEC);
     assert(fd >= 0);
 
     char buffer[64];
@@ -159,7 +292,7 @@ void NDL_OpenCanvas(int *w, int *h)
     canvas_y = (screen_h - canvas_h) / 2;
 
     // Open file, if failed, just exit.
-    fbFd = open("/dev/fb", O_CLOEXEC);
+    fbFd = open("/dev/fb", O_WRONLY | O_CLOEXEC);
     assert(fbFd >= 0);
 
     clear_full_framebuffer(screen_w, screen_h);
@@ -214,6 +347,29 @@ void NDL_DrawRect(uint32_t *pixels, int x, int y, int w, int h)
         return;
     }
 
+    if (managed_canvas != NULL)
+    {
+        /* Validate before pointer arithmetic; subtraction avoids signed overflow. */
+        assert(x >= 0 && y >= 0 && x < canvas_w && y < canvas_h);
+        assert(w <= canvas_w - x && h <= canvas_h - y);
+
+        if (x == 0 && w == canvas_w)
+        {
+            memcpy(managed_canvas + (size_t)y * canvas_w, pixels,
+                   (size_t)w * (size_t)h * sizeof(uint32_t));
+            return;
+        }
+
+        /* Source rows are packed; destination rows retain the canvas stride. */
+        for (int row = 0; row < h; row++)
+        {
+            uint32_t *destination = managed_canvas + (size_t)(y + row) * canvas_w + x;
+            memcpy(destination, pixels + (size_t)row * w, (size_t)w * sizeof(uint32_t));
+        }
+
+        return;
+    }
+
     /*
      * If the rectangle covers whole physical framebuffer rows, one contiguous
      * write is enough.  This is the common full-screen image path for ONScripter
@@ -237,7 +393,8 @@ void NDL_DrawRect(uint32_t *pixels, int x, int y, int w, int h)
         assert(lseek(fbFd, offset, SEEK_SET) == offset);
 
         // Write data.
-        assert(write(fbFd, pixels + row * w, w * sizeof(uint32_t)) == w * sizeof(uint32_t));
+        const size_t row_bytes = (size_t)w * sizeof(uint32_t);
+        assert(write(fbFd, pixels + row * w, row_bytes) == (ssize_t)row_bytes);
     }
 }
 
@@ -335,9 +492,13 @@ int NDL_QueryAudio()
 
 int NDL_Init(uint32_t flags)
 {
+    (void)flags;
+    nwm_input_used = 0;
+    nwm_discarding_record = 0;
+
     if (getenv("NWM_APP"))
     {
-        evtdev = 3;
+        eventsFd = 3;
     }
 
     // Record the zero point in monotonic milliseconds.
@@ -348,25 +509,40 @@ int NDL_Init(uint32_t flags)
 
 void NDL_Quit()
 {
+    nwm_input_used = 0;
+    nwm_discarding_record = 0;
+
+    if (managed_canvas != NULL)
+    {
+        /* Release our mapping before dropping the canvas descriptor. */
+        assert(munmap(managed_canvas, managed_canvas_bytes) == 0);
+        managed_canvas = NULL;
+        managed_canvas_bytes = 0;
+    }
+
     // Close fds.
 
     if (eventsFd >= 0)
     {
         assert(close(eventsFd) == 0);
+        eventsFd = -1;
     }
 
     if (fbFd >= 0)
     {
         assert(close(fbFd) == 0);
+        fbFd = -1;
     }
 
     if (sbFd >= 0)
     {
         assert(close(sbFd) == 0);
+        sbFd = -1;
     }
 
     if (sbctlFd >= 0)
     {
         assert(close(sbctlFd) == 0);
+        sbctlFd = -1;
     }
 }

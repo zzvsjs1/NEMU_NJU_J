@@ -13,6 +13,57 @@ enum
 };
 #endif
 
+
+/*
+ * Each process owns descriptor numbers, while fork() and dup() share the open
+ * descriptions behind them. Offsets and O_NONBLOCK belong to the description;
+ * close-on-exec belongs to each individual descriptor.
+ */
+#define FS_MAX_DESCRIPTORS 128
+
+typedef struct FsOpen FsOpen;
+
+typedef struct
+{
+    FsOpen *open;
+    unsigned flags;
+} FsDescriptor;
+
+typedef struct
+{
+    FsDescriptor entries[FS_MAX_DESCRIPTORS];
+} FsProcess;
+
+int fs_process_init(FsProcess *process);
+void fs_process_clone(FsProcess *destination, const FsProcess *source);
+void fs_process_close_all(FsProcess *process);
+void fs_process_exec(FsProcess *process);
+void fs_process_switch(FsProcess *process);
+
+int fs_dup(int fd);
+int fs_dup2(int fd, int destination);
+int fs_fcntl(int fd, int command, uintptr_t argument);
+int fs_pipe2(int descriptors[2], int flags);
+int fs_memfd_create(const char *name, unsigned flags);
+
+/*
+ * Pipe calls return -EAGAIN when they cannot progress. The syscall layer may
+ * reschedule and retry a blocking call; O_NONBLOCK callers receive the error.
+ */
+bool fs_is_nonblocking(int fd);
+bool fs_would_block(int fd, bool writing);
+
+/*
+ * A mapping holds an object reference independently of its descriptor. Page
+ * indexes are relative to the memory file, not the requested mapping offset.
+ * The VM layer separately retains each mapped physical page before installing
+ * it, and releases both page and object references when unmapping or exiting.
+ */
+int fs_memfd_acquire(int fd, size_t offset, size_t length, int prot, void **object);
+void *fs_memfd_page(void *object, size_t index);
+void fs_memfd_retain(void *object);
+void fs_memfd_release(void *object);
+
 /*
  * Open a special device file or a regular backend file.  User paths may be
  * absolute or app-relative; the filesystem layer normalises regular backend
@@ -34,7 +85,7 @@ size_t fs_write(int fd, const void *buf, size_t len);
  */
 size_t fs_lseek(int fd, size_t offset, int whence);
 
-/* Release a regular descriptor slot.  Special descriptors are stable and no-op. */
+/* Release this process's descriptor and its shared open-description reference. */
 int fs_close(int fd);
 
 /* Fill project-owned syscall metadata for a pathname. */

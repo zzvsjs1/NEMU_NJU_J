@@ -1,7 +1,6 @@
 #include <common.h>
-#if defined(__ISA_MIPS32__)
+#include <memory.h>
 #include <proc.h>
-#endif
 
 #ifdef NANOS_INIT_PRIV_TEST
 #define X86_EFLAGS_CF (1u << 0)
@@ -16,6 +15,8 @@ Context *syscall_replacement_context_and_clear(void);
 
 static Context *do_event(Event e, Context *c)
 {
+    mm_reap_retired(c);
+
     switch (e.event)
     {
     case EVENT_YIELD:
@@ -97,6 +98,10 @@ static Context *do_event(Event e, Context *c)
         Log("priv-test page fault at %p, cause = 0x%x", (void *)e.ref, (unsigned)e.cause);
         halt(0);
 #else
+#if defined(__ISA_X86__)
+        Log("x86 fault context: pid=%d pc=%p sp=%p cs=0x%x root=%p", current != NULL ? current->pid : -1,
+            (void *)c->eip, (void *)c->esp, (unsigned)c->cs, c->cr3);
+#endif
         panic("Unhandled page fault at %p, cause = 0x%x", (void *)e.ref, (unsigned)e.cause);
 #endif
         break;

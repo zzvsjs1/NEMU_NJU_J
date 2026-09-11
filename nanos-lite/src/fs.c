@@ -1,6 +1,6 @@
 #include <fs.h>
 #include "fs_path.h"
-#include "fs/backend.h"
+#include "fs_internal.h"
 
 #include <stddef.h>
 
@@ -45,36 +45,6 @@ typedef struct
     WriteFn write;
 } SpecialFile;
 
-typedef enum
-{
-    OPEN_NONE,
-    OPEN_REGULAR,
-    OPEN_DIRECTORY
-} OpenKind;
-
-typedef struct
-{
-    /* Distinguishes unused, regular-file, and directory descriptor slots. */
-    OpenKind kind;
-    /*
-     * Current logical file offset for read/write/lseek.  fs.c advances this
-     * after successful backend reads or writes, mirroring POSIX descriptors.
-     */
-    size_t offset;
-    /* Non-zero when reads are allowed through this descriptor. */
-    int readable;
-    /* Non-zero when writes and truncation are allowed through this descriptor. */
-    int writable;
-    /* Non-zero when every write should first seek to the current file end. */
-    int append;
-    /* Metadata snapshot used by fstat() without storing path strings. */
-    FsMetadata metadata;
-    /* Backend-specific regular-file state. */
-    FsFile file;
-    /* Backend-specific directory iterator state. */
-    FsDir dir;
-} OpenFile;
-
 enum
 {
     FD_STDIN,
@@ -85,26 +55,6 @@ enum
     FD_DISPINFO,
     FD_SB,
     FD_SBCTL
-};
-
-enum
-{
-    FIRST_REGULAR_FD = FD_SBCTL + 1,
-    MAX_OPEN_FILES = 128,
-    MAX_REGULAR_OPEN_FILES = MAX_OPEN_FILES - FIRST_REGULAR_FD,
-};
-
-enum
-{
-    FS_O_RDONLY = 0x0000,
-    FS_O_WRONLY = 0x0001,
-    FS_O_RDWR = 0x0002,
-    FS_O_ACCMODE = 0x0003,
-    FS_O_APPEND = 0x0008,
-    FS_O_CREAT = 0x0200,
-    FS_O_TRUNC = 0x0400,
-    FS_O_EXCL = 0x0800,
-    FS_O_DIRECTORY = 0x200000,
 };
 
 static SpecialFile special_files[] = {
@@ -123,12 +73,14 @@ enum
     NR_SPECIAL_FILES = sizeof(special_files) / sizeof(special_files[0])
 };
 
-static size_t special_offsets[NR_SPECIAL_FILES];
-static OpenFile open_files[MAX_REGULAR_OPEN_FILES];
+typedef FsOpen OpenFile;
 
-/*
- * Find a special device or proc file by exact pathname.
- */
+/* Open descriptions are shared by fork/dup; descriptor numbers remain local. */
+#define FS_MAX_OPEN_DESCRIPTIONS 512
+static OpenFile open_files[FS_MAX_OPEN_DESCRIPTIONS];
+static FsProcess boot_files;
+static FsProcess *active_files = &boot_files;
+
 static int find_special_file(const char *pathname)
 {
     for (int i = 0; i < NR_SPECIAL_FILES; i++)
@@ -142,54 +94,6 @@ static int find_special_file(const char *pathname)
     return -1;
 }
 
-/*
- * Return an allocated regular descriptor slot after validating the fd range.
- */
-static OpenFile *open_file(int fd)
-{
-    assert(fd >= FIRST_REGULAR_FD && fd < MAX_OPEN_FILES);
-
-    OpenFile *open = &open_files[fd - FIRST_REGULAR_FD];
-    assert(open->kind != OPEN_NONE);
-    return open;
-}
-
-/*
- * Allocate a descriptor slot for a regular file or directory.
- */
-static int allocate_fd(OpenKind kind, int readable, int writable, int append)
-{
-    for (int i = 0; i < MAX_REGULAR_OPEN_FILES; i++)
-    {
-        if (open_files[i].kind == OPEN_NONE)
-        {
-            open_files[i].kind = kind;
-            open_files[i].offset = 0;
-            open_files[i].readable = readable;
-            open_files[i].writable = writable;
-            open_files[i].append = append;
-            return FIRST_REGULAR_FD + i;
-        }
-    }
-
-    return -1;
-}
-
-/*
- * Decode POSIX access-mode bits into descriptor read/write permissions.
- */
-static void access_from_flags(int flags, int *readable, int *writable)
-{
-    const int access = flags & FS_O_ACCMODE;
-
-    *readable = access != FS_O_WRONLY;
-    *writable = access == FS_O_WRONLY || access == FS_O_RDWR;
-}
-
-/*
- * Build metadata from an opened regular file when the backend-specific open
- * path has already done the expensive pathname lookup.
- */
 static FsMetadata metadata_from_file(const FsFile *file)
 {
     FsMetadata metadata;
@@ -231,332 +135,697 @@ static void fill_stat_from_special(NanosStat *buf, int fd)
     buf->blocks = (int64_t)((special_files[fd].size + 511u) / 512u);
 }
 
-/*
- * Initialise the filesystem service and mount the selected regular backend.
- */
-void init_fs()
+static OpenFile *open_file(int fd)
 {
-    const AM_GPU_CONFIG_T gpuConfig = io_read(AM_GPU_CONFIG);
+    if (fd < 0 || fd >= FS_MAX_DESCRIPTORS)
+    {
+        return NULL;
+    }
 
-    assert(gpuConfig.present);
-    assert(gpuConfig.vmemsz > 0);
-    special_files[FD_FB].size = (size_t)gpuConfig.vmemsz;
-    assert(regular_fs_backend.init() == 0);
+    return active_files->entries[fd].open;
 }
 
-/*
- * Open a special file, regular file, or directory according to POSIX flags.
- */
+static int vacant_descriptor(const FsProcess *process, int minimum)
+{
+    for (int fd = minimum; fd < FS_MAX_DESCRIPTORS; fd++)
+    {
+        if (process->entries[fd].open == NULL)
+        {
+            return fd;
+        }
+    }
+
+    return -FS_EMFILE;
+}
+
+static int allocate_fd(OpenKind kind, int flags)
+{
+    int fd = vacant_descriptor(active_files, 0);
+
+    if (fd < 0)
+    {
+        return fd;
+    }
+
+    for (size_t i = 0; i < FS_MAX_OPEN_DESCRIPTIONS; i++)
+    {
+        OpenFile *open = &open_files[i];
+
+        if (open->references == 0)
+        {
+            memset(open, 0, sizeof(*open));
+            open->kind = kind;
+            open->references = 1;
+            open->flags = flags & (FS_O_ACCMODE | FS_O_APPEND | FS_O_NONBLOCK | FS_O_DIRECTORY);
+            open->readable = (flags & FS_O_ACCMODE) != FS_O_WRONLY;
+            open->writable = (flags & FS_O_ACCMODE) != FS_O_RDONLY;
+            active_files->entries[fd].open = open;
+            active_files->entries[fd].flags = (flags & FS_O_CLOEXEC) != 0 ? FS_FD_CLOEXEC : 0;
+            return fd;
+        }
+    }
+
+    return -FS_ENFILE;
+}
+
+static void release_description(OpenFile *open)
+{
+    assert(open != NULL && open->references > 0);
+
+    if (--open->references != 0)
+    {
+        return;
+    }
+
+    if (open->kind == OPEN_REGULAR)
+    {
+        regular_fs_backend.close(&open->file);
+    }
+    else if (open->kind == OPEN_PIPE_READ || open->kind == OPEN_PIPE_WRITE)
+    {
+        if (open->pipe != NULL)
+        {
+            fs_pipe_close(open->pipe, open->kind == OPEN_PIPE_WRITE);
+        }
+    }
+    else if (open->kind == OPEN_MEMORY && open->memory != NULL)
+    {
+        fs_memory_close(open->memory);
+    }
+
+    memset(open, 0, sizeof(*open));
+}
+
+static void close_descriptor(FsProcess *process, int fd)
+{
+    FsDescriptor *descriptor = &process->entries[fd];
+
+    if (descriptor->open != NULL)
+    {
+        release_description(descriptor->open);
+        memset(descriptor, 0, sizeof(*descriptor));
+    }
+}
+
+void fs_process_switch(FsProcess *process)
+{
+    active_files = process != NULL ? process : &boot_files;
+}
+
+void fs_process_close_all(FsProcess *process)
+{
+    for (int fd = 0; fd < FS_MAX_DESCRIPTORS; fd++)
+    {
+        close_descriptor(process, fd);
+    }
+}
+
+int fs_process_init(FsProcess *process)
+{
+    FsProcess *previous = active_files;
+    memset(process, 0, sizeof(*process));
+    fs_process_switch(process);
+
+    for (int special = FD_STDIN; special <= FD_STDERR; special++)
+    {
+        int fd = allocate_fd(OPEN_SPECIAL, special == FD_STDIN ? FS_O_RDONLY : FS_O_WRONLY);
+
+        if (fd < 0)
+        {
+            fs_process_close_all(process);
+            fs_process_switch(previous);
+            return fd;
+        }
+
+        open_file(fd)->special = special;
+    }
+
+    fs_process_switch(previous);
+    return 0;
+}
+
+void fs_process_clone(FsProcess *destination, const FsProcess *source)
+{
+    assert(destination != source);
+    memcpy(destination, source, sizeof(*destination));
+
+    for (int fd = 0; fd < FS_MAX_DESCRIPTORS; fd++)
+    {
+        if (destination->entries[fd].open != NULL)
+        {
+            destination->entries[fd].open->references++;
+        }
+    }
+}
+
+void fs_process_exec(FsProcess *process)
+{
+    for (int fd = 0; fd < FS_MAX_DESCRIPTORS; fd++)
+    {
+        if ((process->entries[fd].flags & FS_FD_CLOEXEC) != 0)
+        {
+            close_descriptor(process, fd);
+        }
+    }
+}
+
+void init_fs(void)
+{
+    const AM_GPU_CONFIG_T gpu_config = io_read(AM_GPU_CONFIG);
+    assert(gpu_config.present && gpu_config.vmemsz > 0);
+    special_files[FD_FB].size = (size_t)gpu_config.vmemsz;
+    assert(regular_fs_backend.init() == 0);
+    assert(fs_process_init(&boot_files) == 0);
+}
+
 int fs_open(const char *pathname, int flags, int mode)
 {
-    int readable;
-    int writable;
-    int fd;
-    char path_buf[FS_NORMALISED_PATH_MAX];
-    const char *path;
-
+    char path_buffer[FS_NORMALISED_PATH_MAX];
     (void)mode;
 
-    if (pathname == 0)
+    if (pathname == NULL || (flags & FS_O_ACCMODE) == FS_O_ACCMODE)
     {
-        return -1;
+        return -FS_EINVAL;
     }
 
-    /*
-     * Check the raw name first for legacy descriptor aliases such as "stdout"
-     * and "stderr".  Those names are intentionally not absolute paths, so
-     * normalising them to "/stdout" would hide the special-file table entry.
-     */
-    fd = find_special_file(pathname);
+    /* Legacy stdio aliases are matched before normalising ordinary paths. */
+    int special = find_special_file(pathname);
+    const char *path = pathname;
 
-    if (fd >= 0)
+    if (special < 0)
+    {
+        path = fs_normalise_path(pathname, path_buffer, sizeof(path_buffer));
+
+        if (path == NULL)
+        {
+            return -FS_EINVAL;
+        }
+
+        special = find_special_file(path);
+    }
+
+    if (special >= 0)
     {
         if ((flags & FS_O_DIRECTORY) != 0)
         {
-            return -1;
+            return -20; /* ENOTDIR */
         }
 
-        special_offsets[fd] = 0;
-        return fd;
-    }
+        int fd = allocate_fd(OPEN_SPECIAL, flags);
 
-    path = fs_normalise_path(pathname, path_buf, sizeof(path_buf));
-
-    if (path == 0)
-    {
-        return -1;
-    }
-
-    /*
-     * Check again after normalisation so app-relative device paths also work.
-     * For example, "dev/events" roots to "/dev/events" and should open the
-     * synthetic event stream rather than fall through to the FAT32 backend.
-     */
-    fd = find_special_file(path);
-
-    if (fd >= 0)
-    {
-        if ((flags & FS_O_DIRECTORY) != 0)
+        if (fd >= 0)
         {
-            return -1;
+            open_file(fd)->special = special;
         }
 
-        special_offsets[fd] = 0;
         return fd;
     }
-
-    access_from_flags(flags, &readable, &writable);
 
     if ((flags & FS_O_DIRECTORY) != 0)
     {
-        FsDir dir;
-        int new_fd;
+        FsDir directory;
 
-        if (regular_fs_backend.opendir(path, &dir) != 0)
+        if (regular_fs_backend.opendir(path, &directory) != 0)
         {
-            return -1;
+            return -20;
         }
 
-        new_fd = allocate_fd(OPEN_DIRECTORY, 1, 0, 0);
+        int fd = allocate_fd(OPEN_DIRECTORY, flags);
 
-        if (new_fd < 0)
+        if (fd < 0)
         {
-            return -1;
+            return fd;
         }
 
-        open_files[new_fd - FIRST_REGULAR_FD].dir = dir;
+        OpenFile *open = open_file(fd);
+        open->dir = directory;
+        open->readable = 1;
+        open->writable = 0;
 
-        if (regular_fs_backend.lookup(path, &open_files[new_fd - FIRST_REGULAR_FD].metadata) != 0)
+        if (regular_fs_backend.lookup(path, &open->metadata) != 0)
         {
-            open_files[new_fd - FIRST_REGULAR_FD].metadata.is_dir = 1;
-            open_files[new_fd - FIRST_REGULAR_FD].metadata.size = 0;
-            open_files[new_fd - FIRST_REGULAR_FD].metadata.inode = dir.u.fat32.first_cluster;
+            open->metadata.is_dir = 1;
+            open->metadata.inode = directory.u.fat32.first_cluster;
         }
 
-        return new_fd;
+        return fd;
     }
 
     FsFile file;
+    bool exists = regular_fs_backend.open(path, &file) == 0;
 
-    if (regular_fs_backend.open(path, &file) == 0)
+    if (exists && (flags & (FS_O_CREAT | FS_O_EXCL)) == (FS_O_CREAT | FS_O_EXCL))
     {
-        int new_fd;
-
-        if ((flags & FS_O_EXCL) != 0 && (flags & FS_O_CREAT) != 0)
-        {
-            regular_fs_backend.close(&file);
-            return -1;
-        }
-
-        if ((flags & FS_O_TRUNC) != 0)
-        {
-            if (!writable || regular_fs_backend.truncate(&file, 0) != 0)
-            {
-                regular_fs_backend.close(&file);
-                return -1;
-            }
-        }
-
-        new_fd = allocate_fd(OPEN_REGULAR, readable, writable, (flags & FS_O_APPEND) != 0);
-
-        if (new_fd < 0)
-        {
-            regular_fs_backend.close(&file);
-            return -1;
-        }
-
-        open_files[new_fd - FIRST_REGULAR_FD].file = file;
-        open_files[new_fd - FIRST_REGULAR_FD].metadata = metadata_from_file(&file);
-
-        if ((flags & FS_O_APPEND) != 0)
-        {
-            open_files[new_fd - FIRST_REGULAR_FD].offset = file.size;
-        }
-
-        return new_fd;
+        regular_fs_backend.close(&file);
+        return -17; /* EEXIST */
     }
 
-    if ((flags & FS_O_CREAT) != 0)
+    if (!exists && ((flags & FS_O_CREAT) == 0 || regular_fs_backend.create(path, &file) != 0))
     {
-        int new_fd;
-
-        if (regular_fs_backend.create(path, &file) != 0)
-        {
-            return -1;
-        }
-
-        new_fd = allocate_fd(OPEN_REGULAR, readable, writable, (flags & FS_O_APPEND) != 0);
-
-        if (new_fd < 0)
-        {
-            regular_fs_backend.close(&file);
-            return -1;
-        }
-
-        open_files[new_fd - FIRST_REGULAR_FD].file = file;
-        open_files[new_fd - FIRST_REGULAR_FD].metadata = metadata_from_file(&file);
-        return new_fd;
+        return -2; /* ENOENT */
     }
 
-#ifdef CONFIG_TRACE_FS_OPEN_MISS
-    Log("fs_open: Invalid pathname: %s", pathname);
-#endif
-    return -1;
-}
-
-/*
- * Read up to len bytes from a descriptor and advance its offset on success.
- */
-size_t fs_read(int fd, void *buf, size_t len)
-{
-    assert(fd >= 0 && fd < MAX_OPEN_FILES);
-
-    if (fd < FIRST_REGULAR_FD)
+    if ((flags & FS_O_TRUNC) != 0 &&
+        ((flags & FS_O_ACCMODE) == FS_O_RDONLY || regular_fs_backend.truncate(&file, 0) != 0))
     {
-        SpecialFile *file = &special_files[fd];
+        regular_fs_backend.close(&file);
+        return -FS_EINVAL;
+    }
 
-        if (file->read == 0)
-        {
-            return (size_t)-1;
-        }
+    int fd = allocate_fd(OPEN_REGULAR, flags);
 
-        return file->read(buf, special_offsets[fd], len);
+    if (fd < 0)
+    {
+        regular_fs_backend.close(&file);
+        return fd;
     }
 
     OpenFile *open = open_file(fd);
-
-    if (open->kind != OPEN_REGULAR || !open->readable)
-    {
-        return (size_t)-1;
-    }
-
-    const size_t ret = regular_fs_backend.read(&open->file, open->offset, buf, len);
-
-    if (ret != (size_t)-1)
-    {
-        open->offset += ret;
-    }
-
-    return ret;
+    open->file = file;
+    open->metadata = metadata_from_file(&file);
+    open->offset = (flags & FS_O_APPEND) != 0 ? file.size : 0;
+    return fd;
 }
 
-/*
- * Write up to len bytes to a descriptor and advance its offset on success.
- */
-size_t fs_write(int fd, const void *buf, size_t len)
+size_t fs_read(int fd, void *buffer, size_t length)
 {
-    assert(fd >= 0 && fd < MAX_OPEN_FILES);
-
-    if (fd < FIRST_REGULAR_FD)
-    {
-        SpecialFile *file = &special_files[fd];
-
-        if (file->write == 0)
-        {
-            return (size_t)-1;
-        }
-
-        return file->write(buf, special_offsets[fd], len);
-    }
-
     OpenFile *open = open_file(fd);
 
-    if (open->kind != OPEN_REGULAR || !open->writable)
+    if (open == NULL || !open->readable)
     {
-        return (size_t)-1;
+        return (size_t)-FS_EBADF;
     }
 
-    if (open->append)
+    if (buffer == NULL && length != 0)
     {
-        open->offset = open->file.size;
+        return (size_t)-FS_EFAULT;
     }
 
-    const size_t ret = regular_fs_backend.write(&open->file, open->offset, buf, len);
-
-    if (ret != (size_t)-1)
+    if (open->kind == OPEN_SPECIAL)
     {
-        open->offset += ret;
+        SpecialFile *special = &special_files[open->special];
+        return special->read != NULL ? special->read(buffer, open->offset, length) : (size_t)-FS_EBADF;
+    }
+
+    if (open->kind == OPEN_PIPE_READ)
+    {
+        return fs_pipe_read(open->pipe, buffer, length);
+    }
+
+    size_t result;
+
+    if (open->kind == OPEN_MEMORY)
+    {
+        result = fs_memory_read(open->memory, open->offset, buffer, length);
+    }
+    else if (open->kind == OPEN_REGULAR)
+    {
+        result = regular_fs_backend.read(&open->file, open->offset, buffer, length);
+    }
+    else
+    {
+        return (size_t)-21; /* EISDIR */
+    }
+
+    if ((intptr_t)result >= 0)
+    {
+        open->offset += result;
+    }
+
+    return result;
+}
+
+size_t fs_write(int fd, const void *buffer, size_t length)
+{
+    OpenFile *open = open_file(fd);
+
+    if (open == NULL || !open->writable)
+    {
+        return (size_t)-FS_EBADF;
+    }
+
+    if (buffer == NULL && length != 0)
+    {
+        return (size_t)-FS_EFAULT;
+    }
+
+    if (open->kind == OPEN_SPECIAL)
+    {
+        SpecialFile *special = &special_files[open->special];
+        return special->write != NULL ? special->write(buffer, open->offset, length) : (size_t)-FS_EBADF;
+    }
+
+    if (open->kind == OPEN_PIPE_WRITE)
+    {
+        open->pending_write = length;
+        return fs_pipe_write(open->pipe, buffer, length);
+    }
+
+    if ((open->flags & FS_O_APPEND) != 0)
+    {
+        open->offset = open->kind == OPEN_MEMORY ? fs_memory_size(open->memory) : open->file.size;
+    }
+
+    size_t result;
+
+    if (open->kind == OPEN_MEMORY)
+    {
+        result = fs_memory_write(open->memory, open->offset, buffer, length);
+    }
+    else if (open->kind == OPEN_REGULAR)
+    {
+        result = regular_fs_backend.write(&open->file, open->offset, buffer, length);
+    }
+    else
+    {
+        return (size_t)-FS_EBADF;
+    }
+
+    if ((intptr_t)result >= 0)
+    {
+        open->offset += result;
         open->metadata.size = open->file.size;
     }
 
-    return ret;
+    return result;
 }
 
-/*
- * Reposition a descriptor using SEEK_SET, SEEK_CUR, or SEEK_END.
- */
-size_t fs_lseek(int fd, size_t offset, int whence)
+static size_t seek_offset(size_t current, size_t size, size_t offset, int whence)
 {
-    assert(fd >= 0 && fd < MAX_OPEN_FILES);
-
-    if (fd >= FIRST_REGULAR_FD)
-    {
-        OpenFile *open = open_file(fd);
-
-        if (open->kind == OPEN_DIRECTORY)
-        {
-            if (whence != SEEK_SET || offset != 0)
-            {
-                return (size_t)-1;
-            }
-
-            open->offset = 0;
-            open->dir.u.fat32.next_entry_index = 0;
-            return 0;
-        }
-
-        const size_t new_offset = regular_fs_backend.lseek(&open->file, open->offset, offset, whence);
-        open->offset = new_offset;
-        return new_offset;
-    }
-
-    const size_t old_offset = special_offsets[fd];
-    const size_t file_size = special_files[fd].size;
-    size_t new_offset = -1;
+    size_t base;
 
     switch (whence)
     {
     case SEEK_SET:
-        new_offset = offset;
+        base = 0;
         break;
     case SEEK_CUR:
-        new_offset = old_offset + offset;
+        base = current;
         break;
     case SEEK_END:
-        new_offset = file_size + offset;
+        base = size;
         break;
     default:
-        panic("fs_lseek: invalid whence");
-        return (size_t)-1;
+        return (size_t)-FS_EINVAL;
     }
 
-    assert(new_offset <= file_size);
-    special_offsets[fd] = new_offset;
-    return new_offset;
+    intptr_t displacement = (intptr_t)offset;
+
+    if (displacement < 0)
+    {
+        size_t magnitude = (size_t)(-(displacement + 1)) + 1;
+
+        if (magnitude > base)
+        {
+            return (size_t)-FS_EINVAL;
+        }
+
+        return base - magnitude;
+    }
+
+    if (base > (size_t)INTPTR_MAX - offset)
+    {
+        return (size_t)-FS_EINVAL;
+    }
+
+    return base + offset;
 }
 
-/*
- * Close a regular or directory descriptor and make its slot reusable.
- */
+size_t fs_lseek(int fd, size_t offset, int whence)
+{
+    OpenFile *open = open_file(fd);
+
+    if (open == NULL)
+    {
+        return (size_t)-FS_EBADF;
+    }
+
+    if (open->kind == OPEN_PIPE_READ || open->kind == OPEN_PIPE_WRITE)
+    {
+        return (size_t)-FS_ESPIPE;
+    }
+
+    if (open->kind == OPEN_DIRECTORY)
+    {
+        if (whence != SEEK_SET || offset != 0)
+        {
+            return (size_t)-FS_EINVAL;
+        }
+
+        open->dir.u.fat32.next_entry_index = 0;
+        open->offset = 0;
+        return 0;
+    }
+
+    size_t result;
+
+    if (open->kind == OPEN_REGULAR)
+    {
+        result = regular_fs_backend.lseek(&open->file, open->offset, offset, whence);
+    }
+    else
+    {
+        size_t size = open->kind == OPEN_MEMORY ? fs_memory_size(open->memory) : special_files[open->special].size;
+        result = seek_offset(open->offset, size, offset, whence);
+
+        if (open->kind == OPEN_SPECIAL && (intptr_t)result >= 0 && result > size)
+        {
+            return (size_t)-FS_EINVAL;
+        }
+    }
+
+    if ((intptr_t)result >= 0)
+    {
+        open->offset = result;
+    }
+
+    return result;
+}
+
 int fs_close(int fd)
 {
-    assert(fd >= 0 && fd < MAX_OPEN_FILES);
-
-    if (fd < FIRST_REGULAR_FD)
+    if (open_file(fd) == NULL)
     {
-        return 0;
+        return -FS_EBADF;
     }
 
-    OpenFile *open = &open_files[fd - FIRST_REGULAR_FD];
+    close_descriptor(active_files, fd);
+    return 0;
+}
 
-    if (open->kind == OPEN_NONE)
+static int duplicate_from(int fd, int minimum, unsigned descriptor_flags)
+{
+    OpenFile *open = open_file(fd);
+
+    if (open == NULL)
     {
-        return 0;
+        return -FS_EBADF;
     }
 
-    const int ret = open->kind == OPEN_REGULAR ? regular_fs_backend.close(&open->file) : 0;
-    memset(open, 0, sizeof(*open));
-    return ret;
+    if (minimum < 0 || minimum >= FS_MAX_DESCRIPTORS)
+    {
+        return -FS_EINVAL;
+    }
+
+    int destination = vacant_descriptor(active_files, minimum);
+
+    if (destination >= 0)
+    {
+        open->references++;
+        active_files->entries[destination].open = open;
+        active_files->entries[destination].flags = descriptor_flags;
+    }
+
+    return destination;
+}
+
+int fs_dup(int fd)
+{
+    return duplicate_from(fd, 0, 0);
+}
+
+int fs_dup2(int fd, int destination)
+{
+    OpenFile *open = open_file(fd);
+
+    if (open == NULL || destination < 0 || destination >= FS_MAX_DESCRIPTORS)
+    {
+        return -FS_EBADF;
+    }
+
+    if (fd != destination)
+    {
+        /* Retain first: both numbers may already name the same description. */
+        open->references++;
+        close_descriptor(active_files, destination);
+        active_files->entries[destination].open = open;
+        active_files->entries[destination].flags = 0;
+    }
+
+    return destination;
+}
+
+int fs_fcntl(int fd, int command, uintptr_t argument)
+{
+    OpenFile *open = open_file(fd);
+
+    if (open == NULL)
+    {
+        return -FS_EBADF;
+    }
+
+    switch (command)
+    {
+    case 0: /* F_DUPFD */
+        return duplicate_from(fd, (int)argument, 0);
+    case 1: /* F_GETFD */
+        return (int)active_files->entries[fd].flags;
+    case 2: /* F_SETFD */
+        active_files->entries[fd].flags = (unsigned)argument & FS_FD_CLOEXEC;
+        return 0;
+    case 3: /* F_GETFL */
+        return open->flags;
+    case 4: /* F_SETFL: access mode is fixed when the description is opened. */
+        open->flags = (open->flags & ~(FS_O_APPEND | FS_O_NONBLOCK)) | ((int)argument & (FS_O_APPEND | FS_O_NONBLOCK));
+        return 0;
+    case 14: /* F_DUPFD_CLOEXEC */
+        return duplicate_from(fd, (int)argument, FS_FD_CLOEXEC);
+    default:
+        return -FS_EINVAL;
+    }
+}
+
+int fs_pipe2(int descriptors[2], int flags)
+{
+    if (descriptors == NULL)
+    {
+        return -FS_EFAULT;
+    }
+
+    if ((flags & ~(FS_O_NONBLOCK | FS_O_CLOEXEC)) != 0)
+    {
+        return -FS_EINVAL;
+    }
+
+    int read_fd = allocate_fd(OPEN_PIPE_READ, flags | FS_O_RDONLY);
+
+    if (read_fd < 0)
+    {
+        return read_fd;
+    }
+
+    int write_fd = allocate_fd(OPEN_PIPE_WRITE, flags | FS_O_WRONLY);
+
+    if (write_fd < 0)
+    {
+        fs_close(read_fd);
+        return write_fd;
+    }
+
+    FsPipe *pipe = fs_pipe_new();
+
+    if (pipe == NULL)
+    {
+        fs_close(read_fd);
+        fs_close(write_fd);
+        return -FS_ENFILE;
+    }
+
+    open_file(read_fd)->pipe = pipe;
+    open_file(write_fd)->pipe = pipe;
+    descriptors[0] = read_fd;
+    descriptors[1] = write_fd;
+    return 0;
+}
+
+bool fs_is_nonblocking(int fd)
+{
+    OpenFile *open = open_file(fd);
+    return open != NULL && (open->flags & FS_O_NONBLOCK) != 0;
+}
+
+bool fs_would_block(int fd, bool writing)
+{
+    OpenFile *open = open_file(fd);
+
+    if (open == NULL || open->kind != (writing ? OPEN_PIPE_WRITE : OPEN_PIPE_READ))
+    {
+        return false;
+    }
+
+    return fs_pipe_blocked(open->pipe, writing, open->pending_write);
+}
+
+int fs_memfd_create(const char *name, unsigned flags)
+{
+    if (name == NULL)
+    {
+        return -FS_EFAULT;
+    }
+
+    if ((flags & ~1u) != 0)
+    {
+        return -FS_EINVAL;
+    }
+
+    /* Names are diagnostic labels, not paths or a shared-memory namespace. */
+    size_t length = 0;
+
+    while (name[length] != '\0' && length <= 249)
+    {
+        length++;
+    }
+
+    if (length > 249)
+    {
+        return -FS_EINVAL;
+    }
+
+    int fd = allocate_fd(OPEN_MEMORY, FS_O_RDWR | ((flags & 1u) != 0 ? FS_O_CLOEXEC : 0));
+
+    if (fd < 0)
+    {
+        return fd;
+    }
+
+    FsMemoryFile *file = fs_memory_new();
+
+    if (file == NULL)
+    {
+        fs_close(fd);
+        return -FS_ENFILE;
+    }
+
+    open_file(fd)->memory = file;
+    return fd;
+}
+
+int fs_memfd_acquire(int fd, size_t offset, size_t length, int prot, void **object)
+{
+    OpenFile *open = open_file(fd);
+
+    if (open == NULL)
+    {
+        return -FS_EBADF;
+    }
+
+    /* PROT_READ/PROT_WRITE use the shared userspace values 1 and 2. */
+    if (open->kind != OPEN_MEMORY || object == NULL || !open->readable ||
+        ((prot & 2) != 0 && !open->writable) || (prot & ~3) != 0)
+    {
+        return -FS_EINVAL;
+    }
+
+    size_t size = fs_memory_size(open->memory);
+
+    if (offset % PGSIZE != 0 || length == 0 || offset > size || length > size - offset)
+    {
+        return -FS_EINVAL;
+    }
+
+    fs_memfd_retain(open->memory);
+    *object = open->memory;
+    return 0;
 }
 
 /*
@@ -614,33 +883,45 @@ int fs_stat(const char *pathname, NanosStat *buf)
     return 0;
 }
 
-/*
- * Fill metadata for an open descriptor.
- */
-int fs_fstat(int fd, NanosStat *buf)
+
+int fs_fstat(int fd, NanosStat *buffer)
 {
-    if (fd < 0 || fd >= MAX_OPEN_FILES || buf == 0)
+    OpenFile *open = open_file(fd);
+
+    if (open == NULL)
     {
-        return -1;
+        return -FS_EBADF;
     }
 
-    if (fd < FIRST_REGULAR_FD)
+    if (buffer == NULL)
     {
-        fill_stat_from_special(buf, fd);
+        return -FS_EFAULT;
+    }
+
+    if (open->kind == OPEN_SPECIAL)
+    {
+        fill_stat_from_special(buffer, open->special);
         return 0;
     }
 
-    OpenFile *open = open_file(fd);
-    FsMetadata metadata;
-
-    metadata = open->metadata;
+    FsMetadata metadata = open->metadata;
 
     if (open->kind == OPEN_REGULAR)
     {
         metadata.size = open->file.size;
     }
+    else if (open->kind == OPEN_MEMORY)
+    {
+        metadata.size = fs_memory_size(open->memory);
+    }
 
-    fill_stat_from_metadata(buf, &metadata);
+    fill_stat_from_metadata(buffer, &metadata);
+
+    if (open->kind == OPEN_PIPE_READ || open->kind == OPEN_PIPE_WRITE)
+    {
+        buffer->mode = 0010000u | 0600u; /* S_IFIFO */
+    }
+
     return 0;
 }
 
@@ -676,14 +957,14 @@ int fs_getdents(int fd, void *buf, int len)
     size_t used = 0;
     const size_t record_len = sizeof(NanosDirent);
 
-    if (fd < FIRST_REGULAR_FD || fd >= MAX_OPEN_FILES || buf == 0 || len <= 0 || (size_t)len < record_len)
+    if (buf == NULL || len <= 0 || (size_t)len < record_len)
     {
         return -1;
     }
 
     OpenFile *open = open_file(fd);
 
-    if (open->kind != OPEN_DIRECTORY)
+    if (open == NULL || open->kind != OPEN_DIRECTORY)
     {
         return -1;
     }
@@ -724,31 +1005,34 @@ int fs_getdents(int fd, void *buf, int len)
     return (int)used;
 }
 
-/*
- * Resize an open regular file.
- */
+
 int fs_ftruncate(int fd, size_t size)
 {
-    if (fd < FIRST_REGULAR_FD || fd >= MAX_OPEN_FILES)
-    {
-        return -1;
-    }
-
     OpenFile *open = open_file(fd);
 
-    if (open->kind != OPEN_REGULAR || !open->writable)
+    if (open == NULL || !open->writable)
     {
-        return -1;
+        return -FS_EBADF;
     }
 
-    const int ret = regular_fs_backend.truncate(&open->file, size);
+    if (open->kind == OPEN_MEMORY)
+    {
+        return fs_memory_resize(open->memory, size);
+    }
 
-    if (ret == 0)
+    if (open->kind != OPEN_REGULAR)
+    {
+        return -FS_EINVAL;
+    }
+
+    int result = regular_fs_backend.truncate(&open->file, size);
+
+    if (result == 0)
     {
         open->metadata.size = open->file.size;
     }
 
-    return ret;
+    return result;
 }
 
 /*

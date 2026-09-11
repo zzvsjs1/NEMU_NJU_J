@@ -50,12 +50,11 @@ static inline void set_satp(void *pdir)
     // RV32 uses Sv32, whose mode value is 1 in bit 31. RV64 uses Sv39, whose
     // mode value is 8 in bits [63:60]. ASID is left as zero for both cases
     // because this small NEMU port does not maintain per-address-space ASIDs.
-    // Real hardware requires an sfence.vma around address-space changes, but
-    // this NEMU target does not model a guest TLB and currently does not decode
-    // sfence.vma. The omission is therefore NEMU-specific, not portable RISC-V.
+    // Flush translations after changing the root. This also invalidates NEMU's
+    // JIT translation caches when a retired physical root is later reused.
     uintptr_t root_ppn = ((uintptr_t)pdir >> PAGE_SHIFT) & SATP_PPN_MASK;
     uintptr_t mode = SATP_MODE << SATP_MODE_SHIFT;
-    asm volatile("csrw satp, %0" : : "r"(mode | root_ppn));
+    asm volatile("csrw satp, %0\n\tsfence.vma zero, zero" : : "r"(mode | root_ppn) : "memory");
 }
 
 static_assert(offsetof(Context, mcause) == (NR_REGS + 0) * sizeof(uintptr_t));
@@ -95,7 +94,7 @@ bool vme_init(void *(*pgalloc_f)(int), void (*pgfree_f)(void *))
 
         for (; va < segments[i].end; va += PGSIZE)
         {
-            map(&kas, va, va, 0);
+            map(&kas, va, va, MMAP_READ | MMAP_WRITE);
         }
     }
 
@@ -150,8 +149,6 @@ void __am_switch(Context *c)
 
 void map(AddrSpace *as, void *va, void *pa, int prot)
 {
-    (void)prot;
-
     // ---- Basic sanity checks ----
     assert(as != NULL);
     assert(as->ptr != NULL);
@@ -221,10 +218,15 @@ void map(AddrSpace *as, void *va, void *pa, int prot)
         table = (PTE *)next_table_base;
     }
 
-    // This implementation does not enforce fine-grained leaf permissions, so
-    // R/W/X are all set to avoid permission faults. A and D are also set to
-    // avoid requiring hardware-managed accessed/dirty updates.
-    uintptr_t flags = PTE_V | PTE_R | PTE_W | PTE_X | PTE_A | PTE_D;
+    // AM exposes read/write permissions but no separate execute permission.
+    // Retain execute access for ELF text and honour read-only data mappings.
+    // A/D remain set because this platform does not need software A/D faults.
+    uintptr_t flags = PTE_V | PTE_R | PTE_X | PTE_A | PTE_D;
+
+    if (prot & MMAP_WRITE)
+    {
+        flags |= PTE_W;
+    }
 
     // Mark user pages with U=1, kernel pages keep U=0.
     // User space is as->area, protect() sets it to USER_SPACE.

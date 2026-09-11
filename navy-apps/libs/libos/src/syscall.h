@@ -30,7 +30,14 @@ enum
     SYS_rename,
     SYS_truncate,
     SYS_ftruncate,
-    SYS_clock_gettime
+    SYS_clock_gettime,
+    SYS_pipe2,
+    SYS_dup,
+    SYS_dup2,
+    SYS_fcntl,
+    SYS_memfd_create,
+    SYS_mmap,
+    SYS_munmap
 };
 
 #endif

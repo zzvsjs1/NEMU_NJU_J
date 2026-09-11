@@ -266,12 +266,8 @@ void map(AddrSpace *as, void *va, void *pa, int prot)
     if ((ptable[table_index] & PTE_V) != 0u)
         map_virtual_address_panic("duplicate", vaddr);
 
-    /*
-     * This mapping implementation does not distinguish fine-grained read/write
-     * permissions.  A mapped leaf is valid and dirty so both loads and stores
-     * can proceed.
-     */
-    ptable[table_index] = (paddr & MIPS32_PTE_ADDR_MASK) | PTE_V | PTE_D;
+    /* EntryLo.D controls store permission; readable mappings remain valid. */
+    ptable[table_index] = (paddr & MIPS32_PTE_ADDR_MASK) | PTE_V | ((prot & MMAP_WRITE) ? PTE_D : 0);
 
     /* A cached translation must never survive a page-table modification. */
     __am_tlb_clear();

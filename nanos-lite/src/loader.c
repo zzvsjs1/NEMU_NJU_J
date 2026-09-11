@@ -201,7 +201,6 @@ static uintptr_t load_mapped(PCB *pcb, int fd, const Elf_Phdr *phdr, uintptr_t m
             memset(page_pa, 0, PGSIZE);
             map(&pcb->as, (void *)page_va, page_pa, prot);
         }
-#if defined(__ISA_X86__)
         else if (prot & MMAP_WRITE)
         {
             /*
@@ -209,10 +208,9 @@ static uintptr_t load_mapped(PCB *pcb, int fd, const Elf_Phdr *phdr, uintptr_t m
              * read-only segment mapped it first, a later writable segment must
              * upgrade the same physical page rather than allocate a new one.
              */
-            map(&pcb->as, (void *)page_va, page_pa, MMAP_NONE);
+            assert(nanos_pagewalk_unmap(pcb->as.ptr, page_va) == 0);
             map(&pcb->as, (void *)page_va, page_pa, MMAP_READ | MMAP_WRITE);
         }
-#endif
 
         // Load file bytes that overlap with this page.
         uintptr_t page_begin = page_va;

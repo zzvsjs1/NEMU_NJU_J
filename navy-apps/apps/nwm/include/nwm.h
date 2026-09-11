@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <assert.h>
+#include <sys/types.h>
 #include <BDF.h>
 
 class Window;
@@ -13,6 +14,7 @@ class WindowManager;
     _("t", timer) \
     _("ku", keyup) \
     _("kd", keydown) \
+    _("md", mousedown) \
     _("A-GRAVE", switch_window) \
     _("A-UP", moveup_window) \
     _("A-DOWN", movedown_window) \
@@ -44,6 +46,9 @@ class Window
 
     int read_fd, write_fd; // IPC file descriptors. read_fd must be non-blocking
     int fbdev_fd;
+    pid_t child_pid;
+    int child_status;
+    bool smoke_canvas_seen;
 
     uint32_t *canvas;
     uint32_t *fb; // directly drawn by children
@@ -53,13 +58,13 @@ class Window
 
     void move(int x, int y);
     void center();
-    void resize(int w, int h);
+    bool resize(int w, int h);
 
     void draw_px(int x, int y, uint32_t color);
     void draw_ch(BDF_Font *font, int x, int y, char ch, uint32_t color);
     void draw();
 
-    void update();
+    bool update();
 };
 
 class BgImage;
@@ -80,11 +85,15 @@ class WindowManager
     void set_focus(Window *);
     void draw_px(int x, int y, uint32_t col, bool has_alpha);
     void draw_window(Window *win);
+    void validate_smoke_canvases();
+    void launch_selected_app();
 
   public:
     int w, h, tw, th;
     BDF_Font *font, *title_font;
     Window *focus, *windows[16];
+    bool smoke_test, smoke_failed;
+    int smoke_validated, smoke_exited;
 
     WindowManager(int width, int height);
     ~WindowManager();

@@ -151,7 +151,7 @@ Applications included in the `apps/` directory:
 * `lua`: LUA script interpreter.
 * `busybox`: BusyBox 1.32.0. Only a few tools work if system calls are limited.
 * `onscripter`: NScripter interpreter for running visual novels like Planetarian, Clannad in Navy.
-* `nwm`: NJU window manager (requires `mmap`; currently only runs on native due to newlib limitation).
+* `nwm`: NJU window manager. Guest builds require Nanos-lite's process, pipe, descriptor and shared-memory support; see [the NWM guide](apps/nwm/README.md).
 
 ## Application Development Guide
 
@@ -185,7 +185,7 @@ See `apps/nterm/src/term.cpp` for details.
 
 Applications created via NWM communicate with NWM using the following file descriptors:
 * File descriptor `3`: Event pipe. Reading from this gives key events in `/dev/events` format.
-* File descriptor `4`: Graphics control pipe. Write two integers (width and height) separated by a space to request a window. Then poll FD 3 for response. If successful, FD 3 returns `mmap ok`.
+* File descriptor `4`: Graphics control pipe. Write two integers (width and height) separated by a space to request a window. Then poll FD 3 for response. If successful, FD 3 returns `mmap ok`. A `0 0` request asks NWM to choose an area that fits the display and its decorations; the reply is `mmap ok WIDTH HEIGHT`, and NDL returns those dimensions to the caller.
 * File descriptor `5`: Shared memory canvas, accessible after window creation confirmation. Its size matches the requested window.
 
 
@@ -333,7 +333,7 @@ Navy目前收录的应用程序位于`apps/`目录下, 包括
 * `lua`: LUA脚本解释器
 * `busybox`: BusyBox套件(版本1.32.0), 系统调用较少时只能运行少量工具
 * `onscripter`: NScripter脚本解释器, 在Navy环境中可支持Planetarian, Clannad等游戏的运行
-* `nwm`: NJU窗口管理器(需要mmap, newlib中不支持, 故目前只能运行在native)
+* `nwm`: NJU窗口管理器，需要Nanos-lite的进程、管道、文件描述符和共享内存支持；详见[运行指南](apps/nwm/README.md)。
 
 ## 应用程序编写指南
 

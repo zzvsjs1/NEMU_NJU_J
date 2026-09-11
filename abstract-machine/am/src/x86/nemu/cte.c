@@ -111,8 +111,15 @@ bool cte_init(Context *(*handler)(Event, Context *))
     idt[14] = GATE32(STS_IG, KSEL(SEG_KCODE), __am_vecpf, DPL_KERN);
 
     // ---------------------- system call ----------------------------
-    idt[0x80] = GATE32(STS_TG, KSEL(SEG_KCODE), __am_vecsys, DPL_USER);
-    idt[0x81] = GATE32(STS_TG, KSEL(SEG_KCODE), __am_vectrap, DPL_KERN);
+    /*
+     * Mask interrupts as part of hardware entry. A trap gate leaves a window
+     * before the assembly cli where a timer can suspend this kernel entry.
+     * Such a context has no user-root marker; resuming it after another process
+     * ran would retain that process's page table and privileged stack pointer.
+     * Interrupt gates close the window while preserving IF in the saved frame.
+     */
+    idt[0x80] = GATE32(STS_IG, KSEL(SEG_KCODE), __am_vecsys, DPL_USER);
+    idt[0x81] = GATE32(STS_IG, KSEL(SEG_KCODE), __am_vectrap, DPL_KERN);
 
     set_idt(idt, sizeof(idt));
 

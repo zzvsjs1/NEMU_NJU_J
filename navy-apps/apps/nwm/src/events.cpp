@@ -2,6 +2,7 @@
 #include <unistd.h>
 #include <string.h>
 #include <stdlib.h>
+#include <sys/wait.h>
 
 #define DECL(n, h) {n, sizeof(n) - 1, &WindowManager::evt_##h},
 
@@ -28,29 +29,99 @@ void WindowManager::handle_event(const char *evt)
 
 void WindowManager::evt_timer(const char *evt)
 {
-    for (Window *w : windows)
+    for (Window *&w : windows)
     {
-        if (w)
-            w->update();
+        if (w && !w->update())
+        {
+            if (smoke_test)
+            {
+                smoke_exited++;
+
+                if (!w->smoke_canvas_seen || !WIFEXITED(w->child_status) || WEXITSTATUS(w->child_status) != 0)
+                    smoke_failed = true;
+            }
+
+            w->draw();
+
+            if (focus == w)
+                focus = nullptr;
+
+            delete w;
+            w = nullptr;
+        }
+    }
+
+    if (!focus)
+    {
+        for (Window *w : windows)
+        {
+            if (w)
+            {
+                set_focus(w);
+                break;
+            }
+        }
+
+        if (!focus)
+        {
+            display_appfinder = true;
+            display_switcher = false;
+        }
     }
 
     render();
+
+    if (smoke_test)
+        validate_smoke_canvases();
 }
 
 static int ctrl = 0, alt = 0, shift = 0;
 
 static void send_key_to_apps(Window *win, const char *key, int down)
 {
-    assert(win->write_fd);
+    if (win->write_fd < 0)
+        return;
+
     char buf[64];
     sprintf(buf, "k%c %s\n", (down ? 'd' : 'u'), key);
     write(win->write_fd, buf, strlen(buf));
 }
 
+void WindowManager::launch_selected_app()
+{
+    const char *command = appfinder->getcmd();
+
+    if (command == nullptr)
+        return;
+
+    /* Mouse and keyboard activation share the same spawn and visibility rules. */
+    display_appfinder = spawn(command, (const char **)appfinder->getargv()) == nullptr;
+    appfinder->draw();
+}
+
+void WindowManager::evt_mousedown(const char *evt)
+{
+    if (!display_appfinder)
+        return;
+
+    char button[16];
+    int mouse_x, mouse_y, buttons;
+
+    if (sscanf(evt, "%15s %d %d %d", button, &mouse_x, &mouse_y, &buttons) != 4 ||
+        strcmp(button, "LEFT") != 0)
+        return;
+
+    /* Device coordinates cover the whole display, as do the finder hit boxes. */
+    if (appfinder->select_at(mouse_x, mouse_y))
+        launch_selected_app();
+}
+
 void WindowManager::evt_keydown(const char *evt)
 {
     char key[20];
-    sscanf(evt, "%s", key);
+
+    if (sscanf(evt, "%19s", key) != 1)
+        return;
 
     if (strcmp(key, "LALT") == 0)
     {
@@ -72,8 +143,8 @@ void WindowManager::evt_keydown(const char *evt)
 
     if (ctrl || alt)
     {
-        char event[20];
-        sprintf(event, "%s%s%s", ctrl ? "C-" : "", alt ? "A-" : "", key);
+        char event[24];
+        snprintf(event, sizeof(event), "%s%s%s", ctrl ? "C-" : "", alt ? "A-" : "", key);
         handle_event(event);
     }
     else
@@ -88,9 +159,7 @@ void WindowManager::evt_keydown(const char *evt)
                 appfinder->next();
             else if (strcmp(key, "RETURN") == 0)
             {
-                spawn(appfinder->getcmd(), (const char **)appfinder->getargv()); // fall through
-                display_appfinder = false;
-                appfinder->draw();
+                launch_selected_app();
             }
             else if (strcmp(key, "ESCAPE") == 0)
             {
@@ -108,7 +177,9 @@ void WindowManager::evt_keydown(const char *evt)
 void WindowManager::evt_keyup(const char *evt)
 {
     char key[20];
-    sscanf(evt, "%s", key);
+
+    if (sscanf(evt, "%19s", key) != 1)
+        return;
 
     if (strcmp(key, "LALT") == 0)
     {
