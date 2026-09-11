@@ -42,7 +42,7 @@ LOADER_CFLAGS := $(CFLAGS) -I../../include \
 	-I../../../abstract-machine/am/include -I../../../abstract-machine/klib/include \
 	-I../../../navy-apps/libs/libos/src \
 	-D__ISA_MIPS32__ -DARCH_H='"arch/mips32-nemu.h"' -U__LP64__
-TIME_ABI_RV_CC ?= riscv64-linux-gnu-gcc
+TIME_ABI_RV_CC ?= riscv64-unknown-elf-gcc
 TIME_ABI_RV_CFLAGS := -std=c11 -Wall -Wextra -Werror -march=rv32im_zicsr -mabi=ilp32 \
 	-DARCH_H='"arch/riscv.h"' -I../../../navy-apps/libs/libc/include -I../../include \
 	-I../../../abstract-machine/am/include -I../../../abstract-machine/klib/include

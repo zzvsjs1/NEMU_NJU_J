@@ -449,8 +449,22 @@ source scripts/setup-env.sh
 make -B -C nemu ISA=riscv32
 ```
 
-Useful dependencies include a RISC-V toolchain that can emit RV32IM with Zicsr
-using `-march=rv32im_zicsr -mabi=ilp32` and RV64IM with Zicsr/Zifencei using
+AM, Nanos-lite and Navy RISC-V guest builds default to the bare-metal
+`riscv64-unknown-elf-` toolchain. The shared AM and Navy build rules use GNU17
+for C and C++23 for C++. The `riscv64` tool prefix also supports RV32 targets.
+Pass `CROSS_COMPILE=...` to make, or export it in the environment, to select
+another compatible toolchain. NEMU itself continues to use the host compiler.
+
+Guest builds retain their existing startup code and bundled runtime libraries.
+Selecting the new compiler does not add full libstdc++ support, exceptions,
+RTTI or threading. The special minirv targets retain their custom compiler
+wrappers, which currently invoke `riscv64-linux-gnu-` tools internally.
+
+The [guest toolchain check](navy-apps/tests/toolchain-test/README.md) records
+the migration compatibility changes and commands for checking real guest boots.
+
+The guest toolchain must emit RV32IM with Zicsr using
+`-march=rv32im_zicsr -mabi=ilp32` and RV64IM with Zicsr/Zifencei using
 `-march=rv64im_zicsr_zifencei -mabi=lp64`. The assembler must also accept
 per-file `.option arch, +f` and `.option arch, +d` directives for the focused
 floating-point tests. Other dependencies include readline, ncurses, flex, and

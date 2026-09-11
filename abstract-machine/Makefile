@@ -111,25 +111,27 @@ endif
 ### Paste in arch-specific configurations (e.g., from `scripts/x86_64-qemu.mk`)
 -include $(AM_HOME)/scripts/$(ARCH).mk
 
+include $(dir $(realpath $(AM_HOME)/Makefile))../scripts/guest-build-config.mk
+
 ## 5. Compilation Rules
 
 ### Rule (compile): a single `.c` -> `.o` (gcc)
 $(DST_DIR)/%.o: %.c
 	@mkdir -p $(dir $@) && echo + CC $<
-	@$(CC) -std=gnu11 $(CFLAGS) -c -o $@ $(realpath $<)
-	$(call record_compile_command,$<,$@,$(CC) -std=gnu11 $(CFLAGS) -c -o $(abspath $@) $(realpath $<))
+	@$(CC) -std=$(C_STANDARD) $(CFLAGS) -c -o $@ $(realpath $<)
+	$(call record_compile_command,$<,$@,$(CC) -std=$(C_STANDARD) $(CFLAGS) -c -o $(abspath $@) $(realpath $<))
 
 ### Rule (compile): a single `.cc` -> `.o` (g++)
 $(DST_DIR)/%.o: %.cc
 	@mkdir -p $(dir $@) && echo + CXX $<
-	@$(CXX) -std=c++17 $(CXXFLAGS) -c -o $@ $(realpath $<)
-	$(call record_compile_command,$<,$@,$(CXX) -std=c++17 $(CXXFLAGS) -c -o $(abspath $@) $(realpath $<))
+	@$(CXX) -std=$(CXX_STANDARD) $(CXXFLAGS) -c -o $@ $(realpath $<)
+	$(call record_compile_command,$<,$@,$(CXX) -std=$(CXX_STANDARD) $(CXXFLAGS) -c -o $(abspath $@) $(realpath $<))
 
 ### Rule (compile): a single `.cpp` -> `.o` (g++)
 $(DST_DIR)/%.o: %.cpp
 	@mkdir -p $(dir $@) && echo + CXX $<
-	@$(CXX) -std=c++17 $(CXXFLAGS) -c -o $@ $(realpath $<)
-	$(call record_compile_command,$<,$@,$(CXX) -std=c++17 $(CXXFLAGS) -c -o $(abspath $@) $(realpath $<))
+	@$(CXX) -std=$(CXX_STANDARD) $(CXXFLAGS) -c -o $@ $(realpath $<)
+	$(call record_compile_command,$<,$@,$(CXX) -std=$(CXX_STANDARD) $(CXXFLAGS) -c -o $(abspath $@) $(realpath $<))
 
 ### Rule (compile): a single `.S` -> `.o` (gcc, which preprocesses and calls as)
 $(DST_DIR)/%.o: %.S
@@ -139,8 +141,11 @@ $(DST_DIR)/%.o: %.S
 
 ifeq ($(MAKECMDGOALS),archive)
 ### Rule (archive): objects (`*.o`) -> `ARCHIVE.a` (ar)
+# Recreate the archive when the configuration changes so removed sources do
+# not leave obsolete members behind for the next kernel link.
 $(ARCHIVE): $(OBJS)
 	@echo + AR "->" $(shell realpath $@ --relative-to .)
+	@rm -f $@
 	@$(AR) rcs $@ $^
 else
 # $(1): library name

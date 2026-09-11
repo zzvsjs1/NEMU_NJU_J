@@ -11,6 +11,9 @@ export ARCH=riscv64-nemu
 export SDL_AUDIODRIVER=dummy
 export SDL_VIDEODRIVER=dummy
 
+# Honour the guest build's toolchain override when resolving ELF symbols.
+riscv_prefix="${CROSS_COMPILE-riscv64-unknown-elf-}"
+
 BENCH_DIR="$ROOT/am-kernels/benchmarks/branchmark"
 JIT_DEFCONFIG=riscv64-am-headless-jit-stats_defconfig
 out=$(mktemp)
@@ -214,7 +217,7 @@ guest_elf="$BENCH_DIR/build/branchmark-riscv64-nemu.elf"
 guest_bin="$BENCH_DIR/build/branchmark-riscv64-nemu.bin"
 nemu_bin="$NEMU_HOME/build/riscv64-nemu-interpreter"
 hot_loop_pc=$(
-  riscv64-linux-gnu-nm -n "$guest_elf" |
+  "${riscv_prefix}nm" -n "$guest_elf" |
     awk '$3 ~ /^branch_hot_loop/ { print tolower($1); exit }'
 )
 [[ "$hot_loop_pc" =~ ^[0-9a-f]{16}$ ]] ||
