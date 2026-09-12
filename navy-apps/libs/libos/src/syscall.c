@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include "syscall.h"
@@ -114,41 +115,65 @@ int _open(const char *path, int flags, mode_t mode)
     return syscall_result(_syscall_(SYS_open, (intptr_t)path, (intptr_t)flags, (intptr_t)mode));
 }
 
-int _write(int fd, void *buf, size_t count)
+_READ_WRITE_RETURN_TYPE _write(int fd, const void *buf, size_t count)
 {
     return syscall_result(_syscall_(SYS_write, (intptr_t)fd, (intptr_t)buf, (intptr_t)count));
 }
 
-void *_sbrk(intptr_t increment)
+void *_sbrk(ptrdiff_t increment)
 {
     extern char _end;
-    static char *program_break = NULL;
-    // First call, set to _end;
+    static uintptr_t program_break;
+    const uintptr_t minimum_break = (uintptr_t)&_end;
 
-    if (program_break == NULL)
+    if (program_break == 0)
     {
-        program_break = &_end;
+        program_break = minimum_break;
     }
 
-    char *old_break = program_break;
-    char *new_break = old_break + increment;
+    const uintptr_t old_break = program_break;
+    uintptr_t new_break;
 
-    // Call SYS_brk
-
-    if (_syscall_(SYS_brk, (intptr_t)new_break, 0, 0) == 0)
+    /*
+     * Heap addresses are integers here: pointer arithmetic outside the original
+     * image object is undefined, and a wrapped allocation must not look like a
+     * successful request below the kernel's current break. Compute the negative
+     * magnitude without negating PTRDIFF_MIN.
+     */
+    if (increment < 0)
     {
-        // Success
-        program_break = new_break;
-        return (void *)old_break;
+        const uintptr_t magnitude = (uintptr_t)(-(increment + 1)) + 1u;
+
+        if (magnitude > old_break - minimum_break)
+        {
+            errno = ENOMEM;
+            return (void *)-1;
+        }
+
+        new_break = old_break - magnitude;
     }
     else
     {
-        // Fail
+        if ((uintptr_t)increment > UINTPTR_MAX - old_break)
+        {
+            errno = ENOMEM;
+            return (void *)-1;
+        }
+
+        new_break = old_break + (uintptr_t)increment;
+    }
+
+    if (_syscall_(SYS_brk, (intptr_t)new_break, 0, 0) != 0)
+    {
+        errno = ENOMEM;
         return (void *)-1;
     }
+
+    program_break = new_break;
+    return (void *)old_break;
 }
 
-int _read(int fd, void *buf, size_t count)
+_READ_WRITE_RETURN_TYPE _read(int fd, void *buf, size_t count)
 {
     return syscall_result(_syscall_(SYS_read, (intptr_t)fd, (intptr_t)buf, (intptr_t)count));
 }
@@ -163,7 +188,7 @@ off_t _lseek(int fd, off_t offset, int whence)
     return syscall_result(_syscall_(SYS_lseek, (intptr_t)fd, (intptr_t)offset, (intptr_t)whence));
 }
 
-int _gettimeofday(struct timeval *tv, struct timezone *tz)
+int _gettimeofday(struct timeval *tv, void *tz)
 {
     return _syscall_(SYS_gettimeofday, (intptr_t)tv, (intptr_t)tz, (intptr_t)0);
 }
@@ -333,7 +358,14 @@ pid_t vfork()
 
 int _link(const char *d, const char *n)
 {
+#ifdef __NAVY_CXX_RUNTIME__
+    /* The filesystem has no hard-link operation. Report this to error_code. */
+    (void)d;
+    (void)n;
+    errno = ENOSYS;
+#else
     assert(0);
+#endif
     return -1;
 }
 
@@ -428,7 +460,8 @@ pid_t waitpid(pid_t pid, int *status, int options)
 
 clock_t _times(struct tms *buf)
 {
-    int ret = _syscall_(SYS_times, (intptr_t)buf, 0, 0);
+    /* RV64 clock ticks are 64-bit; narrowing first loses time after 2^31 us. */
+    intptr_t ret = _syscall_(SYS_times, (intptr_t)buf, 0, 0);
 
     if (ret < 0)
     {
@@ -530,19 +563,37 @@ int munmap(void *address, size_t length)
 
 unsigned int sleep(unsigned int seconds)
 {
+#ifdef __NAVY_CXX_RUNTIME__
+    errno = ENOSYS;
+    return seconds;
+#else
     assert(0);
     return -1;
+#endif
 }
 
 ssize_t readlink(const char *pathname, char *buf, size_t bufsiz)
 {
+#ifdef __NAVY_CXX_RUNTIME__
+    (void)pathname;
+    (void)buf;
+    (void)bufsiz;
+    errno = ENOSYS;
+#else
     assert(0);
+#endif
     return -1;
 }
 
 int symlink(const char *target, const char *linkpath)
 {
+#ifdef __NAVY_CXX_RUNTIME__
+    (void)target;
+    (void)linkpath;
+    errno = ENOSYS;
+#else
     assert(0);
+#endif
     return -1;
 }
 

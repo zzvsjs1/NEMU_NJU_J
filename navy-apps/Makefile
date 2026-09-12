@@ -35,27 +35,52 @@ endif
 
 ## 2. General Compilation Targets
 
+NAVY_RUNTIME ?= legacy
+export NAVY_RUNTIME
+NAVY_BUILD_GOALS = $(filter-out clean clean-all html init,$(MAKECMDGOALS))
+
+ifeq ($(filter $(NAVY_RUNTIME),legacy cxx),)
+  $(error unsupported NAVY_RUNTIME=$(NAVY_RUNTIME), expected legacy or cxx)
+endif
+
+ifeq ($(NAVY_RUNTIME),cxx)
+ifneq ($(NAVY_BUILD_GOALS),)
+  ifneq ($(ISA),riscv64)
+    $(error NAVY_RUNTIME=cxx currently requires ISA=riscv64)
+  endif
+endif
+endif
+
+# Runtime profiles have different public headers and object ABIs. Keep their
+# objects and archives separate even when applications share the same sources.
+BUILD_ISA = $(ISA)$(if $(filter cxx,$(NAVY_RUNTIME)),-cxx,)
+
 ### Create the destination directory (`build/$ISA`)
 WORK_DIR  = $(shell pwd)
-DST_DIR   = $(WORK_DIR)/build/$(ISA)
+DST_DIR   = $(WORK_DIR)/build/$(BUILD_ISA)
 $(shell mkdir -p $(DST_DIR))
 
 ### Compilation targets (application or archive)
-APP     ?= $(WORK_DIR)/build/$(NAME)-$(ISA)
-ARCHIVE  = $(WORK_DIR)/build/$(NAME)-$(ISA).a
+APP     ?= $(WORK_DIR)/build/$(NAME)-$(BUILD_ISA)
+ARCHIVE  = $(WORK_DIR)/build/$(NAME)-$(BUILD_ISA).a
 
 
 ### Add default libraries for ISA != native
 ifneq ($(ISA), native)
-LIBS += libc libos
+LIBS += libos
+ifeq ($(NAVY_RUNTIME),legacy)
+LIBS += libc
+endif
 CFLAGS += -U_FORTIFY_SOURCE  # fix compile error in Newlib on ubuntu
 else
 WL = -Wl,
 endif
 
 ### Bare-metal targets may need compiler-rt for soft-float and wide integer helpers.
+ifeq ($(NAVY_RUNTIME),legacy)
 ifneq ($(findstring $(ISA), x86|mips32|riscv32|riscv32e|riscv64|loongarch32r),)
 LIBS += compiler-rt
+endif
 endif
 
 ### All libraries to add to the include path
@@ -95,7 +120,10 @@ INCFLAGS += $(addprefix -I, $(INC_PATH))
 CFLAGS   += -O2 -MMD $(INCFLAGS) -static -D__NAVY__ -D_DEFAULT_SOURCE \
             -D__ISA__=\"$(ISA)\" -D__ISA_$(shell echo $(ISA) | tr a-z A-Z)__ \
             -fno-asynchronous-unwind-tables -fno-builtin -fno-stack-protector
-CXXFLAGS +=  $(CFLAGS) -fno-rtti -fno-exceptions
+CXXFLAGS += $(CFLAGS)
+ifeq ($(NAVY_RUNTIME),legacy)
+CXXFLAGS += -fno-rtti -fno-exceptions
+endif
 ASFLAGS  +=  $(CFLAGS)
 
 COMPILE_COMMANDS_SCRIPT ?= $(abspath $(NAVY_HOME)/../scripts/update_compile_commands.py)
@@ -109,6 +137,10 @@ endif
 
 ### Paste in ISA-specific configurations (e.g., from `scripts/x86.mk`)
 -include $(NAVY_HOME)/scripts/$(ISA).mk
+
+ifeq ($(NAVY_RUNTIME),cxx)
+include $(NAVY_HOME)/scripts/runtime/cxx.mk
+endif
 
 ifeq ($(NAME),libc)
 include $(NAVY_HOME)/scripts/libc/compat.mk
@@ -144,9 +176,9 @@ $(DST_DIR)/%.o: %.S
 
 # $(1): library name
 define LIB_TEMPLATE =
-$$(NAVY_HOME)/libs/$(1)/build/$(1)-$$(ISA).a: FORCE
+$$(NAVY_HOME)/libs/$(1)/build/$(1)-$$(BUILD_ISA).a: FORCE
 	@$$(MAKE) -s -C $$(NAVY_HOME)/libs/$(1) archive
-LINKAGE += $$(NAVY_HOME)/libs/$(1)/build/$(1)-$$(ISA).a
+LINKAGE += $$(NAVY_HOME)/libs/$(1)/build/$(1)-$$(BUILD_ISA).a
 endef
 
 # Library archives are produced by recursive makefiles. Keep this dependency
@@ -159,10 +191,21 @@ FORCE:
 ### Rule (recursive make): build dependent libraries (libc, libos, ...)
 $(foreach lib, $(LIBS), $(eval $(call LIB_TEMPLATE,$(lib))))
 
+ifeq ($(NAVY_RUNTIME),cxx)
+ifneq ($(NAVY_BUILD_GOALS),)
+ifneq ($(MAKECMDGOALS),archive)
+$(NAVY_CXX_ADAPTER): FORCE
+	@$(MAKE) -s -C $(NAVY_HOME)/runtime/cxx archive
+
+LINKAGE += $(NAVY_CXX_ADAPTER) $(NAVY_CXX_LIBRARIES)
+endif
+endif
+endif
+
 ### Rule (link): objects (`*.o`) and libraries (`*.a`) -> `$(APP)`, the final ELF binary to be packed into application (ld)
-$(APP): $(LINKAGE)
+$(APP): $(LINKAGE) $(NAVY_CXX_CRT_BEGIN) $(NAVY_CXX_CRT_END)
 	@echo + LD "->" $(shell realpath $@ --relative-to .)
-	@$(LD) $(LDFLAGS) -o $@ $(WL)--start-group $^ $(WL)--end-group
+	@$(LD) $(LDFLAGS) -o $@ $(NAVY_CXX_CRT_BEGIN) $(NAVY_CXX_LINK_ADAPTERS) $(WL)--start-group $(filter-out $(NAVY_CXX_OWNED_ARCHIVES),$(LINKAGE)) $(WL)--end-group $(NAVY_CXX_CRT_END)
 	@echo + OBJDUMP "->" $(shell realpath $@ --relative-to .)
 	@$(OBJDUMP) -d $@ > $@.txt
 	@cp $@ ramdisk.img
@@ -181,6 +224,7 @@ $(ARCHIVE): $(LINKAGE)
 ## 6. Miscellaneous
 
 ### Keep generated newlib on the last pre-MT revision
+ifeq ($(NAVY_RUNTIME),legacy)
 ifneq ($(ISA),native)
 LIBC_UPSTREAM_REVISION := d14546936d65f79f8f67661b9f1cfa44b21829cc
 
@@ -200,6 +244,7 @@ endif
 LIBC_TRACKED_CHANGES := $(shell git -C $(NAVY_HOME)/libs/libc diff --quiet HEAD -- >/dev/null 2>&1 || echo yes)
 ifneq ($(LIBC_TRACKED_CHANGES),)
   $(error generated newlib has tracked changes; restore or regenerate it at $(LIBC_UPSTREAM_REVISION))
+endif
 endif
 endif
 

@@ -455,9 +455,10 @@ for C and C++23 for C++. The `riscv64` tool prefix also supports RV32 targets.
 Pass `CROSS_COMPILE=...` to make, or export it in the environment, to select
 another compatible toolchain. NEMU itself continues to use the host compiler.
 
-Guest builds retain their existing startup code and bundled runtime libraries.
-Selecting the new compiler does not add full libstdc++ support, exceptions,
-RTTI or threading. The special minirv targets retain their custom compiler
+Guest builds default to their existing startup code and bundled runtime libraries.
+RV64 applications can opt into the [Navy C++ runtime](navy-apps/runtime/cxx/README.md)
+for matching libstdc++, exceptions, RTTI, streams and filesystem services.
+This profile is static and single-threaded. The special minirv targets retain their custom compiler
 wrappers, which currently invoke `riscv64-linux-gnu-` tools internally.
 
 The [guest toolchain check](navy-apps/tests/toolchain-test/README.md) records

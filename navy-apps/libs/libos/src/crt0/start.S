@@ -53,6 +53,15 @@ _start:
 #elif defined(__riscv)
   mv s0, zero
 
+#ifdef __NAVY_CXX_RUNTIME__
+  # Runtime objects can use the ABI global pointer. The bootstrap must not be
+  # relaxed into an instruction which assumes that gp is already initialised.
+  .option push
+  .option norelax
+  la gp, __global_pointer$
+  .option pop
+#endif
+
   # a0 holds the user stack top passed by Nanos-lite via GPRx.
   mv sp, a0
 

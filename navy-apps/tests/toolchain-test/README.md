@@ -18,6 +18,10 @@ constructor and a local destructor. On RISC-V it also rejects a compiler that
 defines `__linux__`. Success requires both `TOOLCHAIN_TEST: PASS` and a good
 NEMU trap. It does not establish complete C++23 standard-library support.
 
+The separate [optional RV64 C++ runtime](../../runtime/cxx/README.md) adds a
+matching standard-library stack, exceptions and RTTI. Its runtime milestones
+are checked with `bash tools/check-navy-cxx.sh`.
+
 ## Migration boundaries
 
 The RISC-V guest default is `riscv64-unknown-elf-`. GNU17 and C++23 are explicit

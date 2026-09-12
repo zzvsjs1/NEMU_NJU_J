@@ -89,6 +89,10 @@ int nanos_dirents_to_newlib(void *dst, int dst_len, const NanosDirent *src, int 
         newlib->d_ino = (long)nanos->ino;
         newlib->d_off = (off_t)nanos->off;
         newlib->d_reclen = (unsigned short)record_len;
+#ifdef __NAVY_CXX_RUNTIME__
+        /* The optional sysroot exposes the kernel's existing entry type tags. */
+        newlib->d_type = nanos->type;
+#endif
         memcpy(newlib->d_name, nanos->name, name_len + 1u);
         used += record_len;
     }

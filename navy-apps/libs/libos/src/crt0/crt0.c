@@ -4,6 +4,9 @@
 
 int main(int argc, char *argv[], char *envp[]);
 void __libc_init_array(void);
+#ifdef __NAVY_CXX_RUNTIME__
+void __libc_fini_array(void);
+#endif
 extern char **environ;
 
 void call_main(uintptr_t *args)
@@ -36,6 +39,15 @@ void call_main(uintptr_t *args)
 
     // Export envp for getenv() and related libc functions
     environ = envp;
+
+#ifdef __NAVY_CXX_RUNTIME__
+    // Register before constructing objects so their destructors run first.
+    // The matching CRT then releases registered exception-frame metadata.
+    if (atexit(__libc_fini_array) != 0)
+    {
+        abort();
+    }
+#endif
 
     // Init C++ global constructors, and other runtime init hooks
     __libc_init_array();
