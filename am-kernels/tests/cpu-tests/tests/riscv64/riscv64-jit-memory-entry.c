@@ -87,6 +87,12 @@ static uint32_t entry_mmio_store_code[3] __attribute__((aligned(16))) = {
     0x00008067u, /* ret is jalr zero, 0(ra). */
 };
 
+static uint32_t entry_mmio_store16_code[3] __attribute__((aligned(16))) = {
+    0x00b51023u, /* sh a1, 0(a0): partial staging writes use the helper. */
+    0x00500513u, /* addi a0, zero, 5 */
+    0x00008067u, /* ret */
+};
+
 static uint32_t entry_mmio_store32_code[3] __attribute__((aligned(16))) = {
     0x00b52023u, /* sw a1, 0(a0): run-time address selects direct or helper. */
     0x00500513u, /* addi a0, zero, 5: both routes must continue natively. */
@@ -303,20 +309,19 @@ static void test_memory_entry_and_store_continue(void)
     }
 
     /*
-     * BLIT_SRC is the only contracted four-byte staging register. Route the
-     * same generated SW site through adjacent BLIT_POS and BLIT_SIZE words to
-     * prove that the direct region ends exactly after BLIT_SRC. Initialising
-     * position and size also makes the following command callback deterministic
-     * even though new_space() does not clear its backing arena.
+     * Reuse the same SW site for SRC, POS, SIZE and CMD. The first three
+     * staging words permit four-byte stores; CMD must execute its callback.
      */
     const uint64_t direct_store_out = entry_mmio_store32_sequence(NEMU_VGACTL_TEST_MMIO, NEMU_VGACTL_INITIAL_DIRECT_PATTERN);
     const uint64_t direct_store_readback = entry_mmio_load32_sequence(NEMU_VGACTL_TEST_MMIO);
     /*
      * The preceding eight-byte setup leaves a non-zero BLIT_POS word adjacent
-     * to BLIT_SRC. Check it before resetting the command operands: an emitter
-     * which accidentally widened SW to a host qword store would zero this word
-     * because the guest source argument is zero-extended.
+     * to BLIT_SRC. Replace its low halfword and then its third byte. The high
+     * byte survives all three writes only when each preserves its width.
      */
+    const entry_store_fn_t store_halfword = (entry_store_fn_t)(uintptr_t)entry_mmio_store16_code;
+    const uint64_t halfword_store_out = store_halfword((uint64_t *)(uintptr_t)NEMU_VGACTL_BLIT_POS_MMIO, 0xcdefu);
+    const uint64_t byte_store_out = entry_mmio_store_sequence(NEMU_VGACTL_BLIT_POS_MMIO + 2u, 0xabu);
     const uint64_t direct_store_adjacent_readback = entry_mmio_load32_sequence(NEMU_VGACTL_BLIT_POS_MMIO);
     const uint64_t position_store_out = entry_mmio_store32_sequence(NEMU_VGACTL_BLIT_POS_MMIO, 0);
     const uint64_t size_store_out = entry_mmio_store32_sequence(NEMU_VGACTL_BLIT_SIZE_MMIO, 0);
@@ -371,7 +376,9 @@ static void test_memory_entry_and_store_continue(void)
     check(mmio_spill_load == 0x00000000f0e2d5aaull);
     check(direct_store_out == 5);
     check(direct_store_readback == NEMU_VGACTL_INITIAL_DIRECT_PATTERN);
-    check(direct_store_adjacent_readback == (uint32_t)(mmio_width_pattern >> 32));
+    check(halfword_store_out == 5);
+    check(byte_store_out == 5);
+    check(direct_store_adjacent_readback == 0x88abcdefu);
     check(position_store_out == 5);
     check(size_store_out == 5);
     check(command_store_out == 5);

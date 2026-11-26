@@ -2199,6 +2199,12 @@ static bool emit_add_rax_imm32(rv64_jit_writer_t *w, int32_t imm)
     return emit_u8(w, 0x48) && emit_u8(w, 0x05) && emit_u32(w, (uint32_t)imm);
 }
 
+/* Address formation only uses the sum. A zero displacement needs no ADD. */
+static bool emit_memory_address_rax(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, uint32_t rs1, int32_t offset)
+{
+    return jit_reg_read_rax(w, regs, rs1) && (offset == 0 || emit_add_rax_imm32(w, offset));
+}
+
 /* Emit `and rax, imm32`, whose immediate is sign-extended by x86-64. */
 static bool emit_and_rax_imm32(rv64_jit_writer_t *w, int32_t imm)
 {
@@ -2477,10 +2483,13 @@ static void patch_rel32(uint8_t *disp, const uint8_t *target)
     memcpy(disp, &rel32, sizeof(rel32));
 }
 
-/* Reserve one private direct-MMIO route; excess sites keep the old classifier. */
-static uint8_t mmio_route_reserve_site(rv64_jit_mmio_route_builder_t *routes, uint64_t guest_addr, uint64_t host_ptr)
+/*
+ * A route hit bypasses the alignment check. Seed it only with a naturally
+ * aligned address. Refills use the classifier after the miss path checks alignment.
+ */
+static uint8_t mmio_route_reserve_site(rv64_jit_mmio_route_builder_t *routes, uint64_t guest_addr, uint32_t len, uint64_t host_ptr)
 {
-    if (routes == NULL || routes->state.site_count >= RV64_JIT_MMIO_ROUTE_MAX_SITES)
+    if (routes == NULL || routes->state.site_count >= RV64_JIT_MMIO_ROUTE_MAX_SITES || (guest_addr & (len - 1u)) != 0)
     {
         return RV64_JIT_MMIO_ROUTE_NO_SITE;
     }
@@ -3266,7 +3275,7 @@ static bool emit_native_fp_memory_bare_load(rv64_jit_writer_t *w, rv64_jit_reg_c
      * cache snapshot on its interpreter edge.
      */
     if (!emit_test_cpu_u64_imm32(w, jit_mstatus_offset(), (uint32_t)RISCV_MSTATUS_FS_MASK) ||
-        !emit_jcc_rel32_placeholder(w, HOST_JCC_E, &fs_off_disp) || !jit_reg_read_rax(w, regs, rs1) || !emit_add_rax_imm32(w, imm))
+        !emit_jcc_rel32_placeholder(w, HOST_JCC_E, &fs_off_disp) || !emit_memory_address_rax(w, regs, rs1, imm))
     {
         return false;
     }
@@ -3337,7 +3346,7 @@ static bool emit_native_fp_memory_bare_store(rv64_jit_writer_t *w, rv64_jit_reg_
     uint8_t *done_disp = NULL;
 
     if (!emit_test_cpu_u64_imm32(w, jit_mstatus_offset(), (uint32_t)RISCV_MSTATUS_FS_MASK) ||
-        !emit_jcc_rel32_placeholder(w, HOST_JCC_E, &fs_off_disp) || !jit_reg_read_rax(w, regs, rs1) || !emit_add_rax_imm32(w, imm))
+        !emit_jcc_rel32_placeholder(w, HOST_JCC_E, &fs_off_disp) || !emit_memory_address_rax(w, regs, rs1, imm))
     {
         return false;
     }
@@ -3471,7 +3480,7 @@ static bool emit_native_fp_memory_paged_load(rv64_jit_writer_t *w, rv64_jit_reg_
     uint8_t *done_disp = NULL;
 
     if (!emit_test_cpu_u64_imm32(w, jit_mstatus_offset(), (uint32_t)RISCV_MSTATUS_FS_MASK) ||
-        !emit_jcc_rel32_placeholder(w, HOST_JCC_E, &fs_off_disp) || !jit_reg_read_rax(w, regs, rs1) || !emit_add_rax_imm32(w, imm))
+        !emit_jcc_rel32_placeholder(w, HOST_JCC_E, &fs_off_disp) || !emit_memory_address_rax(w, regs, rs1, imm))
     {
         return false;
     }
@@ -3545,7 +3554,7 @@ static bool emit_native_fp_memory_paged_store(rv64_jit_writer_t *w, rv64_jit_reg
     uint8_t *done_disp = NULL;
 
     if (!emit_test_cpu_u64_imm32(w, jit_mstatus_offset(), (uint32_t)RISCV_MSTATUS_FS_MASK) ||
-        !emit_jcc_rel32_placeholder(w, HOST_JCC_E, &fs_off_disp) || !jit_reg_read_rax(w, regs, rs1) || !emit_add_rax_imm32(w, imm))
+        !emit_jcc_rel32_placeholder(w, HOST_JCC_E, &fs_off_disp) || !emit_memory_address_rax(w, regs, rs1, imm))
     {
         return false;
     }
@@ -5216,7 +5225,7 @@ static bool direct_mmio_load_address_observed(uint64_t addr, uint32_t len, uint6
 }
 
 /*
- * Probe one warmed exact route after alignment but before the PMEM proof.
+ * Probe one aligned exact route before the fallback alignment and PMEM checks.
  * A tag miss enters the unchanged PMEM proof and later classifier with the
  * original address still in RAX.
  */
@@ -5234,8 +5243,7 @@ static bool emit_direct_mmio_load_route_probe(rv64_jit_writer_t *w, rv64_jit_mmi
     }
 
     patch_rel32(tag_miss_disp, w->cur);
-
-    return emit_inc_jit_stat_counter_preserve_rax(w, &rv64_jit_stats.direct_mmio_load_route_misses);
+    return true;
 }
 
 /*
@@ -5517,8 +5525,7 @@ static bool emit_direct_mmio_store_route_probe(rv64_jit_writer_t *w, rv64_jit_re
     }
 
     patch_rel32(tag_miss_disp, w->cur);
-
-    return emit_inc_jit_stat_counter_preserve_rax(w, &rv64_jit_stats.direct_mmio_store_route_misses);
+    return true;
 }
 
 /*
@@ -5746,13 +5753,13 @@ static bool emit_completed_store_side_exit(rv64_jit_writer_t *w, vaddr_t next_pc
 
 /*
  * Emit all successful Bare load value arms and merge them with the value in
- * RAX. The caller owns address formation, alignment, RD allocation and the
- * alignment side exit; keeping those outside gives every value arm the same
- * pre-load register-cache mapping.
+ * RAX. Both the alignment exit and the value arms use the pre-load register
+ * mapping. The caller allocates RD only after all successful arms merge.
  */
 static bool emit_bare_load_value_rax(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, const rv64_jit_load_descriptor_t *desc, vaddr_t pc,
-                                     rv64_jit_mmio_route_builder_t *mmio_routes, uint32_t *direct_mmio_done_count)
+                                     uint32_t completed_count, rv64_jit_mmio_route_builder_t *mmio_routes, uint32_t *direct_mmio_done_count)
 {
+    uint8_t *align_slow_disp = NULL;
     uint8_t *range_slow_disp = NULL;
     uint8_t *fast_done_disp = NULL;
     uint8_t *cached_mmio_done_disp = NULL;
@@ -5769,16 +5776,26 @@ static bool emit_bare_load_value_rax(rv64_jit_writer_t *w, rv64_jit_reg_cache_t 
 
     if (direct_mmio_load_address_observed(observed_addr, desc->len, &observed_host))
     {
-        route_site = mmio_route_reserve_site(mmio_routes, observed_addr, observed_host);
+        route_site = mmio_route_reserve_site(mmio_routes, observed_addr, desc->len, observed_host);
     }
 
     /*
      * Only a site observed as direct MMIO at block entry gets this pre-PMEM
-     * specialisation. A changed tag falls through to the byte-for-byte PMEM
-     * proof and complete classifier/helper path.
+     * specialisation. A changed tag falls through to the ordinary guards.
      */
     if (route_site != RV64_JIT_MMIO_ROUTE_NO_SITE &&
         !emit_direct_mmio_load_route_probe(w, mmio_routes, route_site, desc->funct3, &cached_mmio_done_disp))
+    {
+        return false;
+    }
+
+    if (!emit_alignment_guard_al(w, desc->len, &align_slow_disp))
+    {
+        return false;
+    }
+
+    if (route_site != RV64_JIT_MMIO_ROUTE_NO_SITE &&
+        !emit_inc_jit_stat_counter_preserve_rax(w, &rv64_jit_stats.direct_mmio_load_route_misses))
     {
         return false;
     }
@@ -5803,6 +5820,20 @@ static bool emit_bare_load_value_rax(rv64_jit_writer_t *w, rv64_jit_reg_cache_t 
         return false;
     }
 
+    /*
+     * PMEM success already jumps to writeback. Put the alignment exit here
+     * so a successful load can continue immediately after writing RD.
+     */
+    if (align_slow_disp != NULL)
+    {
+        patch_rel32(align_slow_disp, w->cur);
+
+        if (!emit_interpreter_side_exit(w, regs, pc, completed_count, RV64_JIT_SIDE_EXIT_LOAD_GUARD))
+        {
+            return false;
+        }
+    }
+
     patch_rel32(range_slow_disp, w->cur);
 
     if (!emit_inline_direct_mmio_loads(w, desc->funct3, desc->len, mmio_routes, route_site, direct_mmio_done_disps, direct_mmio_done_count))
@@ -5813,8 +5844,8 @@ static bool emit_bare_load_value_rax(rv64_jit_writer_t *w, rv64_jit_reg_cache_t 
     /*
      * An aligned out-of-PMEM Bare-mode load may be MMIO. Enter at the physical
      * helper because the emitted guards already completed the alignment, mode,
-     * and PMEM-range checks. paddr_read() still preserves device callbacks and
-     * invalid-address behaviour before native execution continues.
+     * and PMEM-range checks. The MMIO dispatcher still checks the full device
+     * span and runs the callback before reading the register.
      */
     if (!emit_load_helper_call(w, regs, desc->bare_helper, pc))
     {
@@ -5863,7 +5894,7 @@ static bool emit_paged_load_instr(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *re
     rv64_jit_tlb_guard_patch_t tlb_guard = {0};
     rv64_jit_reg_cache_t side_exit_regs;
 
-    if (!jit_reg_read_rax(w, regs, desc->rs1) || !emit_add_rax_imm32(w, desc->imm))
+    if (!emit_memory_address_rax(w, regs, desc->rs1, desc->imm))
     {
         return false;
     }
@@ -5946,19 +5977,9 @@ static bool emit_paged_load_instr(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *re
 static bool emit_bare_load_instr(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, const rv64_jit_load_descriptor_t *desc, vaddr_t pc,
                                  uint32_t completed_count, rv64_jit_mmio_route_builder_t *mmio_routes)
 {
-    uint8_t *align_slow_disp = NULL;
     uint32_t direct_mmio_done_count = 0;
-    uint8_t *done_disp = NULL;
-    rv64_jit_reg_cache_t side_exit_regs;
 
-    if (!jit_reg_read_rax(w, regs, desc->rs1) || !emit_add_rax_imm32(w, desc->imm))
-    {
-        return false;
-    }
-
-    side_exit_regs = *regs;
-
-    if (!emit_alignment_guard_al(w, desc->len, &align_slow_disp))
+    if (!emit_memory_address_rax(w, regs, desc->rs1, desc->imm))
     {
         return false;
     }
@@ -5968,7 +5989,7 @@ static bool emit_bare_load_instr(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *reg
      * Allocate and write RD only after they merge, so an LRU spill is emitted on
      * both paths instead of being hidden in the skipped direct-PMEM arm.
      */
-    if (!emit_bare_load_value_rax(w, regs, desc, pc, mmio_routes, &direct_mmio_done_count))
+    if (!emit_bare_load_value_rax(w, regs, desc, pc, completed_count, mmio_routes, &direct_mmio_done_count))
     {
         return false;
     }
@@ -5976,27 +5997,6 @@ static bool emit_bare_load_instr(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *reg
     if (!jit_reg_write_rax(w, regs, desc->rd))
     {
         return false;
-    }
-
-    if (align_slow_disp != NULL)
-    {
-        /*
-         * The alignment side exit is valid only before the common RD write.
-         * Successful direct and helper-backed loads must skip the interpreter.
-         */
-        if (!emit_jmp_rel32_placeholder(w, &done_disp))
-        {
-            return false;
-        }
-
-        patch_rel32(align_slow_disp, w->cur);
-
-        if (!emit_interpreter_side_exit(w, &side_exit_regs, pc, completed_count, RV64_JIT_SIDE_EXIT_LOAD_GUARD))
-        {
-            return false;
-        }
-
-        patch_rel32(done_disp, w->cur);
     }
 
     JIT_STAT_INC(emitted_sites.native_loads);
@@ -6043,7 +6043,7 @@ static bool emit_paged_store_instr(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *r
     rv64_jit_tlb_guard_patch_t tlb_guard = {0};
     rv64_jit_reg_cache_t side_exit_regs;
 
-    if (!jit_reg_read_rax(w, regs, desc->rs1) || !emit_add_rax_imm32(w, desc->imm))
+    if (!emit_memory_address_rax(w, regs, desc->rs1, desc->imm))
     {
         return false;
     }
@@ -6400,7 +6400,7 @@ static bool emit_bare_store_instr(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *re
     rv64_jit_bare_store_continuation_fixups_t continuations = {0};
     rv64_jit_reg_cache_t side_exit_regs;
 
-    if (!jit_reg_read_rax(w, regs, desc->rs1) || !emit_add_rax_imm32(w, desc->imm))
+    if (!emit_memory_address_rax(w, regs, desc->rs1, desc->imm))
     {
         return false;
     }
@@ -6417,18 +6417,13 @@ static bool emit_bare_store_instr(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *re
 
     side_exit_regs = *regs;
 
-    if (!emit_alignment_guard_al(w, desc->len, &align_slow_disp))
-    {
-        return false;
-    }
-
     uint8_t route_site = RV64_JIT_MMIO_ROUTE_NO_SITE;
     const uint64_t observed_addr = observed_bare_address(desc->rs1, desc->imm);
     uint64_t observed_host = 0;
 
     if (direct_mmio_store_address_observed(observed_addr, desc->len, &observed_host))
     {
-        route_site = mmio_route_reserve_site(mmio_routes, observed_addr, observed_host);
+        route_site = mmio_route_reserve_site(mmio_routes, observed_addr, desc->len, observed_host);
     }
 
     /*
@@ -6437,6 +6432,17 @@ static bool emit_bare_store_instr(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *re
      */
     if (route_site != RV64_JIT_MMIO_ROUTE_NO_SITE &&
         !emit_direct_mmio_store_route_probe(w, regs, mmio_routes, route_site, desc->rs2, desc->len, &continuations.cached_mmio_done_disp))
+    {
+        return false;
+    }
+
+    if (!emit_alignment_guard_al(w, desc->len, &align_slow_disp))
+    {
+        return false;
+    }
+
+    if (route_site != RV64_JIT_MMIO_ROUTE_NO_SITE &&
+        !emit_inc_jit_stat_counter_preserve_rax(w, &rv64_jit_stats.direct_mmio_store_route_misses))
     {
         return false;
     }

@@ -3,6 +3,9 @@
 #ifdef CONFIG_RV64
 
 #include "jit-rv64-internal.h"
+#ifdef CONFIG_DEVICE
+#include <device/mmio.h>
+#endif
 
 /*
  * RV64 JIT memory layer: Sv39 translation, data TLBs, instruction-fetch
@@ -647,16 +650,14 @@ static rv64_jit_load_result_t jit_load_vaddr_raw(vaddr_t addr, uint32_t len)
 }
 
 /*
- * Read an aligned Bare-mode address which generated code has already proved is
- * outside PMEM. Enter at the physical layer to avoid repeating translation and
- * virtual-address checks, while retaining MMIO routing, callbacks, tracing,
- * bounds checks, and invalid-address behaviour.
+ * The emitter reaches this helper only after rejecting the full span from
+ * PMEM. The MMIO dispatcher owns device bounds checks and read callbacks.
  */
-static uint64_t jit_load_paddr_raw(paddr_t addr, uint32_t len)
+static uint64_t jit_load_mmio_raw(paddr_t addr, uint32_t len)
 {
     JIT_STAT_INC(helper_load_count);
     JIT_STAT_INC(bare_mmio_load_calls);
-    return (uint64_t)paddr_read(addr, (int)len);
+    return MUXDEF(CONFIG_DEVICE, mmio_read(addr, (int)len), paddr_read(addr, (int)len));
 }
 
 /* Load one signed byte and sign-extend it to RV64 XLEN. */
@@ -716,43 +717,43 @@ rv64_jit_load_result_t rv64_jit_load_u32(vaddr_t addr)
 /* Load one signed Bare-mode MMIO byte and sign-extend it to RV64 XLEN. */
 uint64_t rv64_jit_load_bare_i8(paddr_t addr)
 {
-    return (uint64_t)(int64_t)(int8_t)jit_load_paddr_raw(addr, 1);
+    return (uint64_t)(int64_t)(int8_t)jit_load_mmio_raw(addr, 1);
 }
 
 /* Load one signed Bare-mode MMIO halfword and sign-extend it to RV64 XLEN. */
 uint64_t rv64_jit_load_bare_i16(paddr_t addr)
 {
-    return (uint64_t)(int64_t)(int16_t)jit_load_paddr_raw(addr, 2);
+    return (uint64_t)(int64_t)(int16_t)jit_load_mmio_raw(addr, 2);
 }
 
 /* Load one signed Bare-mode MMIO word and sign-extend it to RV64 XLEN. */
 uint64_t rv64_jit_load_bare_i32(paddr_t addr)
 {
-    return (uint64_t)(int64_t)(int32_t)jit_load_paddr_raw(addr, 4);
+    return (uint64_t)(int64_t)(int32_t)jit_load_mmio_raw(addr, 4);
 }
 
 /* Load one full-width Bare-mode MMIO doubleword. */
 uint64_t rv64_jit_load_bare_u64(paddr_t addr)
 {
-    return jit_load_paddr_raw(addr, 8);
+    return jit_load_mmio_raw(addr, 8);
 }
 
 /* Load one unsigned Bare-mode MMIO byte and zero-extend it to RV64 XLEN. */
 uint64_t rv64_jit_load_bare_u8(paddr_t addr)
 {
-    return jit_load_paddr_raw(addr, 1) & 0xffu;
+    return jit_load_mmio_raw(addr, 1) & 0xffu;
 }
 
 /* Load one unsigned Bare-mode MMIO halfword and zero-extend it to RV64 XLEN. */
 uint64_t rv64_jit_load_bare_u16(paddr_t addr)
 {
-    return jit_load_paddr_raw(addr, 2) & 0xffffu;
+    return jit_load_mmio_raw(addr, 2) & 0xffffu;
 }
 
 /* Load one unsigned Bare-mode MMIO word and zero-extend it to RV64 XLEN. */
 uint64_t rv64_jit_load_bare_u32(paddr_t addr)
 {
-    return jit_load_paddr_raw(addr, 4) & UINT32_MAX;
+    return jit_load_mmio_raw(addr, 4) & UINT32_MAX;
 }
 
 /* Commit a proven PMEM store and invalidate only when the bytes are sensitive. */

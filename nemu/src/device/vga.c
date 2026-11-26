@@ -711,11 +711,12 @@ void init_vga()
     add_mmio_map_with_direct_read("vgactl", CONFIG_VGA_CTL_MMIO, vgactl_port_base, VGACTL_NR_REGS * sizeof(uint32_t), vgactl_io_handler,
                                   IO_MAP_DIRECT_READ_ALL);
     /*
-     * BLIT_SRC is a passive staging word until a separate BLIT_CMD write. An
-     * exact four-byte direct store is therefore callback-equivalent, while the
-     * neighbouring SYNC and command registers must remain helper-backed.
+     * The blitter consumes SRC, POS and SIZE only when BLIT_CMD is written.
+     * Register their contiguous staging words for aligned word stores.
      */
-    add_mmio_direct_write_region(CONFIG_VGA_CTL_MMIO + NEMU_VGACTL_BLIT_SRC * (uint32_t)sizeof(uint32_t), sizeof(uint32_t), IO_MAP_DIRECT_WRITE_4);
+    static_assert(NEMU_VGACTL_BLIT_POS == NEMU_VGACTL_BLIT_SRC + 1u && NEMU_VGACTL_BLIT_SIZE == NEMU_VGACTL_BLIT_SRC + 2u,
+                  "VGA blit staging registers must be contiguous");
+    add_mmio_direct_write_region(CONFIG_VGA_CTL_MMIO + NEMU_VGACTL_BLIT_SRC * (uint32_t)sizeof(uint32_t), 3u * sizeof(uint32_t), IO_MAP_DIRECT_WRITE_4);
 #endif
 
     vmem = new_space(screen_size());

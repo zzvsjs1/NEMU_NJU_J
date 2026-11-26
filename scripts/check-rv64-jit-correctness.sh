@@ -792,7 +792,7 @@ require_mmio_store_continuation_stats() {
   read -r calls continuations boundary_exits invalidation_exits <<<"$summary"
 
   # The focused fixture performs one helper-backed eight-byte VGACTL staging
-  # write, two adjacent-word writes, two command writes, one dynamically
+  # write, two narrow staging writes, two command writes, one dynamically
   # recompiled unsupported-width SD, sixteen RTC writes, and two serial writes.
   # Every helper call must have exactly one outcome.
   if [ "$calls" -ne 24 ] ||
@@ -818,11 +818,11 @@ require_direct_mmio_store_routing_stats() {
     's/.*inline direct MMIO store hits = \([0-9][0-9]*\).*/\1/p' \
     "inline direct-MMIO store total" "$test_name")
 
-  # The original site contributes one direct SW. The dedicated route site adds
+  # The original site contributes three direct staging stores. The dedicated route site adds
   # seven committed SW accesses; its PMEM, command, misaligned, and SD cases do
   # not qualify for the direct-write contract.
-  if [ "$direct_hits" -ne 8 ]; then
-    echo "Expected exactly eight direct MMIO stores for $test_name, got $direct_hits" >&2
+  if [ "$direct_hits" -ne 10 ]; then
+    echo "Expected exactly ten direct MMIO stores for $test_name, got $direct_hits" >&2
     cat "$log" >&2
     exit 1
   fi
@@ -844,7 +844,7 @@ require_bare_mmio_load_routing_stats() {
     "inline direct-MMIO load total" "$test_name")
 
   # RTC and two destructive mouse reads remain callback-driven, so exactly
-  # those three accesses reach paddr_read().
+  # those three accesses reach the Bare MMIO load helper.
   if [ "$calls" -ne 3 ]; then
     echo "Expected exactly three helper-backed MMIO loads for $test_name, got $calls" >&2
     cat "$log" >&2
@@ -912,9 +912,9 @@ require_direct_mmio_route_cache_stats() {
 
   if [ "$store_hits" -ne 8 ] ||
     [ "$store_misses" -ne 5 ] ||
-    [ "$store_fills" -ne 0 ] ||
+    [ "$store_fills" -ne 2 ] ||
     [ "$direct_stores" -ne $((store_hits + store_fills)) ]; then
-    echo "Expected store routes hits=8 misses=5 fills=0 and direct=fills+hits" \
+    echo "Expected store routes hits=8 misses=5 fills=2 and direct=fills+hits" \
       "for $test_name; got hits=$store_hits misses=$store_misses" \
       "fills=$store_fills direct=$direct_stores" >&2
     cat "$log" >&2
@@ -2722,6 +2722,7 @@ run_jit_test riscv64-page-fault check_page_faults
 # the initial VGACTL read proves device reset uses explicit initialisation.
 run_jit_test riscv64-jit-memory-entry check_memory_entry \
   NEMU_RV64_JIT_TEST_MMIO_BOUNDARIES=1 MALLOC_PERTURB_=165
+run_jit_test riscv64-jit-cold-vga-misaligned check_generic_only
 run_jit_test riscv64-jit-sv39-data check_sv39_data
 run_jit_test riscv64-jit-sv39-dtlb check_sv39_dtlb
 
