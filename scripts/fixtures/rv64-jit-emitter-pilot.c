@@ -477,6 +477,34 @@ static void fixture_check_rollout_case(const fixture_case_t *test)
     }
 }
 
+/* A short write retains the low-order bytes that fit; a successful write preserves an existing overflow latch. */
+static void fixture_check_fixed_width_write(size_t width)
+{
+    const uint64_t value = UINT64_C(0x0123456789abcdef);
+    const uint8_t little_endian[] = {0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01};
+
+    for (size_t capacity = 0; capacity <= width + 1; capacity++)
+    {
+        const size_t written = capacity < width ? capacity : width;
+        for (unsigned latched = 0; latched < 2; latched++)
+        {
+            /* Offset one is unaligned for either width. Keep sentinels on both sides of the writable span. */
+            _Alignas(uint64_t) uint8_t code[1 + sizeof(little_endian) + 2];
+            uint8_t expected[sizeof(code)];
+            memset(expected, 0xa5, sizeof(expected));
+            memset(code, 0xa5, sizeof(code));
+            memcpy(expected + 1, little_endian, written);
+            rv64_jit_writer_t w = {.start = code, .cur = code + 1, .end = code + 1 + capacity, .overflowed = latched != 0};
+            const bool complete = width == sizeof(uint32_t) ? emit_u32(&w, (uint32_t)value) : emit_u64(&w, value);
+
+            assert(complete == (capacity >= width));
+            assert(w.cur == code + 1 + written);
+            assert(w.overflowed == (latched || capacity < width));
+            assert(memcmp(code, expected, sizeof(code)) == 0);
+        }
+    }
+}
+
 /* Execute only native instrumentation, using a writable then executable page. */
 static void fixture_check_counter_contract(bool preserve_rax)
 {
@@ -547,6 +575,8 @@ int main(int argc, char **argv)
     }
 
     assert(argc == 1);
+    fixture_check_fixed_width_write(sizeof(uint32_t));
+    fixture_check_fixed_width_write(sizeof(uint64_t));
     printf("rv64-jit-pilot stats=%u\n", RV64_JIT_STATS);
     rv64_jit_link_pilot_checks();
     fixture_check_case("ld-alias", true, false, false);

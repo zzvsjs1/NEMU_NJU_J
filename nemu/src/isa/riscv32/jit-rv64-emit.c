@@ -232,9 +232,22 @@ static bool emit_u8(rv64_jit_writer_t *w, uint8_t value)
     return true;
 }
 
-/* Emit one little-endian 32-bit value into the current native block. */
+/*
+ * x86-64 fields are little-endian and can start at any byte. Copy a whole
+ * field when it fits. At a short tail, emit_u8 writes the remaining prefix
+ * and records overflow on the first byte that does not fit.
+ */
 static bool emit_u32(rv64_jit_writer_t *w, uint32_t value)
 {
+#ifdef __x86_64__
+    if (w->end - w->cur >= (ptrdiff_t)sizeof(value))
+    {
+        memcpy(w->cur, &value, sizeof(value));
+        w->cur += sizeof(value);
+        return true;
+    }
+#endif
+
     for (size_t i = 0; i < sizeof(value); i++)
     {
         if (!emit_u8(w, (uint8_t)(value >> (i * 8))))
@@ -249,6 +262,15 @@ static bool emit_u32(rv64_jit_writer_t *w, uint32_t value)
 /* Emit one little-endian 64-bit value into the current native block. */
 static bool emit_u64(rv64_jit_writer_t *w, uint64_t value)
 {
+#ifdef __x86_64__
+    if (w->end - w->cur >= (ptrdiff_t)sizeof(value))
+    {
+        memcpy(w->cur, &value, sizeof(value));
+        w->cur += sizeof(value);
+        return true;
+    }
+#endif
+
     for (size_t i = 0; i < sizeof(value); i++)
     {
         if (!emit_u8(w, (uint8_t)(value >> (i * 8))))
