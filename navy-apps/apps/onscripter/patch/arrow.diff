@@ -1,0 +1,112 @@
+diff --git a/include/ONScripter.h b/include/ONScripter.h
+--- a/include/ONScripter.h
++++ b/include/ONScripter.h
+@@ -343,3 +343,2 @@
+ #ifdef __NAVY__
+-    SDL_Surface *mouse_surface, *mouse_save_surface;
+     SDL_Rect last_mouse_cursor_rect;
+diff --git a/src/system/ONScripter.cpp b/src/system/ONScripter.cpp
+--- a/src/system/ONScripter.cpp
++++ b/src/system/ONScripter.cpp
+@@ -306,20 +306,2 @@
+
+-#ifdef __NAVY__
+-    // fake mouse
+-    const int mouse_w = 8;
+-    const int mouse_h = 8;
+-    SDL_Rect rect = { .x = 0, .y = 0, .w = mouse_w, .h = mouse_h };
+-    mouse_surface = AnimationInfo::allocSurface(rect.w, rect.h, texture_format);
+-    SDL_FillRect(mouse_surface, &rect, 0x00000000);
+-    rect = (SDL_Rect) { .x = 0, .y = 0, .w = 8, .h = 2 };
+-    SDL_FillRect(mouse_surface, &rect, 0x00ffffff);
+-    rect = (SDL_Rect) { .x = 0, .y = 6, .w = 8, .h = 2 };
+-    SDL_FillRect(mouse_surface, &rect, 0x00ffffff);
+-    rect = (SDL_Rect) { .x = 0, .y = 0, .w = 2, .h = 8 };
+-    SDL_FillRect(mouse_surface, &rect, 0x00ffffff);
+-    rect = (SDL_Rect) { .x = 6, .y = 0, .w = 2, .h = 8 };
+-    SDL_FillRect(mouse_surface, &rect, 0x00ffffff);
+-    mouse_save_surface = AnimationInfo::allocSurface(mouse_w, mouse_h, texture_format);
+-#endif
+-
+     screenshot_surface = NULL;
+@@ -597,10 +579,3 @@
+
+-    /*
+-     * The fake cursor is only an overlay.  showNavyMouseCursor() restores
+-     * screen_surface immediately after pushing the cursor pixels to the
+-     * framebuffer, so this update copies the clean game pixels back over the
+-     * previous cursor position.  Without this second framebuffer update, every
+-     * old 8x8 cursor remains visible until a later game redraw happens to
+-     * touch the same rectangle.
+-     */
++    // The backing surface already contains the scene beneath the previous pointer.
+     SDL_UpdateRect(screen_surface, last_mouse_cursor_rect.x,
+@@ -619,4 +594,3 @@
+     if (mouse_x < 0 || mouse_y < 0 ||
+-        mouse_x + 8 > screen_surface->w ||
+-        mouse_y + 8 > screen_surface->h) {
++        mouse_x >= screen_surface->w || mouse_y >= screen_surface->h) {
+         return;
+@@ -624,17 +598,50 @@
+
+-    SDL_Rect mouse_rect = { .x = 0, .y = 0, .w = 8, .h = 8 };
++    // The top-left pixel is the hotspot. Unmarked pixels retain the scene colour.
++    static const char arrow[][14] = {
++        "X",
++        "XX",
++        "XoX",
++        "XooX",
++        "XoooX",
++        "XooooX",
++        "XoooooX",
++        "XooooooX",
++        "XoooooooX",
++        "XooooooooX",
++        "XoooooooooX",
++        "XooooooooooX",
++        "XoooooooXXXXX",
++        "XooooXooX",
++        "XoooX XooX",
++        "XooX  XooX",
++        "XoX    XooX",
++        "XX     XooX",
++        "X       XX",
++    };
++    const int width = sizeof(arrow[0]) - 1;
++    const int height = sizeof(arrow) / sizeof(arrow[0]);
++    SDL_Rect mouse_rect = {};
+     mouse_rect.x = mouse_x;
+     mouse_rect.y = mouse_y;
+-
+-    /*
+-     * Keep screen_surface as the game-only backing store.  We temporarily
+-     * blit the cursor, update the physical framebuffer, then restore the saved
+-     * pixels in memory.  The next hideNavyMouseCursor() can then repaint the
+-     * old framebuffer rectangle from clean memory.
+-     */
+-    SDL_BlitSurface(screen_surface, &mouse_rect, mouse_save_surface, NULL);
+-    SDL_BlitSurface(mouse_surface, NULL, screen_surface, &mouse_rect);
+-    SDL_UpdateRect(screen_surface, mouse_rect.x, mouse_rect.y, mouse_rect.w, mouse_rect.h);
+-    SDL_BlitSurface(mouse_save_surface, NULL, screen_surface, &mouse_rect);
++    mouse_rect.w = screen_surface->w - mouse_x < width ? screen_surface->w - mouse_x : width;
++    mouse_rect.h = screen_surface->h - mouse_y < height ? screen_surface->h - mouse_y : height;
++
++    // initSDL requests a 32-bit screen. Save the visible rows so only the
++    // framebuffer update sees the overlay; game redraws always see a clean surface.
++    uint32_t background[height][width];
++    const int row_bytes = mouse_rect.w * sizeof(uint32_t);
++    uint8_t *origin = (uint8_t *)screen_surface->pixels + mouse_y * screen_surface->pitch + mouse_x * sizeof(uint32_t);
++    for (int y = 0; y < mouse_rect.h; ++y) {
++        uint32_t *row = (uint32_t *)(origin + y * screen_surface->pitch);
++        memcpy(background[y], row, row_bytes);
++        for (int x = 0; x < mouse_rect.w; ++x) {
++            if (arrow[y][x] == 'X') row[x] = 0x00202020;
++            if (arrow[y][x] == 'o') row[x] = 0x00ffffff;
++        }
++    }
++
++    SDL_UpdateRect(screen_surface, mouse_x, mouse_y, mouse_rect.w, mouse_rect.h);
++    for (int y = 0; y < mouse_rect.h; ++y)
++        memcpy(origin + y * screen_surface->pitch, background[y], row_bytes);
+
+     last_mouse_cursor_rect = mouse_rect;

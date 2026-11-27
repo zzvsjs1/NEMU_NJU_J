@@ -1,24 +1,20 @@
 REPO_PATH = repo
-PATCH_FILE = $(abspath patch/mouse.diff)
+MOUSE_PATCH = $(abspath patch/mouse.diff)
+ARROW_PATCH = $(abspath patch/arrow.diff)
 ifeq ($(wildcard $(REPO_PATH)/include/ONScripter.h),)
   $(shell git clone --depth=1 git@github.com:zzvsjs1/onscripter-navy.git $(REPO_PATH))
 endif
 
-# The upstream ONScripter checkout is treated as generated source for this
-# workspace. Keep local behaviour changes in patch files so the clone step and
-# the Makefile can recreate the same tree from a clean checkout.  The reverse
-# check makes the hook idempotent, which is important because repo/ may already
-# exist in a developer tree while the patch still documents the Navy-only glue.
-PATCH_ALREADY_APPLIED := $(shell cd $(REPO_PATH) && git apply --reverse --check $(PATCH_FILE) >/dev/null 2>&1 && echo yes)
-ifeq ($(PATCH_ALREADY_APPLIED),)
-  PATCH_CAN_APPLY := $(shell cd $(REPO_PATH) && git apply --check $(PATCH_FILE) >/dev/null 2>&1 && echo yes)
-  ifeq ($(PATCH_CAN_APPLY),yes)
-    PATCH_APPLIED := $(shell cd $(REPO_PATH) && git apply $(PATCH_FILE) >/dev/null 2>&1 && echo yes)
-    ifneq ($(PATCH_APPLIED),yes)
-      $(error failed to apply ONScripter mouse patch: $(PATCH_FILE))
+# The arrow builds on the mouse overlay already shipped by newer upstream
+# checkouts. Older checkouts need the original Navy mouse patch first.
+ifeq ($(shell cd $(REPO_PATH) && git apply --reverse --check $(ARROW_PATCH) 2>/dev/null && echo yes),)
+  ifeq ($(shell cd $(REPO_PATH) && git apply --check $(ARROW_PATCH) 2>/dev/null && echo yes),)
+    ifeq ($(shell cd $(REPO_PATH) && git apply $(MOUSE_PATCH) && echo yes),)
+      $(error failed to apply ONScripter mouse patch: $(MOUSE_PATCH))
     endif
-  else
-    $(error failed to apply ONScripter mouse patch: $(PATCH_FILE))
+  endif
+  ifeq ($(shell cd $(REPO_PATH) && git apply $(ARROW_PATCH) && echo yes),)
+    $(error failed to apply ONScripter arrow patch: $(ARROW_PATCH))
   endif
 endif
 
