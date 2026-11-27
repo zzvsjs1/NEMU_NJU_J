@@ -5,14 +5,18 @@ static uint64_t BootTime = 0;
 
 static uint64_t readRtc64(uint32_t lowOffset)
 {
+#if defined(__riscv_xlen) && __riscv_xlen == 64
+    /* Each low register starts an aligned 8-byte snapshot refreshed by its read callback. */
+    return *(const volatile uint64_t *)(uintptr_t)(RTC_ADDR + lowOffset);
+#else
     /*
-     * RISC-V32 reads MMIO naturally as 32-bit words.  NEMU refreshes a coherent
-     * snapshot when the low word is read, so AM must read low before high and
-     * then join the two halves into the 64-bit value expected by AM callers.
+     * Word MMIO and port I/O share this protocol. The low read refreshes both
+     * halves; the high read consumes the same snapshot.
      */
     const uint64_t low = inl(RTC_ADDR + lowOffset);
     const uint64_t high = inl(RTC_ADDR + lowOffset + sizeof(uint32_t));
     return low | (high << 32);
+#endif
 }
 
 static uint64_t getTime()
