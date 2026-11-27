@@ -88,6 +88,18 @@ asm(".section .text\n"
     FP_ASM_COMPARE_S(rv64_fp_eq_s, feq.s) FP_ASM_COMPARE_S(rv64_fp_lt_s, flt.s) FP_ASM_COMPARE_S(rv64_fp_le_s, fle.s)
         FP_ASM_COMPARE_D(rv64_fp_eq_d, feq.d) FP_ASM_COMPARE_D(rv64_fp_lt_d, flt.d) FP_ASM_COMPARE_D(rv64_fp_le_d, fle.d)
 
+    /* Keep both arbitrary FLEN-wide input boxes and expose the comparison's own FS effect. */
+    ".globl rv64_fp_eq_s_raw_x0\n"
+    ".type rv64_fp_eq_s_raw_x0, @function\n"
+    "rv64_fp_eq_s_raw_x0:\n"
+    "  fmv.d.x f0, a0\n"
+    "  fmv.d.x f1, a1\n"
+    "  csrw mstatus, a2\n"
+    "  feq.s zero, f0, f1\n"
+    "  mv a0, zero\n"
+    "  ret\n"
+    ".size rv64_fp_eq_s_raw_x0, .-rv64_fp_eq_s_raw_x0\n"
+
             ".globl rv64_fp_class_s\n"
             ".type rv64_fp_class_s, @function\n"
             "rv64_fp_class_s:\n"
@@ -231,6 +243,7 @@ extern uint64_t rv64_fp_min_s(uint32_t, uint32_t);
 extern uint64_t rv64_fp_max_s(uint32_t, uint32_t);
 extern uint64_t rv64_fp_min_d(uint64_t, uint64_t);
 extern uint64_t rv64_fp_max_d(uint64_t, uint64_t);
+extern uint64_t rv64_fp_eq_s_raw_x0(uint64_t, uint64_t, uintptr_t);
 extern uint64_t rv64_fp_eq_s(uint32_t, uint32_t);
 extern uint64_t rv64_fp_lt_s(uint32_t, uint32_t);
 extern uint64_t rv64_fp_le_s(uint32_t, uint32_t);
@@ -377,6 +390,29 @@ static void test_compare_and_classify(void)
     check(read_fflags() == 0);
     check(rv64_fp_lt_s(UINT32_C(0x7fc00000), UINT32_C(0x3f800000)) == 0);
     check((read_fflags() & UINT64_C(0x10)) != 0);
+
+    /* Equal zeros, negative subnormal order, and infinities exercise integer comparison keys. */
+    check(rv64_fp_eq_s(0, UINT32_C(0x80000000)) == 1);
+    check(rv64_fp_lt_d(UINT64_C(0x8000000000000001), UINT64_C(0x8000000000000002)) == 0);
+    check(rv64_fp_le_d(UINT64_C(0xfff0000000000000), UINT64_C(0x7ff0000000000000)) == 1);
+    write_fflags(UINT64_C(0x08));
+    check(rv64_fp_eq_d(UINT64_C(0xfff8000000000001), UINT64_C(0x7ff0000000000000)) == 0);
+    check(read_fflags() == UINT64_C(0x08));
+    check(rv64_fp_eq_d(UINT64_C(0xfff8000000000001), UINT64_C(0xfff0000000000001)) == 0);
+    check(read_fflags() == UINT64_C(0x18));
+    write_fflags(UINT64_C(0x08));
+    check(rv64_fp_le_d(UINT64_C(0x3ff0000000000000), UINT64_C(0x7ff8000000000000)) == 0);
+    check(read_fflags() == UINT64_C(0x18));
+
+    const uintptr_t clean = (read_mstatus() & ~MSTATUS_FS_MASK) | MSTATUS_FS_CLEAN;
+    const uint64_t malformed = UINT64_C(0xfffffffe7f800001);
+    write_fflags(UINT64_C(0x08));
+    check(rv64_fp_eq_s_raw_x0(malformed, UINT64_C(0xffffffff3f800000), clean) == 0);
+    check(read_fflags() == UINT64_C(0x08));
+    check((read_mstatus() & (MSTATUS_FS_MASK | MSTATUS_SD)) == MSTATUS_FS_CLEAN);
+    check(rv64_fp_eq_s_raw_x0(malformed, UINT64_C(0xffffffffff800001), clean) == 0);
+    check(read_fflags() == UINT64_C(0x18));
+    check((read_mstatus() & (MSTATUS_FS_MASK | MSTATUS_SD)) == (MSTATUS_FS_DIRTY | MSTATUS_SD));
 
     write_fflags(UINT64_C(0x1f));
 

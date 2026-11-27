@@ -1563,45 +1563,92 @@ static void fp_exec_dispatch(Decode *s)
     }
 }
 
-riscv_fpu_exec_result_t riscv_fpu_exec(Decode *s)
+typedef void (*fp_exec_double_op_t)(Decode *s, uint32_t instr, bool is_double);
+
+static inline riscv_fpu_exec_result_t fp_exec(Decode *s, fp_exec_double_op_t double_op)
 {
     fp_instruction_trapped = false;
-
     if (fp_require_enabled(s))
     {
-        fp_exec_dispatch(s);
+        if (double_op != NULL)
+        {
+            double_op(s, s->isa.inst, true);
+        }
+        else
+        {
+            fp_exec_dispatch(s);
+        }
     }
 
     return fp_instruction_trapped ? RISCV_FPU_EXEC_TRAP : RISCV_FPU_EXEC_OK;
 }
 
-uint32_t riscv_fpu_jit_exec(uint32_t instr, vaddr_t pc)
+riscv_fpu_exec_result_t riscv_fpu_exec(Decode *s)
 {
-    /*
-     * The native block has already fetched the instruction, so construct only
-     * the execution state that the shared FPU path observes.  Initialising
-     * dnpc to the sequential address is important: successful FP instructions
-     * do not otherwise write it, while trap helpers replace it explicitly.
-     */
+    return fp_exec(s, NULL);
+}
+
+/* All generated helper entries share trap publication and architectural x0 repair. */
+static inline uint32_t fp_jit_exec(uint32_t instr, vaddr_t pc, fp_exec_double_op_t double_op)
+{
     Decode s = {
         .pc = pc,
         .snpc = pc + RISCV_BASE_INSN_BYTES,
         .dnpc = pc + RISCV_BASE_INSN_BYTES,
     };
     s.isa.inst = instr;
-
     cpu.pc = pc;
-    const riscv_fpu_exec_result_t result = riscv_fpu_exec(&s);
 
-    /*
-     * Some FP moves and conversions name an integer destination.  The direct
-     * interpreter repairs x0 after every decoded instruction; helper execution
-     * must preserve that architectural invariant itself.
-     */
+    const riscv_fpu_exec_result_t result = fp_exec(&s, double_op);
+
     gpr(RISCV_GPR_ZERO) = 0;
     cpu.pc = s.dnpc;
     return result == RISCV_FPU_EXEC_OK;
 }
+
+uint32_t riscv_fpu_jit_exec(uint32_t instr, vaddr_t pc)
+{
+    return fp_jit_exec(instr, pc, NULL);
+}
+
+#ifdef CONFIG_RV64
+#ifdef CONFIG_RISCV_D
+static uint32_t fp_jit_add_d(uint32_t instr, vaddr_t pc)
+{
+    return fp_jit_exec(instr, pc, fp_exec_add);
+}
+
+static uint32_t fp_jit_double_to_integer(uint32_t instr, vaddr_t pc)
+{
+    return fp_jit_exec(instr, pc, fp_exec_float_to_integer);
+}
+
+static uint32_t fp_jit_integer_to_double(uint32_t instr, vaddr_t pc)
+{
+    return fp_jit_exec(instr, pc, fp_exec_integer_to_float);
+}
+#endif
+
+riscv_fpu_jit_helper_t riscv_fpu_jit_select_helper(uint32_t instr)
+{
+#ifdef CONFIG_RISCV_D
+    if (fp_opcode(instr) == RISCV_FP_OPCODE_OP)
+    {
+        /* The shared leaves own dynamic rounding and reserved sub-encoding checks. */
+        switch (fp_funct7(instr))
+        {
+        case RISCV_FP_FUNCT7_FADD_D:
+            return fp_jit_add_d;
+        case RISCV_FP_FUNCT7_FCVT_INT_D:
+            return fp_jit_double_to_integer;
+        case RISCV_FP_FUNCT7_FCVT_D_INT:
+            return fp_jit_integer_to_double;
+        }
+    }
+#endif
+    return NULL;
+}
+#endif
 
 /* Return a mask bit only for a mutable architectural integer register. */
 static uint32_t fp_gpr_mask(uint32_t reg)

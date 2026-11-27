@@ -45,8 +45,21 @@ typedef MUXDEF(CONFIG_ISA64, int64_t, int32_t) sword_t;
 
 typedef word_t rtlreg_t;
 typedef word_t vaddr_t;
-typedef MUXDEF(PMEM64, uint64_t, uint32_t) paddr_t;
-#define FMT_PADDR MUXDEF(PMEM64, "0x%016" PRIx64, "0x%08" PRIx32)
+/* Addresses known to lie in RAM fit this width. Snapshots and DiffTest use it on the wire. */
+typedef MUXDEF(PMEM64, uint64_t, uint32_t) pmem_addr_t;
+
+/*
+ * RV64 Bare addresses and Sv39 PPNs must reach RAM/MMIO decoding in full.
+ * Narrowing to the size of the installed RAM would alias unmapped addresses.
+ */
+#if defined(CONFIG_RV64) || defined(PMEM64)
+typedef uint64_t paddr_t;
+#define FMT_PADDR MUXDEF(PMEM64, "0x%016", "0x%08") PRIx64
+#else
+typedef uint32_t paddr_t;
+#define FMT_PADDR "0x%08" PRIx32
+#endif
+
 typedef uint16_t ioaddr_t;
 
 #include <debug.h>

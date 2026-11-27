@@ -48,6 +48,13 @@ riscv_fpu_exec_result_t riscv_fpu_exec(Decode *s);
  * one for normal completion or zero after an architectural trap.
  */
 uint32_t riscv_fpu_jit_exec(uint32_t instr, vaddr_t pc);
+
+#ifdef CONFIG_RV64
+typedef uint32_t (*riscv_fpu_jit_helper_t)(uint32_t instr, vaddr_t pc);
+
+/* Select at translation time. NULL leaves the instruction on the shared fallback. */
+riscv_fpu_jit_helper_t riscv_fpu_jit_select_helper(uint32_t instr);
+#endif
 #endif
 
 #endif

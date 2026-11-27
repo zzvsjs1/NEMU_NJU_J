@@ -17,7 +17,7 @@ enum
 #define MSTATUS_FS_INITIAL ((uintptr_t)1u << MSTATUS_FS_SHIFT)
 
 /*
- * Keep exactly six integer registers live around four non-memory FP helpers.
+ * Keep exactly six integer registers live around four non-memory FP operations.
  * That fills the ordinary RV64 JIT cache (RBX, RBP and R12-R15) without using
  * the helper-free seventh slot.  Between calls, integer updates make the
  * preserved mappings immediately useful and dirty them for the next required
@@ -25,8 +25,7 @@ enum
  *
  * FCVT.D.L and FADD.D leave every integer register unchanged.  FCVT.L.D and
  * FEQ.D overwrite only t4 and t5 respectively.  The benchmark therefore
- * exercises both successful helper effect classes introduced by the selective
- * cache-preservation path.  Resetting t0 to 3 on every lap keeps all FP results
+ * exercises both helper GPR effects and a native comparison destination.  Resetting t0 to 3 on every lap keeps all FP results
  * exact and makes the final checksum a short closed-form calculation.
  */
 asm(".section .text\n"

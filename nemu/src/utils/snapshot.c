@@ -14,8 +14,9 @@ typedef struct
 {
     uint32_t magic;
     uint32_t version;
-    paddr_t mbase;
-    paddr_t msize;
+    /* Version 1 stores these fields at the width of the configured PMEM layout. */
+    pmem_addr_t mbase;
+    pmem_addr_t msize;
     size_t cpu_size;
     size_t nemu_state_size;
     uint64_t nr_guest_instr;
@@ -59,8 +60,8 @@ void save_snapshot(const char *path)
     SnapshotHeader header = {
         .magic = SNAPSHOT_MAGIC,
         .version = SNAPSHOT_VERSION,
-        .mbase = CONFIG_MBASE,
-        .msize = CONFIG_MSIZE,
+        .mbase = (pmem_addr_t)CONFIG_MBASE,
+        .msize = (pmem_addr_t)CONFIG_MSIZE,
         .cpu_size = sizeof(cpu),
         .nemu_state_size = sizeof(nemu_state),
         .nr_guest_instr = g_nr_guest_instr,
@@ -68,7 +69,7 @@ void save_snapshot(const char *path)
 
     /* Payload order is fixed by SNAPSHOT_VERSION: header, CPU, NEMU state, PMEM. */
     bool ok = write_exact(fp, &header, sizeof(header)) && write_exact(fp, &cpu, sizeof(cpu)) && write_exact(fp, &nemu_state, sizeof(nemu_state)) &&
-              pmem_save(fp);
+              write_exact(fp, guest_to_host(CONFIG_MBASE), CONFIG_MSIZE);
 
     if (fclose(fp) != 0)
     {
@@ -97,15 +98,22 @@ void load_snapshot(const char *path)
     SnapshotHeader header;
     bool ok = read_exact(fp, &header, sizeof(header));
     /* Reject snapshots from a different format or physical-memory layout. */
-    ok = ok && header.magic == SNAPSHOT_MAGIC && header.version == SNAPSHOT_VERSION && header.mbase == (paddr_t)CONFIG_MBASE &&
-         header.msize == (paddr_t)CONFIG_MSIZE && header.cpu_size == sizeof(cpu) && header.nemu_state_size == sizeof(nemu_state);
+    ok = ok && header.magic == SNAPSHOT_MAGIC && header.version == SNAPSHOT_VERSION && header.mbase == (pmem_addr_t)CONFIG_MBASE &&
+         header.msize == (pmem_addr_t)CONFIG_MSIZE && header.cpu_size == sizeof(cpu) && header.nemu_state_size == sizeof(nemu_state);
 
     CPU_state saved_cpu;
     NEMUState saved_state;
+    uint8_t *saved_pmem = NULL;
 
     if (ok)
     {
-        ok = read_exact(fp, &saved_cpu, sizeof(saved_cpu)) && read_exact(fp, &saved_state, sizeof(saved_state)) && pmem_load(fp);
+        ok = read_exact(fp, &saved_cpu, sizeof(saved_cpu)) && read_exact(fp, &saved_state, sizeof(saved_state));
+    }
+    if (ok)
+    {
+        /* A short read can copy part of the RAM image before reporting failure. */
+        saved_pmem = malloc(CONFIG_MSIZE);
+        ok = saved_pmem != NULL && read_exact(fp, saved_pmem, CONFIG_MSIZE);
     }
 
     if (fclose(fp) != 0)
@@ -115,11 +123,15 @@ void load_snapshot(const char *path)
 
     if (!ok)
     {
+        free(saved_pmem);
         printf("Failed to load snapshot: %s\n", path);
         return;
     }
 
-    /* Install restored state only after the whole file has been validated. */
+    /* Commit after the last fallible operation. Generated code and devices
+     * retain pointers into the existing PMEM allocation. */
+    memcpy(guest_to_host(CONFIG_MBASE), saved_pmem, CONFIG_MSIZE);
+    free(saved_pmem);
     cpu = saved_cpu;
     nemu_state = saved_state;
     g_nr_guest_instr = header.nr_guest_instr;

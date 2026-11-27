@@ -811,13 +811,6 @@ void isa_jit_flush_all(void)
     rv64_jit_data_tlb_flush();
 }
 
-/* Flush only the JIT's local data translations after SFENCE.VMA. */
-void isa_jit_flush_data_tlb(void)
-{
-    rv64_jit_data_tlb_flush();
-    rv64_jit_ifetch_generation_bump();
-}
-
 /* Invalidate native blocks whose physical source bytes overlap a PMEM write. */
 void isa_jit_invalidate_paddr(paddr_t addr, int len)
 {

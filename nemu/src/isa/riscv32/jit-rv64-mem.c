@@ -3,6 +3,7 @@
 #ifdef CONFIG_RV64
 
 #include "jit-rv64-internal.h"
+#include "local-include/reg.h"
 #ifdef CONFIG_DEVICE
 #include <device/mmio.h>
 #endif
@@ -38,18 +39,16 @@ void rv64_jit_ifetch_generation_bump(void)
     JIT_STAT_INC(ifetch_generation_bumps);
 }
 
-/* Clear the RV64 JIT data TLB and its page-table dependency refcounts. */
-void rv64_jit_data_tlb_flush(void)
-{
-    /*
-     * SFENCE.VMA and page-table writes do not need selective invalidation for
-     * this first stage.  The table is small, and a full clear avoids mistakes
-     * around ASID, virtual-address operands, and superpage dependency ranges.
-     */
-    memset(rv64_jit_data_tlb, 0, sizeof(rv64_jit_data_tlb));
-    memset(rv64_jit_data_tlb_pt_page_refs, 0, sizeof(rv64_jit_data_tlb_pt_page_refs));
-    JIT_STAT_INC(data_tlb_flushes);
-}
+/*
+ * A valid direct-mapped slot appears here exactly once. Evicting by this list
+ * releases its physical dependencies without sweeping the PMEM refcount array.
+ * The layout and checks used by generated loads and stores stay the same.
+ */
+static uint16_t data_tlb_live_slots[RV64_JIT_DATA_TLB_SIZE];
+static size_t data_tlb_live_count;
+/* Non-owning hint. Its slot may have been invalidated or refilled since use. */
+static const rv64_jit_data_tlb_entry_t *data_tlb_last_superpage;
+_Static_assert(RV64_JIT_DATA_TLB_SIZE - 1u <= UINT16_MAX, "RV64 JIT live slot index must fit");
 
 /* Check that a complete physical byte range is ordinary guest PMEM. */
 static bool jit_data_pmem_range(paddr_t addr, uint32_t len)
@@ -138,17 +137,72 @@ static bool jit_ifetch_refs_page(paddr_t page)
 }
 
 /* Remove page-table dependency refs owned by one direct-mapped TLB slot. */
-static void jit_data_tlb_unref_entry(rv64_jit_data_tlb_entry_t *entry)
+static void jit_data_tlb_unref_entry(const rv64_jit_data_tlb_entry_t *entry)
 {
-    if (!entry->valid)
-    {
-        return;
-    }
-
     for (uint32_t i = 0; i < entry->pt_page_count; i++)
     {
         jit_data_tlb_unref_page((paddr_t)entry->pt_pages[i]);
     }
+}
+
+/* Remove the slot and move the last live index into its place. */
+static void jit_data_tlb_remove(size_t pos)
+{
+    rv64_jit_data_tlb_entry_t *entry = &rv64_jit_data_tlb[data_tlb_live_slots[pos]];
+    jit_data_tlb_unref_entry(entry);
+    entry->valid = false;
+    data_tlb_live_slots[pos] = data_tlb_live_slots[--data_tlb_live_count];
+}
+
+void rv64_jit_data_tlb_flush(void)
+{
+    while (data_tlb_live_count != 0)
+    {
+        jit_data_tlb_remove(data_tlb_live_count - 1);
+    }
+
+    JIT_STAT_INC(data_tlb_flushes);
+}
+
+/*
+ * rs1/rs2 are register numbers: a non-x0 register naming VA or ASID zero is
+ * a scoped fence. Keep ifetch revalidation conservative; direct block links
+ * have their own generation check, independent of this data TLB.
+ */
+void isa_jit_sfence_vma(int rs1, int rs2)
+{
+    rv64_jit_ifetch_generation_bump();
+
+    if (rs1 == 0 && rs2 == 0)
+    {
+        rv64_jit_data_tlb_flush();
+        return;
+    }
+
+    const word_t vpn = gpr(rs1) >> PAGE_SHIFT;
+    const word_t asid = gpr(rs2) & RISCV64_SATP_ASID_VALUE_MASK;
+
+    for (size_t pos = data_tlb_live_count; pos != 0; --pos)
+    {
+        const rv64_jit_data_tlb_entry_t *entry = &rv64_jit_data_tlb[data_tlb_live_slots[pos - 1]];
+        if (rs2 != 0 && (entry->global || ((entry->satp >> RISCV64_SATP_PPN_WIDTH) & RISCV64_SATP_ASID_VALUE_MASK) != asid))
+        {
+            continue;
+        }
+
+        /*
+         * A superpage may have several cached 4 KiB slices. The number of
+         * visited levels identifies the leaf size, so an address elsewhere
+         * in the same 2 MiB or 1 GiB leaf also evicts every such slice.
+         */
+        const unsigned leaf_level = RISCV64_SV39_LEVELS - entry->pt_page_count;
+        if (rs1 == 0 || ((vpn ^ entry->vpn) >> (leaf_level * RISCV64_SV39_VPN_BITS)) == 0)
+        {
+            jit_data_tlb_remove(pos - 1);
+        }
+    }
+
+    JIT_STAT_INC(data_tlb_flushes);
 }
 
 /* Return whether a PMEM write may have changed a page table used by the TLB. */
@@ -445,6 +499,71 @@ static uint32_t jit_data_tlb_index(uint64_t vpn, word_t satp, uint32_t state)
                       (RV64_JIT_DATA_TLB_SIZE - 1u));
 }
 
+/* Release a victim or register a newly occupied slot before overwriting it. */
+static inline void jit_data_tlb_claim(uint32_t idx, rv64_jit_data_tlb_entry_t *entry)
+{
+    if (entry->valid)
+    {
+        jit_data_tlb_unref_entry(entry);
+    }
+    else
+    {
+        data_tlb_live_slots[data_tlb_live_count++] = idx;
+    }
+}
+
+/* Translate another 4 KiB slice covered by a live, previously walked leaf. */
+static __attribute__((noinline)) bool jit_data_tlb_refill_superpage(uint32_t idx, word_t satp, uint32_t state, uint32_t need, vaddr_t addr, paddr_t *paddr)
+{
+    const rv64_jit_data_tlb_entry_t *hint = data_tlb_last_superpage;
+    if (!hint->valid || hint->pt_page_count == RISCV64_SV39_LEVELS)
+    {
+        /* Clear a stale hint once, including when its slot now contains a 4 KiB page. */
+        data_tlb_last_superpage = NULL;
+        return false;
+    }
+
+    if (hint->satp != satp || hint->state != state || (hint->access & need) == 0)
+    {
+        return false;
+    }
+
+    const word_t vpn = (word_t)addr >> PAGE_SHIFT;
+    const unsigned leaf_level = RISCV64_SV39_LEVELS - hint->pt_page_count;
+    const word_t offset_vpn_mask = (UINT64_C(1) << (leaf_level * RISCV64_SV39_VPN_BITS)) - 1;
+    if (((vpn ^ hint->vpn) & ~offset_vpn_mask) != 0)
+    {
+        return false;
+    }
+
+    /* Keep the walked physical superpage base; the leaf substitutes the low
+     * VPN fields into its PPN. A gigapage can straddle RAM and devices, so
+     * certify the entire new 4 KiB slice before generated code can use it. */
+    const paddr_t page = (hint->pg_paddr & ~(offset_vpn_mask << PAGE_SHIFT)) | ((vpn & offset_vpn_mask) << PAGE_SHIFT);
+    if (!jit_data_pmem_range(page, PAGE_SIZE))
+    {
+        return false;
+    }
+
+    /* Claiming only releases refcounts. If both VPNs hash to the same slot,
+     * its walk metadata survives in place and the references are reacquired. */
+    rv64_jit_data_tlb_entry_t *entry = &rv64_jit_data_tlb[idx];
+    jit_data_tlb_claim(idx, entry);
+    *entry = *hint;
+    entry->vpn = vpn;
+    entry->pg_paddr = page;
+    for (uint32_t i = 0; i < entry->pt_page_count; i++)
+    {
+        jit_data_tlb_ref_page(entry->pt_pages[i]);
+    }
+
+    data_tlb_last_superpage = entry;
+    JIT_STAT_INC(data_tlb_fills);
+    JIT_STAT_INC(data_tlb_hits);
+    *paddr = page | (addr & PAGE_MASK);
+    return true;
+}
+
 /* Fill or hit the RV64/Sv39 data TLB for ordinary translated PMEM accesses. */
 static bool jit_translate_pmem(vaddr_t addr, uint32_t len, int type, paddr_t *paddr)
 {
@@ -514,6 +633,11 @@ static bool jit_translate_pmem(vaddr_t addr, uint32_t len, int type, paddr_t *pa
         return true;
     }
 
+    if (unlikely(data_tlb_last_superpage != NULL) && jit_data_tlb_refill_superpage(idx, satp, state, need, addr, paddr))
+    {
+        return true;
+    }
+
     JIT_STAT_INC(data_tlb_misses);
 
     const word_t vpn[RISCV64_SV39_LEVELS] = {
@@ -524,6 +648,7 @@ static bool jit_translate_pmem(vaddr_t addr, uint32_t len, int type, paddr_t *pa
     paddr_t pt_base = (paddr_t)((satp & RISCV64_SATP_PPN_MASK) << PAGE_SHIFT);
     paddr_t pt_pages[RISCV64_SV39_LEVELS] = {0};
     uint8_t pt_page_count = 0;
+    bool global = false;
 
     for (int level = (int)RISCV64_SV39_LEVELS - 1; level >= 0; --level)
     {
@@ -542,6 +667,7 @@ static bool jit_translate_pmem(vaddr_t addr, uint32_t len, int type, paddr_t *pa
             return false;
         }
 
+        global |= (pte & RISCV_PTE_G) != 0;
         const word_t ppn = jit_sv39_pte_ppn(pte);
 
         if (jit_sv39_pte_leaf(pte))
@@ -566,7 +692,7 @@ static bool jit_translate_pmem(vaddr_t addr, uint32_t len, int type, paddr_t *pa
                 return false;
             }
 
-            jit_data_tlb_unref_entry(entry);
+            jit_data_tlb_claim(idx, entry);
             *entry = (rv64_jit_data_tlb_entry_t){
                 .satp = satp,
                 .vpn = vpn_tag,
@@ -575,12 +701,17 @@ static bool jit_translate_pmem(vaddr_t addr, uint32_t len, int type, paddr_t *pa
                 .pg_paddr = pg_paddr,
                 .pt_page_count = pt_page_count,
                 .valid = true,
+                .global = global,
             };
-
             for (uint32_t i = 0; i < pt_page_count; i++)
             {
                 entry->pt_pages[i] = pt_pages[i];
                 jit_data_tlb_ref_page(pt_pages[i]);
+            }
+
+            if (unlikely(level != 0))
+            {
+                data_tlb_last_superpage = entry;
             }
 
             JIT_STAT_INC(data_tlb_fills);

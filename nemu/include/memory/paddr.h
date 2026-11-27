@@ -31,11 +31,4 @@ word_t paddr_ifetch(paddr_t addr);
 void paddr_write(paddr_t addr, int len, word_t data);
 void paddr_write_no_jit_invalidate(paddr_t addr, int len, word_t data);
 
-#ifndef CONFIG_TARGET_AM
-#include <stdio.h>
-/* Snapshot support needs the raw PMEM image without exposing pmem itself. */
-bool pmem_save(FILE *fp);
-bool pmem_load(FILE *fp);
-#endif
-
 #endif

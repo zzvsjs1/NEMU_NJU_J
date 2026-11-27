@@ -217,7 +217,7 @@ void sim_t::diff_memcpy(reg_t dest, void *src, size_t n)
 extern "C"
 {
 
-    __EXPORT void difftest_memcpy(paddr_t addr, void *buf, size_t n, bool direction)
+    __EXPORT void difftest_memcpy(pmem_addr_t addr, void *buf, size_t n, bool direction)
     {
         if (direction == DIFFTEST_TO_REF)
         {

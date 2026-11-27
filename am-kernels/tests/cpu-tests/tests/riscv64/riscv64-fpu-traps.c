@@ -130,6 +130,13 @@ asm(".section .text\n"
     ".size rv64_fpu_fs_off_class_zero, "
     ".-rv64_fpu_fs_off_class_zero\n"
 
+    ".globl rv64_fpu_compare_x0\n"
+    ".type rv64_fpu_compare_x0, @function\n"
+    "rv64_fpu_compare_x0:\n"
+    "  feq.d zero, f0, f0\n"
+    "  ret\n"
+    ".size rv64_fpu_compare_x0, .-rv64_fpu_compare_x0\n"
+
     ".globl rv64_fpu_fs_off_sgnj\n"
     ".type rv64_fpu_fs_off_sgnj, @function\n"
     "rv64_fpu_fs_off_sgnj:\n"
@@ -495,6 +502,7 @@ extern void rv64_fpu_fs_off_move_x_zero(void);
 extern char rv64_fpu_fs_off_move_x_zero_insn[];
 extern void rv64_fpu_fs_off_class_zero(void);
 extern char rv64_fpu_fs_off_class_zero_insn[];
+extern void rv64_fpu_compare_x0(void);
 extern void rv64_fpu_fs_off_sgnj(void);
 extern char rv64_fpu_fs_off_sgnj_insn[];
 extern void rv64_fpu_bad_fmv_x_w_rs2(void);
@@ -603,6 +611,7 @@ static void test_fs_off_and_reserved_rounding(uintptr_t base_mstatus)
      */
     write_mstatus((base_mstatus & ~MSTATUS_FS_MASK) | MSTATUS_FS_INITIAL);
     check(rv64_fpu_fs_off_probe(10, 20) == 33);
+    rv64_fpu_compare_x0();
 
     reset_trap();
     write_mstatus((base_mstatus & ~MSTATUS_FS_MASK) | MSTATUS_FS_OFF);
@@ -616,6 +625,10 @@ static void test_fs_off_and_reserved_rounding(uintptr_t base_mstatus)
     reset_trap();
     rv64_fpu_fs_off_class_zero();
     check_trap(2, rv64_fpu_fs_off_class_zero_insn, 0);
+
+    reset_trap();
+    rv64_fpu_compare_x0();
+    check_trap(2, (const char *)rv64_fpu_compare_x0, 0);
 
     reset_trap();
     rv64_fpu_fs_off_sgnj();

@@ -63,10 +63,14 @@ enum
     HOST_JCC_E = 0x84,
     HOST_JCC_NE = 0x85,
     HOST_JCC_A = 0x87,
+    HOST_JCC_NS = 0x89,
     HOST_JCC_L = 0x8c,
     HOST_JCC_GE = 0x8d,
     HOST_SETCC_B = 0x92,
+    HOST_SETCC_E = 0x94,
     HOST_SETCC_L = 0x9c,
+    HOST_SETCC_GE = 0x9d,
+    HOST_SETCC_G = 0x9f,
 };
 
 typedef enum
@@ -2143,6 +2147,35 @@ static void jit_reg_mark_written(rv64_jit_reg_cache_t *regs, rv64_jit_reg_slot_t
     slot->age = regs->next_age++;
 }
 
+/*
+ * The caller handles x0 separately. Liveness pins rs1 while rd is allocated.
+ * On success, the caller receives the slot and marks it dirty after emitting the operation.
+ */
+static inline bool jit_reg_prepare_imm_dst(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, uint32_t rd, uint32_t rs1, rv64_jit_reg_slot_t **result)
+{
+    rv64_jit_reg_slot_t *src = jit_reg_loaded_slot(w, regs, rs1);
+
+    if (src == NULL)
+    {
+        return false;
+    }
+
+    rv64_jit_reg_slot_t *dst = jit_reg_alloc(w, regs, rd);
+
+    if (dst == NULL)
+    {
+        return false;
+    }
+
+    if (dst != src && !emit_mov_hreg_hreg(w, dst->hreg, src->hreg))
+    {
+        return false;
+    }
+
+    *result = dst;
+    return true;
+}
+
 /* Copy a guest register value to another cache slot without touching memory. */
 static bool jit_reg_copy(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, uint32_t dst_reg, uint32_t src_reg)
 {
@@ -3100,6 +3133,155 @@ static bool emit_fp_sign_d(rv64_jit_writer_t *w, rv64_jit_fp_exact_op_t op, uint
     return emit_store_cpu_u64_reg(w, jit_fpr_offset(rd), HOST_REG_RAX) && emit_mark_fp_dirty(w);
 }
 
+/*
+ * Align either IEEE sign bit at bit 63, preserve it in RDX, and leave the
+ * magnitude in RAX. Numeric magnitudes then sort in integer order, including
+ * subnormals and infinity. BTR RAX,63 clears the aligned sign bit.
+ */
+static bool emit_fp_compare_magnitude(rv64_jit_writer_t *w, uint32_t rs, bool is_double)
+{
+#ifdef CONFIG_RISCV_D
+    if (!emit_load_cpu_u64_reg(w, HOST_REG_RAX, jit_fpr_offset(rs)) || (!is_double && !emit_fp_unbox_s_rax(w)))
+#else
+    if (!emit_load_cpu_u32_reg(w, HOST_REG_RAX, jit_fpr_offset(rs)))
+#endif
+    {
+        return false;
+    }
+
+    if (!is_double && !(emit_u8(w, 0x48) && emit_u8(w, 0xc1) && emit_u8(w, 0xe0) && emit_u8(w, 32))) /* shl rax,32 */
+    {
+        return false;
+    }
+
+    return emit_mov_rdx_rax(w) && emit_u8(w, 0x48) && emit_u8(w, 0x0f) && emit_u8(w, 0xba) && emit_u8(w, 0xf0) && emit_u8(w, 63);
+}
+
+/* RDI holds the aligned infinity magnitude. Map -0 and +0 to the same signed key. */
+static bool emit_fp_compare_operand(rv64_jit_writer_t *w, uint32_t rs, bool is_double, bool need_key, uint8_t **nan_disp)
+{
+    if (!emit_fp_compare_magnitude(w, rs, is_double) ||
+        !(emit_u8(w, 0x48) && emit_u8(w, 0x39) && emit_u8(w, 0xf8)) || /* cmp rax,rdi */
+        !emit_jcc_rel32_placeholder(w, HOST_JCC_A, nan_disp))
+    {
+        return false;
+    }
+
+    if (need_key)
+    {
+        uint8_t *nonnegative = NULL;
+        if (!(emit_u8(w, 0x48) && emit_u8(w, 0x85) && emit_u8(w, 0xd2)) || /* test rdx,rdx */
+            !emit_jcc_rel32_placeholder(w, HOST_JCC_NS, &nonnegative) ||
+            !(emit_u8(w, 0x48) && emit_u8(w, 0xf7) && emit_u8(w, 0xd8))) /* neg rax */
+        {
+            return false;
+        }
+        patch_rel32(nonnegative, w->cur);
+    }
+
+    return true;
+}
+
+/*
+ * The open interval (infinity, infinity + quiet_bit) contains exactly the
+ * signalling NaNs. Unsigned subtraction wraps smaller magnitudes above the
+ * interval. RDI holds quiet_bit - 1 throughout both cold FEQ checks.
+ */
+static bool emit_fp_signalling_nan_test(rv64_jit_writer_t *w, uint32_t rs, bool is_double, uint64_t infinity)
+{
+    return emit_fp_compare_magnitude(w, rs, is_double) && emit_movabs_rdx(w, infinity + 1) && emit_rax_rdx_alu64(w, HOST_ALU_SUB) &&
+           emit_u8(w, 0x48) && emit_u8(w, 0x39) && emit_u8(w, 0xf8); /* cmp rax,rdi */
+}
+
+static bool emit_fp_compare(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, uint32_t instr, bool is_double)
+{
+    const uint32_t lhs = rv64_instr_rs1(instr);
+    const uint32_t rhs = rv64_instr_rs2(instr);
+    const uint32_t rd = rv64_instr_rd(instr);
+    const uint32_t relation = rv64_instr_funct3(instr);
+    const bool equal = relation == 2;
+    const bool same_source = lhs == rhs;
+    const uint64_t infinity = is_double ? RV64_JIT_FP64_EXPONENT_MASK : (uint64_t)RV64_JIT_FP32_EXPONENT_MASK << 32;
+    const uint64_t quiet_bit = is_double ? RV64_JIT_FP64_QUIET_NAN_BIT : (uint64_t)RV64_JIT_FP32_QUIET_NAN_BIT << 32;
+    uint8_t *lhs_nan = NULL, *rhs_nan = NULL, *ordered = NULL, *quiet = NULL;
+
+    if (!emit_movabs_rdi(w, infinity) || !emit_fp_compare_operand(w, lhs, is_double, !same_source, &lhs_nan))
+    {
+        return false;
+    }
+    if (same_source)
+    {
+        /* A non-NaN compares equal to itself, including either signed zero. */
+        if (!emit_mov_eax_imm32(w, relation != 1))
+        {
+            return false;
+        }
+    }
+    else
+    {
+        /* RAX holds rhs after the second read, so SETG means lhs < rhs. */
+        const uint8_t setcc = equal ? HOST_SETCC_E : relation == 1 ? HOST_SETCC_G : HOST_SETCC_GE;
+        if (!emit_mov_rcx_rax(w) || !emit_fp_compare_operand(w, rhs, is_double, true, &rhs_nan) ||
+            !emit_cmp_rax_rcx(w) || !emit_setcc_rax(w, setcc))
+        {
+            return false;
+        }
+    }
+
+    if (!emit_jmp_rel32_placeholder(w, &ordered))
+    {
+        return false;
+    }
+
+    patch_rel32(lhs_nan, w->cur);
+    if (rhs_nan != NULL)
+    {
+        patch_rel32(rhs_nan, w->cur);
+    }
+
+    if (equal)
+    {
+        uint8_t *lhs_signalling = NULL;
+        if (!emit_movabs_rdi(w, quiet_bit - 1) || !emit_fp_signalling_nan_test(w, lhs, is_double, infinity))
+        {
+            return false;
+        }
+
+        /* A quiet NaN in the first operand cannot hide a signalling second operand. */
+        if (!same_source && (!emit_jcc_rel32_placeholder(w, HOST_JCC_B, &lhs_signalling) ||
+                             !emit_fp_signalling_nan_test(w, rhs, is_double, infinity)))
+        {
+            return false;
+        }
+        if (!emit_jcc_rel32_placeholder(w, HOST_JCC_AE, &quiet))
+        {
+            return false;
+        }
+        if (lhs_signalling != NULL)
+        {
+            patch_rel32(lhs_signalling, w->cur);
+        }
+    }
+
+    /* OR dword ptr [r11 + fcsr],NV preserves both frm and all previously accrued flags. */
+    if (!emit_u8(w, 0x41) || !emit_u8(w, 0x83) || !emit_u8(w, 0x8b) || !emit_u32(w, offsetof(CPU_state, fcsr)) ||
+        !emit_u8(w, 1u << 4) || !emit_mark_fp_dirty(w))
+    {
+        return false;
+    }
+    if (quiet != NULL)
+    {
+        patch_rel32(quiet, w->cur);
+    }
+    if (!emit_zero_rax(w))
+    {
+        return false;
+    }
+
+    patch_rel32(ordered, w->cur);
+    return jit_reg_write_rax(w, regs, rd);
+}
+
 /* Emit the successful body of one validated exact-FP operation. */
 static bool emit_native_fp_exact_body(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, uint32_t instr, rv64_jit_fp_exact_op_t op)
 {
@@ -3131,6 +3313,14 @@ static bool emit_native_fp_exact_body(rv64_jit_writer_t *w, rv64_jit_reg_cache_t
                jit_reg_write_rax(w, regs, rd);
     case RV64_JIT_FP_EXACT_FCLASS_D:
         return emit_load_cpu_u64_reg(w, HOST_REG_RAX, jit_fpr_offset(rs1)) && emit_fp_classify_d_rax(w) && jit_reg_write_rax(w, regs, rd);
+    case RV64_JIT_FP_EXACT_FLE_S:
+    case RV64_JIT_FP_EXACT_FLT_S:
+    case RV64_JIT_FP_EXACT_FEQ_S:
+        return emit_fp_compare(w, regs, instr, false);
+    case RV64_JIT_FP_EXACT_FLE_D:
+    case RV64_JIT_FP_EXACT_FLT_D:
+    case RV64_JIT_FP_EXACT_FEQ_D:
+        return emit_fp_compare(w, regs, instr, true);
     default:
         return false;
     }
@@ -3172,7 +3362,7 @@ static bool emit_native_fp_exact(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *reg
  * for the instruction and RSI for its full guest PC; EAX reports completion.
  * R10/R11 are caller-saved and are reloaded only on paths which need them.
  */
-static bool emit_fp_helper_call(rv64_jit_writer_t *w, uint32_t instr, vaddr_t pc)
+static bool emit_fp_helper_call(rv64_jit_writer_t *w, uint32_t instr, vaddr_t pc, riscv_fpu_jit_helper_t helper)
 {
     if (!emit_mov_edi_imm32(w, instr))
     {
@@ -3184,7 +3374,7 @@ static bool emit_fp_helper_call(rv64_jit_writer_t *w, uint32_t instr, vaddr_t pc
         return false;
     }
 
-    return emit_call_abs(w, (uintptr_t)rv64_jit_exec_fpu);
+    return emit_call_abs(w, (uintptr_t)helper);
 }
 
 /*
@@ -3234,7 +3424,7 @@ static bool emit_fp_memory_helper_terminal(rv64_jit_writer_t *w, const rv64_jit_
         return false;
     }
 
-    if (!emit_fp_helper_call(w, instr, pc))
+    if (!emit_fp_helper_call(w, instr, pc, rv64_jit_exec_fpu))
     {
         return false;
     }
@@ -3709,7 +3899,13 @@ bool rv64_jit_emit_fp_instr(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, ui
      * System V passes the raw instruction in EDI and the full guest PC in RSI.
      * The helper returns one in EAX on normal completion and zero on a trap.
      */
-    if (!emit_fp_helper_call(w, instr, pc))
+    const riscv_fpu_jit_helper_t helper = riscv_fpu_jit_select_helper(instr);
+    if (helper != NULL && !emit_inc_jit_stat_counter(w, &rv64_jit_stats.fp_helper_calls))
+    {
+        return false;
+    }
+
+    if (!emit_fp_helper_call(w, instr, pc, helper != NULL ? helper : rv64_jit_exec_fpu))
     {
         return false;
     }
@@ -3737,6 +3933,11 @@ bool rv64_jit_emit_fp_instr(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, ui
          * code can execute from a separately compiled native entry.
          */
         if (!emit_test_eax_eax(w) || !emit_jcc_rel32_placeholder(w, HOST_JCC_NE, &continue_disp))
+        {
+            return false;
+        }
+
+        if (helper != NULL && !emit_inc_jit_stat_counter(w, &rv64_jit_stats.fp_helper_trap_exits))
         {
             return false;
         }
@@ -6740,24 +6941,9 @@ static bool emit_op_imm_hreg(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, u
         }
     }
 
-    rv64_jit_reg_slot_t *src = jit_reg_loaded_slot(w, regs, rs1);
-    if (src == NULL)
-    {
-        return false;
-    }
+    rv64_jit_reg_slot_t *dst;
 
-    rv64_jit_reg_slot_t *dst = jit_reg_alloc(w, regs, rd);
-    if (dst == NULL)
-    {
-        return false;
-    }
-
-    if (dst != src && !emit_mov_hreg_hreg(w, dst->hreg, src->hreg))
-    {
-        return false;
-    }
-
-    if (!emit_hreg_imm32_alu64(w, dst->hreg, subop, imm))
+    if (!jit_reg_prepare_imm_dst(w, regs, rd, rs1, &dst) || !emit_hreg_imm32_alu64(w, dst->hreg, subop, imm))
     {
         return false;
     }
@@ -6779,24 +6965,9 @@ static bool emit_shift_imm_hreg(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs
         return jit_reg_write_imm(w, regs, rd, 0);
     }
 
-    rv64_jit_reg_slot_t *src = jit_reg_loaded_slot(w, regs, rs1);
-    if (src == NULL)
-    {
-        return false;
-    }
+    rv64_jit_reg_slot_t *dst;
 
-    rv64_jit_reg_slot_t *dst = jit_reg_alloc(w, regs, rd);
-    if (dst == NULL)
-    {
-        return false;
-    }
-
-    if (dst != src && !emit_mov_hreg_hreg(w, dst->hreg, src->hreg))
-    {
-        return false;
-    }
-
-    if (!emit_shift_hreg_imm(w, dst->hreg, subop, shamt))
+    if (!jit_reg_prepare_imm_dst(w, regs, rd, rs1, &dst) || !emit_shift_hreg_imm(w, dst->hreg, subop, shamt))
     {
         return false;
     }
@@ -7546,8 +7717,8 @@ bool rv64_jit_emit_branch(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, uint
 }
 
 /* Emit JAL or JALR, both of which end the current native block. */
-bool rv64_jit_emit_jump_instr(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, uint32_t instr, vaddr_t pc, uint32_t completed_count,
-                              bool source_uses_data_state)
+bool rv64_jit_emit_jump_instr(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, uint32_t instr, uint32_t previous_instr, vaddr_t pc,
+                              uint32_t completed_count, bool source_uses_data_state)
 {
     const uint32_t opcode = instr & RISCV_OPCODE_MASK;
     const uint32_t rd = rv64_instr_rd(instr);
@@ -7555,37 +7726,50 @@ bool rv64_jit_emit_jump_instr(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, 
     uint8_t *misaligned_disp = NULL;
     rv64_jit_reg_cache_t side_exit_regs;
 
-    if (opcode == RISCV_OPCODE_JAL)
-    {
-        const vaddr_t target = pc + imm_j(instr);
+    const uint32_t rs1 = rv64_instr_rs1(instr);
+    const int64_t immediate = imm_i(instr);
+    const bool jalr = opcode == RISCV_OPCODE_JALR && rv64_instr_funct3(instr) == RISCV_JALR_FUNCT3;
 
-        if ((target & RV64_IALIGN_MASK) != 0)
-        {
-            return false;
-        }
-
-        const bool emitted =
-            emit_movabs_rax(w, link) && jit_reg_write_rax(w, regs, rd) &&
-            (rv64_jit_direct_link_enabled() ? rv64_jit_emit_direct_link_exit(w, regs, target, completed_count + 1u, source_uses_data_state, NULL)
-                                            : rv64_jit_emit_plain_block_exit(w, regs, target, completed_count + 1u));
-        if (emitted)
-        {
-            JIT_STAT_INC(emitted_sites.native_jumps);
-        }
-
-        return emitted;
-    }
-
-    if (opcode != RISCV_OPCODE_JALR || rv64_instr_funct3(instr) != RISCV_JALR_FUNCT3)
+    if (opcode != RISCV_OPCODE_JAL && !jalr)
     {
         return false;
     }
 
-    const uint32_t rs1 = rv64_instr_rs1(instr);
-    const int64_t immediate = imm_i(instr);
+    /*
+     * A native block has no entry between adjacent AUIPC and JALR instructions.
+     * Use the value before JALR writes rd, including when rd aliases rs1.
+     * Leave return-hinted exits on their normal runtime switch and PIC path.
+     */
+    const bool return_hint = rd == RISCV_GPR_ZERO && (rs1 == RISCV_GPR_LINK || rs1 == RISCV_GPR_ALTERNATE_LINK);
+    const bool known_base = jalr && !return_hint && rs1 != RISCV_GPR_ZERO && (previous_instr & RISCV_OPCODE_MASK) == RISCV_OPCODE_AUIPC &&
+                            rv64_instr_rd(previous_instr) == rs1;
+    if (opcode == RISCV_OPCODE_JAL || known_base)
+    {
+        const vaddr_t target = known_base ? (pc - RISCV_BASE_INSN_BYTES + imm_u_sext(previous_instr) + immediate) & ~(vaddr_t)1 : pc + imm_j(instr);
+
+        if ((target & RV64_IALIGN_MASK) == 0)
+        {
+            const bool emitted =
+                emit_movabs_rax(w, link) && jit_reg_write_rax(w, regs, rd) &&
+                (rv64_jit_direct_link_enabled() ? rv64_jit_emit_direct_link_exit(w, regs, target, completed_count + 1u, source_uses_data_state, NULL)
+                                                : rv64_jit_emit_plain_block_exit(w, regs, target, completed_count + 1u));
+            if (emitted)
+            {
+                JIT_STAT_INC(emitted_sites.native_jumps);
+            }
+
+            return emitted;
+        }
+
+        if (!jalr)
+        {
+            return false;
+        }
+        /* A misaligned JALR retains the existing precise interpreter side exit. */
+    }
+
     const bool canonical_return = rd == RISCV_GPR_ZERO && rs1 == RISCV_GPR_LINK && immediate == 0;
-    const bool return_stack_hint = rd == RISCV_GPR_ZERO && (rs1 == RISCV_GPR_LINK || rs1 == RISCV_GPR_ALTERNATE_LINK);
-    const bool pic_eligible = rd != RISCV_GPR_ZERO || return_stack_hint;
+    const bool pic_eligible = rd != RISCV_GPR_ZERO || return_hint;
     const bool can_link_indirect = canonical_return ? rv64_jit_return_link_enabled() : rv64_jit_direct_link_enabled();
 
     /*

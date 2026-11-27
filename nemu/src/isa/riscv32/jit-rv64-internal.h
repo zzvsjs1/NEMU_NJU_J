@@ -545,11 +545,13 @@ typedef struct
     uint64_t pt_pages[RISCV64_SV39_LEVELS];
     uint8_t pt_page_count;
     bool valid;
+    bool global;
 } rv64_jit_data_tlb_entry_t;
 
 typedef struct
 {
-    paddr_t paddr_start;
+    /* Source bytes and page-table dependencies are recorded only after the PMEM check. */
+    pmem_addr_t paddr_start;
     uint32_t source_offset;
     uint32_t len;
     uint32_t source_chunk_first;
@@ -565,7 +567,7 @@ typedef struct
 
 typedef struct
 {
-    paddr_t pages[RV64_JIT_BLOCK_MAX_IFETCH_PT_PAGES];
+    pmem_addr_t pages[RV64_JIT_BLOCK_MAX_IFETCH_PT_PAGES];
     uint32_t count;
 } rv64_jit_ifetch_ref_builder_t;
 
@@ -618,9 +620,9 @@ struct rv64_jit_block
     rv64_jit_entry_t body_entry;
     rv64_jit_entry_t chain_entry;
     /* Physical source metadata is cold and follows all emitted hot fields. */
-    paddr_t paddr_start;
+    pmem_addr_t paddr_start;
     uint32_t ifetch_pt_page_count;
-    paddr_t ifetch_pt_pages[RV64_JIT_BLOCK_MAX_IFETCH_PT_PAGES];
+    pmem_addr_t ifetch_pt_pages[RV64_JIT_BLOCK_MAX_IFETCH_PT_PAGES];
     rv64_jit_link_t *outgoing_links;
     uint32_t outgoing_link_count;
     rv64_jit_indirect_pic_t *indirect_pic;
@@ -652,8 +654,8 @@ typedef enum
 } rv64_jit_side_exit_reason_t;
 
 /*
- * These OP-FP instructions are exact bit operations: they neither consult a
- * rounding mode nor change fflags.  A single decoder is shared by the loop
+ * These OP-FP instructions use exact bit operations independent of rounding.
+ * Comparisons can accrue NV on unordered inputs. The decoder is shared by the loop
  * pre-scan and real emitter so an encoding cannot be considered helper-free by
  * one stage and then take a helper in the other.
  */
@@ -671,6 +673,12 @@ typedef enum
     RV64_JIT_FP_EXACT_FSGNJX_D,
     RV64_JIT_FP_EXACT_FCLASS_S,
     RV64_JIT_FP_EXACT_FCLASS_D,
+    RV64_JIT_FP_EXACT_FLE_S,
+    RV64_JIT_FP_EXACT_FLT_S,
+    RV64_JIT_FP_EXACT_FEQ_S,
+    RV64_JIT_FP_EXACT_FLE_D,
+    RV64_JIT_FP_EXACT_FLT_D,
+    RV64_JIT_FP_EXACT_FEQ_D,
     RV64_JIT_FP_EXACT_OP_COUNT,
     RV64_JIT_FP_EXACT_INVALID = RV64_JIT_FP_EXACT_OP_COUNT,
 } rv64_jit_fp_exact_op_t;
@@ -992,6 +1000,18 @@ static inline rv64_jit_fp_exact_op_t rv64_jit_decode_fp_exact(uint32_t instr)
         default:
             return RV64_JIT_FP_EXACT_INVALID;
         }
+    case 0x50u: /* FLE.S, FLT.S, FEQ.S; higher funct3 values are reserved. */
+        switch (funct3)
+        {
+        case 0:
+            return RV64_JIT_FP_EXACT_FLE_S;
+        case 1:
+            return RV64_JIT_FP_EXACT_FLT_S;
+        case 2:
+            return RV64_JIT_FP_EXACT_FEQ_S;
+        default:
+            return RV64_JIT_FP_EXACT_INVALID;
+        }
     case 0x70u: /* FMV.X.W and FCLASS.S share funct7. */
         if (rs2 != 0)
         {
@@ -1014,6 +1034,18 @@ static inline rv64_jit_fp_exact_op_t rv64_jit_decode_fp_exact(uint32_t instr)
             return RV64_JIT_FP_EXACT_FSGNJN_D;
         case 2:
             return RV64_JIT_FP_EXACT_FSGNJX_D;
+        default:
+            return RV64_JIT_FP_EXACT_INVALID;
+        }
+    case 0x51u: /* FLE.D, FLT.D, FEQ.D; higher funct3 values are reserved. */
+        switch (funct3)
+        {
+        case 0:
+            return RV64_JIT_FP_EXACT_FLE_D;
+        case 1:
+            return RV64_JIT_FP_EXACT_FLT_D;
+        case 2:
+            return RV64_JIT_FP_EXACT_FEQ_D;
         default:
             return RV64_JIT_FP_EXACT_INVALID;
         }
@@ -1293,8 +1325,8 @@ bool rv64_jit_emit_chain_entry(rv64_jit_writer_t *w, vaddr_t pc, uint32_t insn_c
 bool rv64_jit_emit_direct_link_exit(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, vaddr_t target_pc, uint32_t completed_count,
                                     bool source_uses_data_state, uint64_t *extra_taken_counter);
 bool rv64_jit_emit_plain_block_exit(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, vaddr_t target_pc, uint32_t completed_count);
-bool rv64_jit_emit_jump_instr(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, uint32_t instr, vaddr_t pc, uint32_t completed_count,
-                              bool source_uses_data_state);
+bool rv64_jit_emit_jump_instr(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, uint32_t instr, uint32_t previous_instr, vaddr_t pc,
+                              uint32_t completed_count, bool source_uses_data_state);
 bool rv64_jit_emit_load_instr(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, uint32_t instr, vaddr_t pc, uint32_t completed_count,
                               rv64_jit_mmio_route_builder_t *mmio_routes);
 bool rv64_jit_emit_store_instr(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, uint32_t instr, vaddr_t pc, vaddr_t next_pc,

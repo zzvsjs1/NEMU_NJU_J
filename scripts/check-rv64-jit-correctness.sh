@@ -274,6 +274,7 @@ require_all_native_fp_exact_executions() {
     FSGNJ.S FSGNJN.S FSGNJX.S
     FSGNJ.D FSGNJN.D FSGNJX.D
     FCLASS.S FCLASS.D
+    FEQ.S FLT.S FLE.S FEQ.D FLT.D FLE.D
   )
 
   for operation in "${operations[@]}"; do
@@ -2367,14 +2368,12 @@ check_fp_jit_fallback() {
   local log=$1
   local test_name=$2
 
-  require_fp_helper_stats "$log" "$test_name" positive 28 28 zero zero
-  # The S and D round-trips each have four classified sites. Six loaded
-  # mappings survive the conversion and addition, then two destinations are
-  # selectively discarded. The exact aggregate also includes the fixture's
-  # other recognised non-memory helpers; pinning it makes an accidental
-  # width-specific full barrier or redundant emitted store observable.
+  require_fp_helper_stats "$log" "$test_name" positive 24 24 zero zero
+  # Each mixed S/D round-trip has three classified helpers. FEQ now writes
+  # its destination in the native GPR cache; only the conversion to integer
+  # discards a helper-written destination in each width.
   require_fp_helper_gpr_effect_stats \
-    "$log" "$test_name" 15 51 4 2 39 41
+    "$log" "$test_name" 13 43 2 2 31 31
   require_all_native_fp_memory_executions \
     "$log" "$test_name" 0 6 0 10
   require_positive_source_reverse_invalidations "$log" "$test_name"
@@ -2393,7 +2392,7 @@ check_fp_traps() {
     "$log" "$test_name" 12 12 1 0 6 7
   require_all_native_fp_memory_executions \
     "$log" "$test_name" 1 1 1 1
-  require_exact_side_exit_reason "$log" "$test_name" "fp-fs-off" 23
+  require_exact_side_exit_reason "$log" "$test_name" "fp-fs-off" 26
   require_exact_side_exit_reason "$log" "$test_name" "load-guard" 9
   require_exact_side_exit_reason "$log" "$test_name" "store-guard" 9
 }
@@ -2402,10 +2401,10 @@ check_fp_exact() {
   local log=$1
   local test_name=$2
 
-  require_fp_helper_stats "$log" "$test_name" positive 14 14 zero zero
-  # The state-effect check includes one FMV.X.W readback after changing the
-  # self-aliased FSGNJN.S destination, making 472 exact native operations.
-  require_all_native_fp_exact_executions "$log" "$test_name" 472
+  require_fp_helper_stats "$log" "$test_name" positive 6 6 zero zero
+  # All six comparison forms, including unordered results and x0 destinations,
+  # complete natively alongside moves, sign injection, and classification.
+  require_all_native_fp_exact_executions "$log" "$test_name" 504
   require_all_native_fp_memory_executions \
     "$log" "$test_name" 0 0 1 0
   require_native_fp_stable_loop "$log" "$test_name"
@@ -2731,6 +2730,10 @@ require_disabled_indirect_jump_cache riscv64-jit-pic-jump-guarded
 require_mmio_cross_map_rejection "$RV64_MMIO_BOUNDARY_TEST" load
 require_mmio_cross_map_rejection \
   "$RV64_MMIO_STORE_BOUNDARY_TEST" store
+
+bash "$SCRIPT_DIR/check-rv64-jit-sfence.sh"
+bash "$SCRIPT_DIR/check-rv64-high-paddr.sh"
+bash "$SCRIPT_DIR/check-rv64-snapshot-restore.sh"
 
 make -C "$NEMU_HOME" riscv64-am-headless-jit_defconfig >/dev/null
 STATS_CONFIG_ACTIVE=0

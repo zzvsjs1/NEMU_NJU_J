@@ -90,10 +90,11 @@ jit-maintainability-compiler-fixture: $(OBJS) $(ARCHIVES)
 	@$(LD) -o "$(RV64_JIT_FIXTURE_BINARY)" "$(RV64_JIT_FIXTURE_OBJECT)" \
 	  $(foreach object,$(filter-out $(OBJ_DIR)/src/nemu-main.o,$(OBJS)),"$(object)") \
 	  $(LDFLAGS) $(ARCHIVES) $(LIBS) \
-	  -Wl,--wrap=rv64_jit_emit_load_instr -Wl,--wrap=rv64_jit_perf_map_publish
+	  -Wl,--wrap=rv64_jit_emit_load_instr -Wl,--wrap=rv64_jit_finalise_mmio_routes -Wl,--wrap=rv64_jit_perf_map_publish
 MAKE
 
-  "$build_dir/compiler-fixture" >"$output_dir/compiler-lifecycle.txt"
+  # The lifecycle cases compile both indirect caches and a direct fall-through link.
+  NEMU_DISABLE_RV64_JIT_DIRECT_LINK=0 "$build_dir/compiler-fixture" >"$output_dir/compiler-lifecycle.txt"
   tail -n 1 "$output_dir/compiler-lifecycle.txt"
 
   if [ "${RV64_JIT_COMPILE_BENCH_ITERATIONS:-0}" -gt 0 ]; then

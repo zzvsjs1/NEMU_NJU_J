@@ -680,7 +680,9 @@ static inline void riscv_mret(Decode *s)
  */
 static inline void riscv_sfence_vma(Decode *s)
 {
-    if (!riscv_reg_ok(s, rs1_idx(s->isa.inst)) || !riscv_reg_ok(s, rs2_idx(s->isa.inst)))
+    const int rs1 = rs1_idx(s->isa.inst);
+    const int rs2 = rs2_idx(s->isa.inst);
+    if (!riscv_reg_ok(s, rs1) || !riscv_reg_ok(s, rs2))
     {
         return;
     }
@@ -691,7 +693,9 @@ static inline void riscv_sfence_vma(Decode *s)
         return;
     }
 
-#if defined(CONFIG_RV32_JIT) || defined(CONFIG_RV64_JIT)
+#if defined(CONFIG_RV64_JIT)
+    isa_jit_sfence_vma(rs1, rs2);
+#elif defined(CONFIG_RV32_JIT)
     isa_jit_flush_data_tlb();
 #endif
 }

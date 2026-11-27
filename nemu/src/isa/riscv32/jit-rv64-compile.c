@@ -69,6 +69,75 @@ typedef struct
     uint32_t loop_insn_count;
 } rv64_jit_loop_scan_t;
 
+typedef struct
+{
+    paddr_t paddr;
+    uint32_t instr;
+    uint32_t ifetch_ref_count;
+    uint32_t uses;
+    uint32_t defs;
+    uint32_t live_after;
+} jit_scanned_insn_t;
+
+typedef struct
+{
+    jit_scanned_insn_t insns[RV64_JIT_TRACE_MAX_INSNS];
+    rv64_jit_ifetch_ref_builder_t refs;
+    uint32_t count;
+    bool translated;
+    bool reached_boundary;
+} jit_scan_t;
+
+/*
+ * The analyses and emitter follow the same fall-through PCs. Populate each
+ * record on the first visit. No guest instruction or device update runs during
+ * compilation, so the physical mapping and page permissions stay fixed.
+ */
+static jit_scanned_insn_t *jit_scan_instruction(jit_scan_t *scan, uint32_t index, vaddr_t pc)
+{
+    if (index < scan->count)
+    {
+        return &scan->insns[index];
+    }
+
+    if (scan->reached_boundary)
+    {
+        return NULL;
+    }
+
+    paddr_t paddr;
+
+    if (index == 0 || (pc & PAGE_MASK) == 0)
+    {
+        /*
+         * The JIT walker checks fetch privilege, PTE validity and A/X without
+         * raising guest exceptions. Verify that the complete instruction is in
+         * RAM. Adjacent virtual pages still require independent walks.
+         */
+        bool translated;
+        if (!rv64_jit_translate_ifetch_collect(pc, &paddr, &translated, &scan->refs) ||
+            !in_pmem_range(paddr, RISCV_BASE_INSN_BYTES) || (index != 0 && scan->translated != translated))
+        {
+            scan->reached_boundary = true;
+            return NULL;
+        }
+
+        scan->translated = translated;
+    }
+    else
+    {
+        /* RV64_JIT_ENABLED requires page-aligned PMEM; each following word still belongs to that RAM page. */
+        paddr = scan->insns[index - 1u].paddr + RISCV_BASE_INSN_BYTES;
+    }
+
+    jit_scanned_insn_t *item = &scan->insns[scan->count++];
+    item->paddr = paddr;
+    item->instr = (uint32_t)paddr_ifetch(paddr);
+    /* The walker appends unique pages. This frontier excludes later lookahead. */
+    item->ifetch_ref_count = scan->refs.count;
+    return item;
+}
+
 /* Add one non-zero architectural GPR to the stable-loop preload set. */
 static void jit_stable_loop_add_reg(uint32_t *reg_mask, uint32_t reg)
 {
@@ -148,6 +217,12 @@ static bool jit_collect_stable_loop_regs(uint32_t instr, uint32_t *reg_mask)
         case RV64_JIT_FP_EXACT_FMV_X_D:
         case RV64_JIT_FP_EXACT_FCLASS_S:
         case RV64_JIT_FP_EXACT_FCLASS_D:
+        case RV64_JIT_FP_EXACT_FLE_S:
+        case RV64_JIT_FP_EXACT_FLT_S:
+        case RV64_JIT_FP_EXACT_FEQ_S:
+        case RV64_JIT_FP_EXACT_FLE_D:
+        case RV64_JIT_FP_EXACT_FLT_D:
+        case RV64_JIT_FP_EXACT_FEQ_D:
             jit_stable_loop_add_reg(reg_mask, rv64_instr_rd(instr));
             return true;
         case RV64_JIT_FP_EXACT_FSGNJ_S:
@@ -171,7 +246,7 @@ static bool jit_collect_stable_loop_regs(uint32_t instr, uint32_t *reg_mask)
  * branches are followed along their fall-through path; only a self-backedge is
  * a candidate for native loop chaining.
  */
-static rv64_jit_loop_scan_t jit_prescan_self_backedge(vaddr_t pc, uint32_t max_insns, bool uses_translated_ifetch)
+static rv64_jit_loop_scan_t jit_prescan_self_backedge(jit_scan_t *scan, vaddr_t pc, uint32_t max_insns)
 {
     rv64_jit_loop_scan_t result = {0};
     vaddr_t candidate_pc = pc;
@@ -181,16 +256,13 @@ static rv64_jit_loop_scan_t jit_prescan_self_backedge(vaddr_t pc, uint32_t max_i
 
     while (scanned_insn_count < max_insns && scanned_insn_count < RV64_JIT_TRACE_MAX_INSNS)
     {
-        paddr_t candidate_paddr = 0;
-        bool candidate_uses_translated_ifetch = false;
-
-        if (!rv64_jit_translate_ifetch_ex(candidate_pc, &candidate_paddr, &candidate_uses_translated_ifetch) || !in_pmem(candidate_paddr) ||
-            candidate_uses_translated_ifetch != uses_translated_ifetch)
+        const jit_scanned_insn_t *item = jit_scan_instruction(scan, scanned_insn_count, candidate_pc);
+        if (item == NULL)
         {
             return result;
         }
 
-        const uint32_t instr = (uint32_t)vaddr_ifetch(candidate_pc, RISCV_BASE_INSN_BYTES);
+        const uint32_t instr = item->instr;
         const uint32_t opcode = instr & RISCV_OPCODE_MASK;
         const bool is_self_backedge = opcode == RISCV_OPCODE_BRANCH && candidate_pc + imm_b(instr) == pc;
 
@@ -240,19 +312,6 @@ static rv64_jit_loop_scan_t jit_prescan_self_backedge(vaddr_t pc, uint32_t max_i
 
     return result;
 }
-
-typedef struct
-{
-    uint32_t uses;
-    uint32_t defs;
-    uint32_t live_after;
-} rv64_jit_gpr_liveness_t;
-
-typedef struct
-{
-    rv64_jit_gpr_liveness_t insns[RV64_JIT_TRACE_MAX_INSNS];
-    uint32_t count;
-} rv64_jit_gpr_liveness_scan_t;
 
 /* Return the bit for one cacheable architectural GPR, excluding constant x0. */
 static uint32_t jit_gpr_mask_bit(uint32_t reg)
@@ -335,6 +394,12 @@ static bool jit_decode_gpr_use_def(uint32_t instr, uint32_t *uses, uint32_t *def
         case RV64_JIT_FP_EXACT_FMV_X_D:
         case RV64_JIT_FP_EXACT_FCLASS_S:
         case RV64_JIT_FP_EXACT_FCLASS_D:
+        case RV64_JIT_FP_EXACT_FLE_S:
+        case RV64_JIT_FP_EXACT_FLT_S:
+        case RV64_JIT_FP_EXACT_FEQ_S:
+        case RV64_JIT_FP_EXACT_FLE_D:
+        case RV64_JIT_FP_EXACT_FLT_D:
+        case RV64_JIT_FP_EXACT_FEQ_D:
             *defs = rd_bit;
             break;
         default:
@@ -356,32 +421,27 @@ static bool jit_decode_gpr_use_def(uint32_t instr, uint32_t *uses, uint32_t *def
  * as compilation. This is a compile-time hint only: source metadata and the
  * real emitter still decide the published block prefix.
  */
-static rv64_jit_gpr_liveness_scan_t jit_prescan_gpr_liveness(vaddr_t pc, uint32_t max_insns, bool uses_translated_ifetch)
+static uint32_t jit_prescan_gpr_liveness(jit_scan_t *scan, vaddr_t pc, uint32_t max_insns)
 {
-    rv64_jit_gpr_liveness_scan_t scan = {0};
+    uint32_t count = 0;
     vaddr_t candidate_pc = pc;
 
-    while (scan.count < max_insns && scan.count < RV64_JIT_TRACE_MAX_INSNS)
+    while (count < max_insns && count < RV64_JIT_TRACE_MAX_INSNS)
     {
-        paddr_t candidate_paddr = 0;
-        bool candidate_uses_translated_ifetch = false;
-
-        if (!rv64_jit_translate_ifetch_ex(candidate_pc, &candidate_paddr, &candidate_uses_translated_ifetch) || !in_pmem(candidate_paddr) ||
-            candidate_uses_translated_ifetch != uses_translated_ifetch)
+        jit_scanned_insn_t *item = jit_scan_instruction(scan, count, candidate_pc);
+        if (item == NULL)
         {
             break;
         }
 
-        const uint32_t instr = (uint32_t)vaddr_ifetch(candidate_pc, RISCV_BASE_INSN_BYTES);
-        rv64_jit_gpr_liveness_t *item = &scan.insns[scan.count];
         bool terminal = false;
 
-        if (!jit_decode_gpr_use_def(instr, &item->uses, &item->defs, &terminal))
+        if (!jit_decode_gpr_use_def(item->instr, &item->uses, &item->defs, &terminal))
         {
             break;
         }
 
-        scan.count++;
+        count++;
 
         if (terminal)
         {
@@ -393,22 +453,15 @@ static rv64_jit_gpr_liveness_scan_t jit_prescan_gpr_liveness(vaddr_t pc, uint32_
 
     uint32_t live = 0;
 
-    for (uint32_t i = scan.count; i-- > 0;)
+    for (uint32_t i = count; i-- > 0;)
     {
-        rv64_jit_gpr_liveness_t *item = &scan.insns[i];
+        jit_scanned_insn_t *item = &scan->insns[i];
         item->live_after = live;
         live = (live & ~item->defs) | item->uses;
     }
 
-    return scan;
+    return count;
 }
-
-typedef struct
-{
-    rv64_jit_emitter_checkpoint_t emitter;
-    rv64_jit_source_builder_t source;
-    rv64_jit_ifetch_ref_builder_t ifetch_refs;
-} rv64_jit_compile_snapshot_t;
 
 typedef enum
 {
@@ -438,6 +491,7 @@ typedef struct
 typedef struct
 {
     uint32_t instr;
+    uint32_t previous_instr;
     vaddr_t pc;
     uint32_t completed_before;
     bool source_uses_data_translation_state;
@@ -469,18 +523,25 @@ typedef struct
 /*
  * An instruction contributes to the block only after its native bytes and
  * source metadata are known to be usable.  If an emitter rejects a sub-case
- * after writing some bytes, roll back to the state from before this instruction,
- * including the ifetch refs collected for it, and record why this block stopped.
+ * after writing some bytes, remove the speculative instruction and record why
+ * this block stopped. Ifetch refs are trimmed to the emitted prefix at publication.
  * A negative cache entry is published later only when no instruction was kept.
  */
 static bool jit_handle_emit_failure(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, rv64_jit_source_builder_t *source,
-                                    rv64_jit_ifetch_ref_builder_t *ifetch_refs, rv64_jit_mmio_route_builder_t *mmio_routes,
-                                    const rv64_jit_compile_snapshot_t *snapshot, uint32_t instr, rv64_jit_block_end_reason_t *block_end_reason,
+                                    rv64_jit_mmio_route_builder_t *mmio_routes, const rv64_jit_emitter_checkpoint_t *checkpoint,
+                                    uint32_t instr, rv64_jit_block_end_reason_t *block_end_reason,
                                     bool *arena_overflowed)
 {
-    rv64_jit_emitter_checkpoint_restore(&snapshot->emitter, w, regs, mmio_routes);
-    *source = snapshot->source;
-    *ifetch_refs = snapshot->ifetch_refs;
+    rv64_jit_emitter_checkpoint_restore(checkpoint, w, regs, mmio_routes);
+
+    /* The append either extended the last segment or created a one-word tail. */
+    rv64_jit_source_segment_t *last = &source->segments[source->segment_count - 1u];
+    last->len -= RISCV_BASE_INSN_BYTES;
+    source->source_len -= RISCV_BASE_INSN_BYTES;
+    if (last->len == 0)
+    {
+        source->segment_count--;
+    }
 
     /*
      * A full writer is a compiler resource failure, not an unsupported RISC-V
@@ -631,7 +692,8 @@ static jit_instruction_emit_outcome_t jit_emit_instruction(rv64_jit_writer_t *w,
 
     if (opcode == RISCV_OPCODE_JAL || opcode == RISCV_OPCODE_JALR)
     {
-        if (!rv64_jit_emit_jump_instr(w, regs, request->instr, request->pc, request->completed_before, request->source_uses_data_translation_state))
+        if (!rv64_jit_emit_jump_instr(w, regs, request->instr, request->previous_instr, request->pc, request->completed_before,
+                                      request->source_uses_data_translation_state))
         {
             return jit_make_instruction_emit_outcome(JIT_INSTRUCTION_EMIT_FAILED, JIT_INSTRUCTION_EFFECT_NONE);
         }
@@ -722,7 +784,7 @@ static rv64_jit_block_t *jit_compile_block_once(vaddr_t pc, uint32_t max_insns, 
 {
     *arena_overflowed = false;
 
-    if (!rv64_jit_code_init() || max_insns == 0)
+    if (!rv64_jit_code_init() || max_insns == 0 || (pc & (RISCV_BASE_INSN_BYTES - 1u)) != 0)
     {
         return NULL;
     }
@@ -740,13 +802,18 @@ static rv64_jit_block_t *jit_compile_block_once(vaddr_t pc, uint32_t max_insns, 
 
     rv64_jit_code_used = rv64_jit_align_up(rv64_jit_code_used, RV64_JIT_CODE_ALIGN);
 
-    paddr_t first_paddr = 0;
-    bool uses_translated_ifetch = false;
-
-    if (!rv64_jit_translate_ifetch_ex(pc, &first_paddr, &uses_translated_ifetch) || !in_pmem(first_paddr))
+    /* Short blocks initialise only the scan records they actually consume. */
+    jit_scan_t scan;
+    scan.count = 0;
+    scan.refs.count = 0;
+    scan.reached_boundary = false;
+    if (jit_scan_instruction(&scan, 0, pc) == NULL)
     {
         return NULL;
     }
+
+    const paddr_t first_paddr = scan.insns[0].paddr;
+    const bool uses_translated_ifetch = scan.translated;
 
     /*
      * Initialise the complete transactional state so future frontiers start
@@ -778,8 +845,8 @@ static rv64_jit_block_t *jit_compile_block_once(vaddr_t pc, uint32_t max_insns, 
         return NULL;
     }
 
-    const rv64_jit_loop_scan_t loop_scan = jit_prescan_self_backedge(pc, max_insns, uses_translated_ifetch);
-    const rv64_jit_gpr_liveness_scan_t liveness_scan = jit_prescan_gpr_liveness(pc, max_insns, uses_translated_ifetch);
+    const rv64_jit_loop_scan_t loop_scan = jit_prescan_self_backedge(&scan, pc, max_insns);
+    const uint32_t liveness_count = jit_prescan_gpr_liveness(&scan, pc, max_insns);
     const uint8_t *native_body_entry = w.cur;
     const uint8_t *loop_body_entry = native_body_entry;
 
@@ -814,8 +881,8 @@ static rv64_jit_block_t *jit_compile_block_once(vaddr_t pc, uint32_t max_insns, 
 
     vaddr_t guest_pc = pc;
     uint32_t compiled_insn_count = 0;
+    uint32_t previous_instr = 0;
     rv64_jit_source_builder_t source = {0};
-    rv64_jit_ifetch_ref_builder_t ifetch_refs = {0};
     bool needs_data_translation_guard = false;
     bool used_stable_loop = false;
     rv64_jit_compile_exit_state_t exit_state = RV64_JIT_COMPILE_NEEDS_FALLTHROUGH_EXIT;
@@ -823,32 +890,21 @@ static rv64_jit_block_t *jit_compile_block_once(vaddr_t pc, uint32_t max_insns, 
 
     while (compiled_insn_count < max_insns && compiled_insn_count < RV64_JIT_TRACE_MAX_INSNS)
     {
-        /*
-         * Re-translate every guest instruction, even inside one block. This keeps
-         * the block metadata honest across page boundaries and avoids assuming that
-         * adjacent virtual PCs are adjacent physical bytes.
-         */
-        paddr_t instruction_paddr = 0;
-        bool instruction_uses_translated_ifetch = false;
-        rv64_jit_ifetch_ref_builder_t ifetch_refs_start = ifetch_refs;
-
-        if (!rv64_jit_translate_ifetch_collect(guest_pc, &instruction_paddr, &instruction_uses_translated_ifetch, &ifetch_refs) ||
-            !in_pmem(instruction_paddr) || instruction_uses_translated_ifetch != uses_translated_ifetch)
+        const jit_scanned_insn_t *item = jit_scan_instruction(&scan, compiled_insn_count, guest_pc);
+        if (item == NULL || !rv64_jit_source_builder_append(&source, item->paddr, RISCV_BASE_INSN_BYTES))
         {
-            ifetch_refs = ifetch_refs_start;
             block_end_reason = RV64_JIT_BLOCK_END_SOURCE_BOUNDARY;
             break;
         }
 
-        const uint32_t instr = (uint32_t)vaddr_ifetch(guest_pc, RISCV_BASE_INSN_BYTES);
+        const uint32_t instr = item->instr;
         uint32_t current_uses = 0;
         uint32_t current_defs = 0;
         bool current_terminal = false;
 
-        if (compiled_insn_count < liveness_scan.count)
+        if (compiled_insn_count < liveness_count)
         {
-            current_uses = liveness_scan.insns[compiled_insn_count].uses;
-            rv64_jit_reg_cache_set_liveness(&regs, current_uses, liveness_scan.insns[compiled_insn_count].live_after);
+            rv64_jit_reg_cache_set_liveness(&regs, item->uses, item->live_after);
         }
         else
         {
@@ -861,21 +917,12 @@ static rv64_jit_block_t *jit_compile_block_once(vaddr_t pc, uint32_t max_insns, 
             rv64_jit_reg_cache_set_liveness(&regs, current_uses, UINT32_MAX);
         }
 
-        rv64_jit_compile_snapshot_t instr_snapshot = {
-            .source = source,
-            .ifetch_refs = ifetch_refs_start,
-        };
-        rv64_jit_emitter_checkpoint_capture(&instr_snapshot.emitter, &w, &regs, &mmio_routes);
-
-        if (!rv64_jit_source_builder_append(&source, instruction_paddr, RISCV_BASE_INSN_BYTES))
-        {
-            ifetch_refs = ifetch_refs_start;
-            block_end_reason = RV64_JIT_BLOCK_END_SOURCE_BOUNDARY;
-            break;
-        }
+        rv64_jit_emitter_checkpoint_t instr_checkpoint;
+        rv64_jit_emitter_checkpoint_capture(&instr_checkpoint, &w, &regs, &mmio_routes);
 
         const jit_instruction_emit_request_t emit_request = {
             .instr = instr,
+            .previous_instr = previous_instr,
             .pc = guest_pc,
             .completed_before = compiled_insn_count,
             .source_uses_data_translation_state = needs_data_translation_guard,
@@ -884,7 +931,7 @@ static rv64_jit_block_t *jit_compile_block_once(vaddr_t pc, uint32_t max_insns, 
 
         if (emit_outcome.kind == JIT_INSTRUCTION_EMIT_FAILED)
         {
-            if (!jit_handle_emit_failure(&w, &regs, &source, &ifetch_refs, &mmio_routes, &instr_snapshot, instr, &block_end_reason, arena_overflowed))
+            if (!jit_handle_emit_failure(&w, &regs, &source, &mmio_routes, &instr_checkpoint, instr, &block_end_reason, arena_overflowed))
             {
                 rv64_jit_emitter_checkpoint_restore(&attempt_checkpoint, &w, &regs, &mmio_routes);
                 return NULL;
@@ -923,6 +970,7 @@ static rv64_jit_block_t *jit_compile_block_once(vaddr_t pc, uint32_t max_insns, 
             Assert(false, "jit: invalid RV64 instruction emit outcome %u", (unsigned)emit_outcome.kind);
         }
 
+        previous_instr = instr;
         guest_pc += RISCV_BASE_INSN_BYTES;
         compiled_insn_count++;
 
@@ -1002,38 +1050,23 @@ static rv64_jit_block_t *jit_compile_block_once(vaddr_t pc, uint32_t max_insns, 
 
     Assert(!(indirect_pic.state.used && indirect_jump_cache.state.used), "jit: one RV64 block selected both indirect cache kinds");
 
-    if (!rv64_jit_finalise_mmio_routes(&w, &mmio_routes))
+    rv64_jit_indirect_pic_t *indirect_pic_sidecar;
+    rv64_jit_link_t *link_records;
+
+    /* Each sidecar advances the same cursor. Stop at the first failure and roll back the whole attempt. */
+    if (!rv64_jit_finalise_mmio_routes(&w, &mmio_routes) ||
+        !rv64_jit_finalise_indirect_jump_cache(&w, &indirect_jump_cache) ||
+        !rv64_jit_finalise_indirect_pic(&w, &indirect_pic, &indirect_pic_sidecar) ||
+        !jit_finalise_links(&w, &links, &link_records))
     {
         *arena_overflowed = w.overflowed;
         rv64_jit_emitter_checkpoint_restore(&attempt_checkpoint, &w, &regs, &mmio_routes);
         return NULL;
     }
 
-    if (!rv64_jit_finalise_indirect_jump_cache(&w, &indirect_jump_cache))
-    {
-        *arena_overflowed = w.overflowed;
-        rv64_jit_emitter_checkpoint_restore(&attempt_checkpoint, &w, &regs, &mmio_routes);
-        return NULL;
-    }
-
-    rv64_jit_indirect_pic_t *indirect_pic_sidecar = NULL;
-
-    if (!rv64_jit_finalise_indirect_pic(&w, &indirect_pic, &indirect_pic_sidecar))
-    {
-        *arena_overflowed = w.overflowed;
-        rv64_jit_emitter_checkpoint_restore(&attempt_checkpoint, &w, &regs, &mmio_routes);
-        return NULL;
-    }
-
-    rv64_jit_link_t *link_records = NULL;
-
-    if (!jit_finalise_links(&w, &links, &link_records))
-    {
-        *arena_overflowed = w.overflowed;
-        rv64_jit_emitter_checkpoint_restore(&attempt_checkpoint, &w, &regs, &mmio_routes);
-        return NULL;
-    }
-
+    /* A speculative walk can append page-table pages even when its leaf fails.
+     * Only the last emitted instruction determines the published dependencies. */
+    scan.refs.count = scan.insns[compiled_insn_count - 1u].ifetch_ref_count;
     const rv64_jit_publish_info_t publish_info = {
         .start_pc = pc,
         .next_pc = guest_pc,
@@ -1050,7 +1083,7 @@ static rv64_jit_block_t *jit_compile_block_once(vaddr_t pc, uint32_t max_insns, 
         .link_count = links.state.count,
         .indirect_pic = indirect_pic_sidecar,
         .source = &source,
-        .ifetch_refs = &ifetch_refs,
+        .ifetch_refs = &scan.refs,
     };
 
     rv64_jit_block_t *block = rv64_jit_publish_compiled_block(&w, &publish_info);

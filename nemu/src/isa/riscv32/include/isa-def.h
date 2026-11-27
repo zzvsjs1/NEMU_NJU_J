@@ -348,6 +348,7 @@ enum
     RISCV_PTE_W_BIT = 2,
     RISCV_PTE_X_BIT = 3,
     RISCV_PTE_U_BIT = 4,
+    RISCV_PTE_G_BIT = 5,
     RISCV_PTE_A_BIT = 6,
     RISCV_PTE_D_BIT = 7,
     RISCV_PTE_PPN_SHIFT = 10,
@@ -358,6 +359,7 @@ enum
 #define RISCV_PTE_W ((word_t)1u << RISCV_PTE_W_BIT)
 #define RISCV_PTE_X ((word_t)1u << RISCV_PTE_X_BIT)
 #define RISCV_PTE_U ((word_t)1u << RISCV_PTE_U_BIT)
+#define RISCV_PTE_G ((word_t)1u << RISCV_PTE_G_BIT)
 #define RISCV_PTE_A ((word_t)1u << RISCV_PTE_A_BIT)
 #define RISCV_PTE_D ((word_t)1u << RISCV_PTE_D_BIT)
 #define RISCV_PTE_RWX (RISCV_PTE_R | RISCV_PTE_W | RISCV_PTE_X)
@@ -366,8 +368,7 @@ enum
 /*
  * satp combines the translation mode with the root page-table PPN.  RV32 uses
  * one MODE bit and a 22-bit PPN for Sv32; RV64 uses a four-bit MODE field and a
- * 44-bit PPN for Sv39.  ASID occupies the bits between MODE and PPN but is not
- * currently used by NEMU's translation caches.
+ * 44-bit PPN for Sv39. ASID occupies the bits between MODE and PPN.
  */
 enum
 {
@@ -386,6 +387,7 @@ enum
 #define RISCV32_SATP_PPN_MASK ((UINT32_C(1) << RISCV32_SATP_PPN_WIDTH) - UINT32_C(1))
 #define RISCV64_SATP_MODE_VALUE_MASK ((UINT64_C(1) << RISCV64_SATP_MODE_WIDTH) - UINT64_C(1))
 #define RISCV64_SATP_MODE_MASK (RISCV64_SATP_MODE_VALUE_MASK << RISCV64_SATP_MODE_SHIFT)
+#define RISCV64_SATP_ASID_VALUE_MASK ((UINT64_C(1) << (RISCV64_SATP_MODE_SHIFT - RISCV64_SATP_PPN_WIDTH)) - UINT64_C(1))
 #define RISCV64_SATP_PPN_MASK ((UINT64_C(1) << RISCV64_SATP_PPN_WIDTH) - UINT64_C(1))
 
 /*

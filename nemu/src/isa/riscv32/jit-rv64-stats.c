@@ -247,25 +247,25 @@ static const rv64_jit_counter_metric_t jit_primary_counter_metrics[] = {
         .identity = "data_tlb_hits", .key = NULL,
         .label = "Data-TLB hits", .unit = "hits",
         .category = RV64_JIT_METRIC_RUN_TIME, .value = &rv64_jit_stats.data_tlb_hits,
-        .recording_boundary = "C translation accepts cached PMEM, or a generated inline page guard accepts PMEM before its memory operation",
+        .recording_boundary = "C translation accepts a cached page or a slice of a cached superpage, or a generated inline page guard accepts PMEM",
     },
     {
         .identity = "data_tlb_misses", .key = NULL,
         .label = "Data-TLB misses", .unit = "misses",
         .category = RV64_JIT_METRIC_RUN_TIME, .value = &rv64_jit_stats.data_tlb_misses,
-        .recording_boundary = "C translation rejects the cached entry and begins a page-table walk; earlier eligibility failures are excluded",
+        .recording_boundary = "C translation rejects the primary entry and superpage hint and begins a page-table walk; earlier eligibility failures are excluded",
     },
     {
         .identity = "data_tlb_fills", .key = NULL,
         .label = "data TLB fills", .unit = "fills",
         .category = RV64_JIT_METRIC_RUN_TIME, .value = &rv64_jit_stats.data_tlb_fills,
-        .recording_boundary = "C page-table walk publishes a valid PMEM translation and its page-table references",
+        .recording_boundary = "A page-table walk or superpage hint publishes a valid 4 KiB PMEM translation and its page-table references",
     },
     {
         .identity = "data_tlb_flushes", .key = NULL,
         .label = "data TLB flushes", .unit = "flushes",
         .category = RV64_JIT_METRIC_MAINTENANCE, .value = &rv64_jit_stats.data_tlb_flushes,
-        .recording_boundary = "Data-TLB flush finishes clearing entries and page-table dependency references",
+        .recording_boundary = "Full or scoped data-TLB flush completes, including removal of matching page-table dependency references",
     },
     {
         .identity = "data_tlb_page_table_flushes", .key = NULL,
@@ -851,6 +851,12 @@ static const char *const jit_fp_exact_operation_names[RV64_JIT_FP_EXACT_OP_COUNT
     [RV64_JIT_FP_EXACT_FMV_D_X] = "FMV.D.X",   [RV64_JIT_FP_EXACT_FSGNJ_S] = "FSGNJ.S",   [RV64_JIT_FP_EXACT_FSGNJN_S] = "FSGNJN.S",
     [RV64_JIT_FP_EXACT_FSGNJX_S] = "FSGNJX.S", [RV64_JIT_FP_EXACT_FSGNJ_D] = "FSGNJ.D",   [RV64_JIT_FP_EXACT_FSGNJN_D] = "FSGNJN.D",
     [RV64_JIT_FP_EXACT_FSGNJX_D] = "FSGNJX.D", [RV64_JIT_FP_EXACT_FCLASS_S] = "FCLASS.S", [RV64_JIT_FP_EXACT_FCLASS_D] = "FCLASS.D",
+    [RV64_JIT_FP_EXACT_FLE_S] = "FLE.S",
+    [RV64_JIT_FP_EXACT_FLT_S] = "FLT.S",
+    [RV64_JIT_FP_EXACT_FEQ_S] = "FEQ.S",
+    [RV64_JIT_FP_EXACT_FLE_D] = "FLE.D",
+    [RV64_JIT_FP_EXACT_FLT_D] = "FLT.D",
+    [RV64_JIT_FP_EXACT_FEQ_D] = "FEQ.D",
 };
 
 static const char *const jit_fp_memory_operation_names[RV64_JIT_FP_MEMORY_OP_COUNT] = {

@@ -16,7 +16,7 @@ static uint8_t pmem[CONFIG_MSIZE] PG_ALIGN = {};
 
 static inline uint8_t *pmem_host_addr(paddr_t paddr)
 {
-    return pmem + paddr - CONFIG_MBASE;
+    return pmem + (paddr - (paddr_t)CONFIG_MBASE);
 }
 
 uint8_t *guest_to_host(paddr_t paddr)
@@ -38,19 +38,6 @@ static void pmem_write(paddr_t addr, int len, word_t data)
 {
     host_write(pmem_host_addr(addr), len, data);
 }
-
-#ifndef CONFIG_TARGET_AM
-/* Snapshot files store the whole physical memory array after CPU state. */
-bool pmem_save(FILE *fp)
-{
-    return fwrite(pmem, CONFIG_MSIZE, 1, fp) == 1;
-}
-
-bool pmem_load(FILE *fp)
-{
-    return fread(pmem, CONFIG_MSIZE, 1, fp) == 1;
-}
-#endif
 
 void init_mem()
 {
@@ -108,8 +95,8 @@ word_t paddr_read(paddr_t addr, int len)
     }
 
     MUXDEF(CONFIG_DEVICE, return mmio_read(addr, len),
-           panic("address = " FMT_PADDR " is out of bound of pmem [" FMT_PADDR ", " FMT_PADDR ") at pc = " FMT_WORD, addr, CONFIG_MBASE,
-                 CONFIG_MBASE + CONFIG_MSIZE, cpu.pc));
+           panic("address = " FMT_PADDR " is out of bound of pmem [" FMT_PADDR ", " FMT_PADDR ") at pc = " FMT_WORD, addr, (paddr_t)CONFIG_MBASE,
+                 (paddr_t)CONFIG_MBASE + CONFIG_MSIZE, cpu.pc));
 }
 
 void paddr_write(paddr_t addr, int len, word_t data)
@@ -152,8 +139,8 @@ void paddr_write(paddr_t addr, int len, word_t data)
     }
 
     MUXDEF(CONFIG_DEVICE, mmio_write(addr, len, data),
-           panic("address = " FMT_PADDR " is out of bound of pmem [" FMT_PADDR ", " FMT_PADDR ") at pc = " FMT_WORD, addr, CONFIG_MBASE,
-                 CONFIG_MBASE + CONFIG_MSIZE, cpu.pc));
+           panic("address = " FMT_PADDR " is out of bound of pmem [" FMT_PADDR ", " FMT_PADDR ") at pc = " FMT_WORD, addr, (paddr_t)CONFIG_MBASE,
+                 (paddr_t)CONFIG_MBASE + CONFIG_MSIZE, cpu.pc));
 }
 
 void paddr_write_no_jit_invalidate(paddr_t addr, int len, word_t data)
