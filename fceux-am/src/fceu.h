@@ -95,7 +95,7 @@ extern int dendy;
 
 //#include "driver.h"
 
-typedef struct
+typedef struct FCEUS
 {
     // Global emulator settings shared by the core and the AM/Navy-facing
     // driver code.  These values are treated as process-wide state, so a loaded

@@ -586,8 +586,8 @@ int GetCHROffset(uint8 *ptr)
                     if (cdloggerVideoDataSize) \
                     { \
                         if (!(cdloggervdata[addr] & 2)) \
-                            undefinedvromcount--; \
-                        rendercount++; \
+                            undefinedvromcount = undefinedvromcount - 1; \
+                        rendercount = rendercount + 1; \
                     } \
                 } \
             } \
@@ -607,8 +607,8 @@ int GetCHROffset(uint8 *ptr)
                     if (cdloggerVideoDataSize) \
                     { \
                         if (!(cdloggervdata[addr] & 2)) \
-                            undefinedvromcount--; \
-                        rendercount++; \
+                            undefinedvromcount = undefinedvromcount - 1; \
+                        rendercount = rendercount + 1; \
                     } \
                 } \
             } \
@@ -899,8 +899,8 @@ static DECLFR(A2007)
                 cdloggervdata[LogAddress] |= 2;
 
                 if ((!(cdloggervdata[LogAddress] & 1)) && cdloggerVideoDataSize)
-                    undefinedvromcount--;
-                vromreadcount++;
+                    undefinedvromcount = undefinedvromcount - 1;
+                vromreadcount = vromreadcount + 1;
             }
         }
         else

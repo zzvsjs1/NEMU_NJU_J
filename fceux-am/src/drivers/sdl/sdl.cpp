@@ -1,6 +1,5 @@
 #include <klib-macros.h>
 #include <stdio.h>
-#include <string.h>
 #include "main.h"
 #include "throttle.h"
 
