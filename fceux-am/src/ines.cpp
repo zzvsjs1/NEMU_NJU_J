@@ -114,6 +114,7 @@ void iNESGI(GI h)
             free(VROM);
             VROM = NULL;
         }
+        UNIFchrrama = NULL;
 
         if (trainerpoo)
         {
@@ -463,23 +464,6 @@ static void CheckHInfo(void)
     }
 }
 
-//this is for games that is not the a power of 2
-//mapper based for now...
-//not really accurate but this works since games
-//that are not in the power of 2 tends to come
-//in obscure mappers themselves which supports such
-//size
-//Cah4e3 25.10.19: iNES 2.0 attempts to cover all
-// boards including UNIF boards with non power 2
-// total rom size (a lot of them with a couple of
-// roms different sizes (may vary a lot)
-// so we need either add here ALL ines 2.0 mappers
-// with not power2 roms or change logic here
-// to something more unified for ines 2.0 specific
-static int not_power2[] =
-    {
-        53, 198, 228, 547};
-
 BMAPPINGLocal bmap[] = {
     {"NROM", 0, NROM_Init},
     {"MMC1", 1, Mapper1_Init},
@@ -757,6 +741,55 @@ BMAPPINGLocal bmap[] = {
 
     {"", 0, NULL}};
 
+static constexpr int kChrWindowBytes = 8 * 1024;
+
+static bool DecodeRomSize(uint8 low, uint8 high, unsigned bank_shift, uint32 &bytes)
+{
+    if (high != 0x0F)
+    {
+        // Even 4095 PRG banks fit below the upstream 256 MiB per-chip limit.
+        bytes = ((uint32(high) << 8) | low) << bank_shift;
+        return true;
+    }
+
+    const unsigned exponent = low >> 2;
+    const uint32 multiplier = 2 * (low & 3) + 1;
+    constexpr uint64 max_rom_bytes = 256ull << 20;
+    // Check before shifting the multiplier. A NES 2.0 exponent can be 63.
+    if (multiplier > (max_rom_bytes >> exponent))
+        return false;
+
+    bytes = multiplier << exponent;
+    return true;
+}
+
+static uint8 *ReadRomSection(FCEUFILE *fp, uint32 file_bytes, uint32 backing_bytes)
+{
+    uint8 *data = (uint8 *)FCEU_dmalloc(backing_bytes);
+    if (!data)
+    {
+        FCEU_PrintError("Insufficient memory for iNES image.\n");
+        return NULL;
+    }
+
+    if (FCEU_fread(data, 1, file_bytes, fp) != file_bytes)
+    {
+        FCEU_PrintError("Could not read complete iNES image.\n");
+        free(data);
+        return NULL;
+    }
+
+    memset(data + file_bytes, 0xFF, backing_bytes - file_bytes);
+    return data;
+}
+
+static int AbortINESLoad()
+{
+    ResetCartMapping();
+    iNESGI(GI_CLOSE);
+    return 0;
+}
+
 int iNESLoad(const char *name, FCEUFILE *fp, int OverwriteVidMode)
 {
     struct md5_context md5;
@@ -765,7 +798,8 @@ int iNESLoad(const char *name, FCEUFILE *fp, int OverwriteVidMode)
     // 16-byte header, allocates PRG/CHR storage, applies compatibility fixes,
     // then binds the mapper callbacks used by the rest of the emulator.
 
-    if (FCEU_fread(&head, 1, 16, fp) != 16 || memcmp(&head, "NES\x1A", 4))
+    static_assert(sizeof(head) == 16);
+    if (FCEU_fread(&head, 1, sizeof(head), fp) != sizeof(head) || memcmp(&head, "NES\x1A", 4))
         return 0;
 
     head.cleanup();
@@ -797,78 +831,60 @@ int iNESLoad(const char *name, FCEUFILE *fp, int OverwriteVidMode)
     else
         Mirroring = (head.ROM_type & 1);
 
-    int not_round_size = 0;
-    int rom_size_bytes = 0;
-    int vrom_size_bytes = 0;
-
-    if (!iNES2)
+    const uint8 prg_high = iNES2 ? head.Upper_ROM_VROM_size & 0x0F : 0;
+    const uint8 chr_high = iNES2 ? head.Upper_ROM_VROM_size >> 4 : 0;
+    uint32 prg_file_bytes, chr_file_bytes;
+    if (!DecodeRomSize(head.ROM_size, prg_high, 14, prg_file_bytes) ||
+        !DecodeRomSize(head.VROM_size, chr_high, 13, chr_file_bytes) ||
+        (iNES2 && prg_file_bytes == 0))
     {
-        not_round_size = head.ROM_size << 14;
-    }
-    else
-    {
-        if ((head.Upper_ROM_VROM_size & 0x0F) != 0x0F)
-            not_round_size = (head.ROM_size | ((head.Upper_ROM_VROM_size & 0x0F) << 8)) << 14;
-        else
-            not_round_size = (1 << (head.ROM_size >> 2)) * ((head.ROM_size & 0x03) * 2 + 1);
-    }
-
-    if (!head.ROM_size && !iNES2)
-        rom_size_bytes = 256 << 14;
-    else
-        rom_size_bytes = uppow2(not_round_size);
-
-    if (!iNES2)
-    {
-        vrom_size_bytes = uppow2(head.VROM_size << 13);
-    }
-    else
-    {
-        if ((head.Upper_ROM_VROM_size & 0xF0) != 0xF0)
-            vrom_size_bytes = uppow2((head.VROM_size | ((head.Upper_ROM_VROM_size & 0xF0) << 4)) << 13);
-        else
-            vrom_size_bytes = (1 << (head.VROM_size >> 2)) * ((head.VROM_size & 0x03) * 2 + 1);
-    }
-
-    int round = true;
-    for (int i = 0; i != sizeof(not_power2) / sizeof(not_power2[0]); ++i)
-    {
-        //for games not to the power of 2, so we just read enough
-        //prg rom from it, but we have to keep ROM_size to the power of 2
-        //since PRGCartMapping wants ROM_size to be to the power of 2
-        //so instead if not to power of 2, we just use head.ROM_size when
-        //we use FCEU_read
-
-        if (not_power2[i] == MapperNo)
-        {
-            round = false;
-            break;
-        }
-    }
-
-    ROM_size = rom_size_bytes >> 14;
-    VROM_size = vrom_size_bytes >> 13;
-
-    if ((ROM = (uint8 *)FCEU_malloc(rom_size_bytes)) == NULL)
+        FCEU_PrintError("Invalid or unsupported PRG/CHR size in iNES header.\n");
         return 0;
-    memset(ROM, 0xFF, rom_size_bytes);
+    }
 
-    if (vrom_size_bytes)
+    // In legacy iNES a zero PRG count denotes 256 banks of 16 KiB.
+    if (!prg_file_bytes)
+        prg_file_bytes = 256u << 14;
+
+    const uint32 trainer_bytes = (head.ROM_type & 4) ? 512 : 0;
+    const uint64 required_bytes = sizeof(head) + uint64(trainer_bytes) + prg_file_bytes + chr_file_bytes;
+    if (fp->size < 0 || uint64(fp->size) < required_bytes)
     {
-        if ((VROM = (uint8 *)FCEU_malloc(vrom_size_bytes)) == NULL)
-        {
-            free(ROM);
-            ROM = NULL;
-            return 0;
-        }
-        memset(VROM, 0xFF, vrom_size_bytes);
+        FCEU_PrintError("iNES file is shorter than the trainer, PRG and CHR sizes in its header.\n");
+        return 0;
     }
 
-    if (head.ROM_type & 4)
-    { /* Trainer */
-        trainerpoo = (uint8 *)FCEU_gmalloc(512);
-        FCEU_fread(trainerpoo, 512, 1, fp);
+    const uint32 prg_image_bytes = uppow2(prg_file_bytes);
+    // Exponent-encoded CHR keeps its exact chip size for mapper masks and hashes.
+    const uint32 chr_map_bytes = chr_high == 0x0F ? chr_file_bytes : uppow2(chr_file_bytes);
+    const uint32 prg_map_bytes = prg_image_bytes < 4096 ? 4096 : prg_image_bytes;
+
+    if (trainer_bytes)
+    {
+        trainerpoo = ReadRomSection(fp, trainer_bytes, trainer_bytes);
+        if (!trainerpoo)
+            return 0;
     }
+
+    ROM = ReadRomSection(fp, prg_file_bytes, prg_map_bytes);
+    if (!ROM)
+        return AbortINESLoad();
+
+    // The port's setprg4r can expose a whole 4 KiB page. Mirror a smaller
+    // chip into that page while retaining its original size for the ROM hash.
+    for (uint32 offset = prg_image_bytes; offset < prg_map_bytes; offset += prg_image_bytes)
+        memcpy(ROM + offset, ROM, prg_image_bytes);
+
+    if (chr_file_bytes)
+    {
+        const uint32 backing_bytes = chr_map_bytes < kChrWindowBytes ? kChrWindowBytes : chr_map_bytes;
+        VROM = ReadRomSection(fp, chr_file_bytes, backing_bytes);
+        if (!VROM)
+            return AbortINESLoad();
+    }
+
+    ROM_size = prg_image_bytes >> 14;
+    VROM_size = chr_map_bytes >> 13;
 
     // The ROM bytes are kept in owned buffers for the whole game session.
     // Mapper code receives those buffers through SetupCart*Mapping and performs
@@ -878,30 +894,25 @@ int iNESLoad(const char *name, FCEUFILE *fp, int OverwriteVidMode)
     ResetCartMapping();
     //ResetExState(0, 0);
 
-    SetupCartPRGMapping(0, ROM, rom_size_bytes, 0);
-
-    FCEU_fread(ROM, 1, (round) ? rom_size_bytes : not_round_size, fp);
-
-    if (vrom_size_bytes)
-        FCEU_fread(VROM, 1, vrom_size_bytes, fp);
+    SetupCartPRGMapping(0, ROM, prg_map_bytes, 0);
 
     md5_starts(&md5);
-    md5_update(&md5, ROM, rom_size_bytes);
+    md5_update(&md5, ROM, prg_image_bytes);
 
     //iNESGameCRC32 = CalcCRC32(0, ROM, ROM_size << 14);
 
-    if (vrom_size_bytes)
+    if (VROM)
     {
         //iNESGameCRC32 = CalcCRC32(iNESGameCRC32, VROM, VROM_size << 13);
-        md5_update(&md5, VROM, vrom_size_bytes);
+        md5_update(&md5, VROM, chr_map_bytes);
     }
     md5_finish(&md5, iNESCart.MD5);
     memcpy(&GameInfo->MD5, &iNESCart.MD5, sizeof(iNESCart.MD5));
 
     //iNESCart.CRC32 = iNESGameCRC32;
 
-    FCEU_printf(" PRG ROM:  %3d x 16KiB\n", ((round) ? rom_size_bytes : not_round_size) >> 14);
-    FCEU_printf(" CHR ROM:  %3d x  8KiB\n", vrom_size_bytes >> 13);
+    FCEU_printf(" PRG ROM: %u bytes\n", prg_file_bytes);
+    FCEU_printf(" CHR ROM: %u bytes\n", chr_file_bytes);
     //FCEU_printf(" ROM CRC32:  0x%08lx\n", iNESGameCRC32);
     {
         int x;
@@ -949,12 +960,15 @@ int iNESLoad(const char *name, FCEUFILE *fp, int OverwriteVidMode)
     VROM_size and free(VROM).
     */
 
-    if (vrom_size_bytes)
-        SetupCartCHRMapping(0, VROM, vrom_size_bytes, 0);
+    if (VROM)
+        SetupCartCHRMapping(0, VROM, chr_map_bytes, 0);
 
     if (Mirroring == 2)
     {
-        ExtraNTARAM = (uint8 *)FCEU_gmalloc(2048);
+        ExtraNTARAM = (uint8 *)FCEU_malloc(2048);
+        if (!ExtraNTARAM)
+            return AbortINESLoad();
+
         SetupCartMirroring(4, 1, ExtraNTARAM);
     }
     else if (Mirroring >= 0x10)
@@ -966,7 +980,7 @@ int iNESLoad(const char *name, FCEUFILE *fp, int OverwriteVidMode)
     iNESCart.mirror = Mirroring;
 
     if (!iNES_Init(MapperNo))
-        FCEU_PrintError("iNES mapper #%d is not supported at all.", MapperNo);
+        return AbortINESLoad();
 
     GameInfo->mappernum = MapperNo;
 
@@ -1020,7 +1034,7 @@ static int iNES_Init(int num)
         {
             UNIFchrrama = 0; // need here for compatibility with UNIF mapper code
 
-            if (!VROM_size)
+            if (!VROM)
             {
                 if (!iNESCart.ines2)
                 {
@@ -1052,14 +1066,18 @@ static int iNES_Init(int num)
 
                 if (CHRRAMSize > 0)
                 {
-                    // VPage maps CHR in 1 KiB chunks.  A smaller allocation can be
-                    // addressed past its end by mapper code even when the ROM only
-                    // declares a tiny CHR-RAM size.
-                    int mCHRRAMSize = (CHRRAMSize < 1024) ? 1024 : CHRRAMSize;
+                    // setchr8 exposes a full PPU window even for smaller chips.
+                    // Only the declared RAM participates in power-on state and saves.
+                    const int backing_bytes = CHRRAMSize < kChrWindowBytes ? kChrWindowBytes : CHRRAMSize;
 
-                    if ((UNIFchrrama = VROM = (uint8 *)FCEU_dmalloc(mCHRRAMSize)) == NULL)
+                    if ((UNIFchrrama = VROM = (uint8 *)FCEU_dmalloc(backing_bytes)) == NULL)
+                    {
+                        FCEU_PrintError("Insufficient memory for iNES CHR-RAM.\n");
                         return 0;
+                    }
+
                     FCEU_MemoryRand(VROM, CHRRAMSize);
+                    memset(VROM + CHRRAMSize, 0, backing_bytes - CHRRAMSize);
                     SetupCartCHRMapping(0, VROM, CHRRAMSize, 1);
                     AddExState(VROM, CHRRAMSize, 0, "CHRR");
                 }
@@ -1076,5 +1094,6 @@ static int iNES_Init(int num)
         }
         tmp++;
     }
+    FCEU_PrintError("iNES mapper #%d is not supported.\n", num);
     return 0;
 }

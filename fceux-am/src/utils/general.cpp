@@ -22,14 +22,16 @@
 
 uint32 uppow2(uint32 n)
 {
-    int x;
+    if (n == 0)
+        return 0;
 
-    for (x = 31; x >= 0; x--)
-        if (n & (1 << x))
-        {
-            if ((1u << x) != n)
-                return (1 << (x + 1));
-            break;
-        }
-    return n;
+    // Fill every bit below the highest set bit. Unsigned addition wraps to
+    // zero when the next power of two is outside the uint32 range.
+    --n;
+    n |= n >> 1;
+    n |= n >> 2;
+    n |= n >> 4;
+    n |= n >> 8;
+    n |= n >> 16;
+    return n + 1;
 }
