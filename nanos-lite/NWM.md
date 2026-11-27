@@ -25,8 +25,9 @@ The NEMU configuration must select the corresponding ISA, 128 MiB of memory
 and the display/input devices. Headless configurations disable the visible
 window; enable the VGA screen in `make -C nemu menuconfig` for interaction.
 
-The NWM image includes NWM and NTerm by default, so the application finder shows
-Terminal. Left-click its icon to launch it, or use Left/Right and Return.
+The default NWM image includes Terminal and FCEUX. Click an icon to launch it,
+or use Left/Right and Return. In FCEUX, use Up/Down and Return to start a ROM.
+Copy `.nes` files to `fceux-am/nes/rom/` before running `update`.
 Alt+R opens the finder again. Alt+Grave changes focus and Alt+Arrow moves a
 window. The finder shows installed applications from NWM's catalogue; additional
 applications still need their own matching-ISA executable and data. For example:

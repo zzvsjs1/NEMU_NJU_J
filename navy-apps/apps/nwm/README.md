@@ -31,7 +31,7 @@ Without arguments, use the application finder to launch an installed app from
 NWM's catalogue. On Nanos/NEMU, left-click an icon; keyboard selection with
 Left/Right and Return works on both Nanos/NEMU and native Navy.
 Alt+R opens the finder again. Alt+Grave changes the focused window and Alt+Arrow
-moves it. The default Nanos image includes only Terminal from the catalogue.
+moves it. The default Nanos NWM image includes Terminal and FCEUX.
 
 The original course controls are keyboard based, as described in `notes/4.5.html`
 at the repository root. Mouse activation is an additional shortcut in this port.

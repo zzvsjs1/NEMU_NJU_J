@@ -1,9 +1,9 @@
 NAME = fceux
 
-ROM_PATH  = ./nes
-ROMS      = $(shell ls $(ROM_PATH)/rom/*.nes)
-ROM_SRC   = $(addprefix $(ROM_PATH)/gen/, $(addsuffix .c, $(notdir $(basename $(ROMS)))))
-FCEUX_SRC = $(shell find -L src/ -name "*.c" -o -name "*.cpp")
+ROM_PATH = nes
+ROM_CATALOGUE = $(ROM_PATH)/gen/rom-catalogue.h
+ROM_IMAGES = $(ROM_PATH)/gen/roms.h
+SRCS = $(shell find -L src/ -name "*.c" -o -name "*.cpp")
 
 INC_PATH  = $(ROM_PATH)/gen/
 CFLAGS    = -DPSS_STYLE=1
@@ -20,25 +20,26 @@ endif
 endif
 
 ifeq ($(USE_BUILTIN_ROMS),1)
-# Bare-metal AM targets do not have a filesystem, so keep using the ROMs
-# generated into C arrays.  Navy is different: it links libam as an app library
-# and reaches the nanos-lite filesystem through libc open/read/lseek, so it must
-# not take the built-in-ROM fallback path or carry unused ROM arrays.
+# Navy and native open ROM files. Only bare-metal AM embeds the game data.
 CFLAGS   += -D__NO_FILE_SYSTEM__
-SRCS      = $(FCEUX_SRC) $(ROM_SRC)
-else
-SRCS      = $(FCEUX_SRC)
 endif
 
 include $(AM_HOME)/Makefile
 
+$(DST_DIR)/src/drivers/sdl/rom-menu.o: $(ROM_CATALOGUE)
 ifeq ($(USE_BUILTIN_ROMS),1)
-$(FCEUX_SRC): $(ROM_SRC)
-$(ROM_SRC): rom
+$(DST_DIR)/src/emufile.o: $(ROM_CATALOGUE) $(ROM_IMAGES)
+rom: $(ROM_IMAGES)
 endif
-.PHONY: rom
-rom:
-	@-cd $(ROM_PATH) && python3 build-roms.py
+
+# Let Python enumerate filenames (including spaces and Make metacharacters).
+# The generator preserves timestamps when the directory's contents are unchanged.
+.PHONY: rom FORCE
+rom: $(ROM_CATALOGUE)
+$(ROM_CATALOGUE): FORCE
+	@cd $(ROM_PATH) && python3 build-roms.py
+$(ROM_IMAGES): FORCE
+	@cd $(ROM_PATH) && python3 build-roms.py --embed
 
 clean: myclean
 

@@ -14,6 +14,9 @@
 
 #include "../../types.h"
 #include "../../config.h"
+#ifdef HAS_GUI
+#include "rom-menu.h"
+#endif
 
 int isloaded;
 
@@ -295,41 +298,30 @@ static bool HasNesExtension(const char *path)
 }
 #endif
 
-static const char *DefaultRomName()
+static const char *NormaliseRomPath(const char *romname, bool from_menu)
 {
-    return "ba";
-}
-
-static const char *NormaliseRomPath(const char *romname)
-{
-    if (romname == NULL || romname[0] == '\0')
-    {
-        romname = DefaultRomName();
-        printf("No ROM specified. Default to %s\n", romname);
-    }
-
 #ifdef __NO_FILE_SYSTEM__
     return romname;
 #else
-    static char fullpath[128];
-    const bool has_dir = strchr(romname, '/') != NULL;
-    const char *prefix =
-#ifdef __NAVY__
-        has_dir ? "" : "/share/games/nes/";
-#else
-        has_dir ? "" : "nes/rom/";
-#endif
-
-    // Users normally pass "ba" as mainargs.  The real host/Navy filename still
-    // has the .nes suffix, so add it only for simple ROM names.
-
-    if (has_dir || HasNesExtension(romname))
+    if (strchr(romname, '/') != NULL)
     {
-        snprintf(fullpath, sizeof(fullpath), "%s%s", prefix, romname);
+        return romname;
     }
-    else
+
+#ifdef __NAVY__
+    static const char directory[] = "/share/games/nes/";
+#else
+    static const char directory[] = "nes/rom/";
+#endif
+    // Catalogue entries are stems, even when the original file was game.nes.nes.
+    // Explicit arguments can be either stems or complete filenames.
+    const char *suffix = from_menu || !HasNesExtension(romname) ? ".nes" : "";
+    static char fullpath[sizeof(directory) + 255];
+    int length = snprintf(fullpath, sizeof(fullpath), "%s%s%s", directory, romname, suffix);
+    if (length < 0 || (size_t)length >= sizeof(fullpath))
     {
-        snprintf(fullpath, sizeof(fullpath), "%s%s.nes", prefix, romname);
+        printf("ROM filename is too long: %s\n", romname);
+        return NULL;
     }
 
     return fullpath;
@@ -360,7 +352,24 @@ int main(int argc, char *argv[])
     }
 #endif
 
-    romname = NormaliseRomPath(romname);
+    bool from_menu = false;
+    if (romname == NULL || romname[0] == '\0')
+    {
+#ifdef HAS_GUI
+        romname = SelectRom();
+        if (romname == NULL)
+            return 0;
+        from_menu = true;
+#else
+        romname = "ba";
+        printf("No ROM specified. Default to %s\n", romname);
+#endif
+    }
+
+    romname = NormaliseRomPath(romname, from_menu);
+    if (romname == NULL)
+        return -1;
+
     printf("ROM is %s\n", romname);
 
     int error;

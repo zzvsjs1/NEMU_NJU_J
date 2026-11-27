@@ -4,7 +4,7 @@
 #include "video.h"
 #include "driver.h"
 
-static uint8 Font6x7[792] =
+static const uint8 Font6x7[792] =
     {
         6, 0, 0, 0, 0, 0, 0, 0, // 0x20 - Spacebar
         3, 64, 64, 64, 64, 64, 0, 64,
@@ -102,10 +102,10 @@ static uint8 Font6x7[792] =
         4, 128, 64, 64, 32, 64, 64, 128,
         6, 0, 104, 176, 0, 0, 0, 0};
 
-static int FixJoedChar(uint8 ch)
+const uint8 *GetFont6x7Glyph(uint8 ch)
 {
     int c = ch - 32;
-    return (c < 0 || c > 98) ? 0 : c;
+    return Font6x7 + ((c < 0 || c > 98) ? 0 : c) * 8;
 }
 
 char target[64][256];
@@ -125,7 +125,7 @@ void DrawTextTransWH(uint8 *dest, int width, uint8 *textmsg, uint8 fgcolor, int 
     if (max_h > 64)
         max_h = 64;
 
-    int ch = 0, wid = 0, nx = 0, ny = 0, max_x = x, offs = 0;
+    int wid = 0, nx = 0, ny = 0, max_x = x, offs = 0;
     int pixel_color;
     for (; *textmsg; ++textmsg)
     {
@@ -136,8 +136,8 @@ void DrawTextTransWH(uint8 *dest, int width, uint8 *textmsg, uint8 fgcolor, int 
             y += 8;
             continue;
         }
-        ch = FixJoedChar(*textmsg);
-        wid = Font6x7[ch * 8];
+        const uint8 *glyph = GetFont6x7Glyph(*textmsg);
+        wid = glyph[0];
 
         if ((x + wid) >= (int)width)
         {
@@ -148,7 +148,7 @@ void DrawTextTransWH(uint8 *dest, int width, uint8 *textmsg, uint8 fgcolor, int 
 
         for (ny = 0; ny < 7; ++ny)
         {
-            uint8 d = Font6x7[ch * 8 + 1 + ny];
+            uint8 d = glyph[1 + ny];
             for (nx = 0; nx < wid; ++nx)
             {
                 pixel_color = (d >> (7 - nx)) & 1;

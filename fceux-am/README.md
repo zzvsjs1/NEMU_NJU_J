@@ -13,8 +13,20 @@ Different IOE level can support different features:
 
 ## How to Run
 
-Place the game ROM in the `nes/rom/` directory and name it as `xxx.nes`, e.g., `nes/rom/mario.nes`.  
-Then, you can select the game to run using `mainargs`, for example:
+Copy your `.nes` files into `nes/rom/`. In a graphical build, start FCEUX
+without a ROM argument to open the list. Use ↑ and ↓ to select a game, Enter
+to play, and Esc or Q to quit. The list uses the port's ASCII font.
+Run Make again after adding, replacing or removing ROMs. Bare-metal NEMU
+includes the games in the new image.
+
+For example, from the repository root:
+
+```bash
+source scripts/setup-env.sh
+make -C fceux-am ARCH=riscv64-nemu NEMU_DEFCONFIG=riscv64-am-sdl_defconfig run
+```
+
+To launch a specific game directly from the `fceux-am` directory, use `mainargs`:
 ```
 make ARCH=native run mainargs=mario
 ```
@@ -49,8 +61,18 @@ git commit版本为`ed4f5d0000e17b6ae88c4e93e2f9e0695dbceac0`.
 
 ## 运行方式
 
-将游戏ROM放置在`nes/rom/`目录下, 并命名为`xxx.nes`, 如`nes/rom/mario.nes`.
-然后可通过`mainargs`选择运行的游戏, 如:
+把 `.nes` 文件复制到 `nes/rom/`。图形模式下，不传游戏名就会显示列表。
+用 ↑ 和 ↓ 选择游戏，按 Enter 启动，按 Esc 或 Q 退出。菜单使用移植版已有的
+ASCII 字体。添加、替换或删除 ROM 后重新运行 Make，裸机 NEMU 会把游戏打入新镜像。
+
+例如，在仓库根目录运行：
+
+```bash
+source scripts/setup-env.sh
+make -C fceux-am ARCH=riscv64-nemu NEMU_DEFCONFIG=riscv64-am-sdl_defconfig run
+```
+
+要直接启动指定的游戏，在 `fceux-am` 目录下传入 `mainargs`：
 ```
 make ARCH=native run mainargs=mario
 ```

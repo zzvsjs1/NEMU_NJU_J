@@ -28,6 +28,7 @@ struct MenuItem
 } items[] = {
     {"NJU Terminal", "/bin/nterm", NULL},
     {"NSlider", "/bin/nslider", NULL},
+    {"FCEUX", "/bin/fceux", NULL},
     {"FCEUX (Super Mario Bros)", "/bin/fceux", "/share/games/nes/mario.nes"},
     {"FCEUX (100 in 1)", "/bin/fceux", "/share/games/nes/100in1.nes"},
     {"Flappy Bird", "/bin/bird", NULL},

@@ -161,7 +161,7 @@ void init_proc(void)
     start_process(0, arguments[0], arguments);
 #else
     static char *doom[] = {"/bin/doom", "-iwad", "/share/games/doom/DOOM.WAD", "-nogui", NULL};
-    static char *fceux[] = {"/bin/fceux", "/share/games/nes/c.nes", NULL};
+    static char *fceux[] = {"/bin/fceux", NULL};
     static char *onscripter[] = {"/bin/onscripter", "-r", "/share/games/ons", NULL};
     start_process(0, doom[0], doom);
     start_process(1, onscripter[0], onscripter);

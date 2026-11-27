@@ -24,36 +24,38 @@ THE SOFTWARE.
 
 #ifdef __NO_FILE_SYSTEM__
 
-#include "roms.h" // from $(AM_HOME)/share/games/nes/gen/
+#include "rom-catalogue.h"
+#include "roms.h"
 
 void EMUFILE_FILE::open(const char *fname, const char *mode)
 {
-    struct rom *cur = &roms[0];
-    int found = 0;
-    for (int i = 0; i < nroms; i++)
+    this->curpos = 0;
+    strcpy(this->mode, mode);
+    if (rom_count == 0)
     {
-        if (strcmp(roms[i].name, fname) == 0)
-        {
-            cur = &roms[i];
-            found = 1;
-            break;
-        }
+        printf("No built-in ROMs available\n");
+        this->data = nullptr;
+        this->filesize = 0;
+        this->fname = fname;
+        this->failbit = true;
+        return;
     }
 
-    if (found)
+    int index = 0;
+    while (index < rom_count && strcmp(rom_names[index], fname) != 0)
+        index++;
+
+    if (index == rom_count)
     {
-        printf("Found ROM '%s'\n", fname);
+        index = 0;
+        printf("ROM '%s' not found, using default ROM '%s'\n", fname, rom_names[index]);
     }
     else
-    {
-        printf("ROM '%s' not found, using default ROM '%s'\n", fname, cur->name);
-    }
+        printf("Found ROM '%s'\n", fname);
 
-    this->data = (u8 *)cur->body;
-    this->filesize = (int)*(cur->size);
-    this->curpos = 0;
-    this->fname = cur->name;
-    strcpy(this->mode, mode);
+    this->data = rom_images[index].data;
+    this->filesize = rom_images[index].size;
+    this->fname = rom_names[index];
     this->failbit = false;
 }
 

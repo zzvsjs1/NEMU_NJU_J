@@ -1,3 +1,5 @@
+// Each glyph holds its advance in pixels followed by seven rows, most-significant bit first.
+const uint8 *GetFont6x7Glyph(uint8 ch);
 void DrawTextLineBG(uint8 *dest);
 void DrawMessage(bool beforeMovie);
 void FCEU_DrawRecordingStatus(uint8 *XBuf);

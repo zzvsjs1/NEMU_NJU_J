@@ -6,7 +6,7 @@ NANOS_INIT ?= games
 # Keep image selection explicit so the default games image remains available.
 ifneq ($(filter nwm nwm-smoke,$(NANOS_INIT)),)
 CFLAGS += -DNANOS_NWM_MODE
-NAVY_APPS := nwm nterm
+NAVY_APPS := nwm nterm fceux
 NAVY_TESTS :=
 ifeq ($(NANOS_INIT),nwm-smoke)
 CFLAGS += -DNANOS_NWM_SMOKE
@@ -35,7 +35,7 @@ endif
 ifeq ($(ARCH),mips32-nemu)
 ifeq ($(NANOS_INIT),games)
 CFLAGS += -DNANOS_INIT_MIPS32_PA4 -DMULTIPROGRAM -DTIME_SHARING
-NAVY_APPS := menu nterm pal bird nslider
+NAVY_APPS := menu nterm pal bird nslider fceux
 NAVY_TESTS := hello
 NAVY_UPDATE_APP_ARGS += VME=1 APPS="$(NAVY_APPS)" TESTS="$(NAVY_TESTS)"
 endif

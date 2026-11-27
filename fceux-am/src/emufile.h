@@ -91,7 +91,7 @@ class EMUFILE
 class EMUFILE_FILE
 {
   protected:
-    u8 *data;
+    const u8 *data;
     const char *fname;
     char mode[16];
     bool failbit;
@@ -107,7 +107,7 @@ class EMUFILE_FILE
 
     ~EMUFILE_FILE() {}
 
-    bool is_open() { return true; }
+    bool is_open() { return data != nullptr; }
 
     int fprintf(const char *format, ...) { return 0; };
 
