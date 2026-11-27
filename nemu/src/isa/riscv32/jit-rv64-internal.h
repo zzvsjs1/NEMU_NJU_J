@@ -108,8 +108,8 @@
 #define RV64_JIT_CACHE_SATP_MIX_SHIFT 12u
 /* Keep the RV64 arena in parity with RV32 so long-running workloads reset less. */
 #define RV64_JIT_CODE_SIZE (256u * 1024u * 1024u)
-/* 16-byte alignment is the normal x86-64 code-entry alignment. */
-#define RV64_JIT_CODE_ALIGN 16u
+/* Align native block entries to reduce sensitivity to code layout. */
+#define RV64_JIT_CODE_ALIGN 32u
 /* Conservative per-block free-space check for the worst native byte expansion. */
 /*
  * A trace-length native region with register spills, guarded memory, helper
