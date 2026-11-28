@@ -56,6 +56,12 @@ typedef struct
 int SDL_OpenAudio(SDL_AudioSpec *desired, SDL_AudioSpec *obtained);
 void SDL_CloseAudio();
 void SDL_PauseAudio(int pause_on);
+
+/* Navy extension. Set the refill target of the open device in callback blocks,
+ * capped by device capacity. Zero restores the default of eight blocks.
+ * The next pump uses the new target and preserves audio already queued. */
+void SDL_SetAudioQueueTarget(unsigned callbacks);
+
 SDL_AudioSpec *SDL_LoadWAV(const char *file, SDL_AudioSpec *spec, uint8_t **audio_buf, uint32_t *audio_len);
 void SDL_FreeWAV(uint8_t *audio_buf);
 void SDL_MixAudio(uint8_t *dst, const uint8_t *src, uint32_t len, int volume);

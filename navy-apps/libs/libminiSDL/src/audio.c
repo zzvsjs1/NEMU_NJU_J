@@ -17,7 +17,7 @@ static SDL_AudioSpec g_spec;
 static int g_paused = 1;          // start paused per spec
 static int g_bytes_per_frame = 0; // channels * bytes_per_sample
 static int g_device_capacity = 0;
-static int g_target_queue_bytes = 0;
+static unsigned g_target_queue_callbacks;
 static int g_audio_lock_depth = 0;
 
 // Reentrancy guard: non-zero while we are inside the audio callback path
@@ -25,18 +25,9 @@ volatile int g_in_audio_cb = 0;
 
 #define MAX_PUSH_BYTES (64 * 1024)
 
-/*
- * PAL drives miniSDL audio from places such as SDL_Delay() and event polling,
- * not from a dedicated guest audio thread.  At 800x600 a video frame can take
- * long enough that one audio pump is effectively the only chance to feed the
- * device before the host SDL callback wakes several times.
- *
- * With PAL's common 44.1 kHz, stereo, S16 format, one 1024-sample callback is
- * 1024 * 2 channels * 2 bytes = 4096 bytes.  The pump keeps about eight such
- * chunks queued.  That gives slow video frames headroom, but avoids filling the
- * whole 64 KiB device buffer and adding hundreds of milliseconds of latency.
- */
-#define TARGET_QUEUE_CALLBACKS 8
+/* The queue target sets playback latency. The per-pump limit bounds how long
+ * a cooperative refill can keep the game from processing input and video. */
+#define DEFAULT_QUEUE_CALLBACKS 8
 #define MAX_CALLBACKS_PER_PUMP 8
 
 void CallbackHelper(void);
@@ -164,29 +155,10 @@ static int bytesPerSampleFromFormat(uint16_t fmt)
     }
 }
 
-static void configureQueueWatermark(void)
+void SDL_SetAudioQueueTarget(unsigned callbacks)
 {
-    int capacity = NDL_QueryAudio();
-
-    if (capacity < 0)
-        capacity = 0;
-
-    g_device_capacity = alignDownToFrame(capacity);
-    g_target_queue_bytes = 0;
-
-    if (g_device_capacity <= 0 || g_bytes_per_frame <= 0)
-        return;
-
-    const int target_per_cb = alignDownToFrame((int)g_spec.size);
-    uint64_t target = (uint64_t)target_per_cb * TARGET_QUEUE_CALLBACKS;
-
-    if (target > (uint64_t)g_device_capacity)
-        target = (uint64_t)g_device_capacity;
-
-    g_target_queue_bytes = alignDownToFrame((int)target);
-
-    if (g_target_queue_bytes <= 0)
-        g_target_queue_bytes = g_bytes_per_frame;
+    if (g_bytes_per_frame > 0)
+        g_target_queue_callbacks = callbacks ? callbacks : DEFAULT_QUEUE_CALLBACKS;
 }
 
 int SDL_OpenAudio(SDL_AudioSpec *desired, SDL_AudioSpec *obtained)
@@ -221,19 +193,19 @@ int SDL_OpenAudio(SDL_AudioSpec *desired, SDL_AudioSpec *obtained)
     g_spec.size = (uint32_t)((int)desired->samples * bytes_per_frame);
 
     g_bytes_per_frame = bytes_per_frame; // interleaved frame size in bytes
-    g_device_capacity = 0;
-    g_target_queue_bytes = 0;
+    g_target_queue_callbacks = DEFAULT_QUEUE_CALLBACKS;
     g_audio_lock_depth = 0;
     g_in_audio_cb = 0;
 
     // init device
     NDL_OpenAudio(desired->freq, desired->channels, desired->samples);
-    configureQueueWatermark();
+    g_device_capacity = alignDownToFrame(NDL_QueryAudio());
 
     g_paused = 1; // playback starts paused
 
     if (obtained)
         *obtained = g_spec;
+
     return 0;
 }
 
@@ -241,10 +213,10 @@ void SDL_CloseAudio()
 {
     g_paused = 1;
     NDL_CloseAudio();
+
     memset(&g_spec, 0, sizeof(g_spec));
     g_bytes_per_frame = 0;
     g_device_capacity = 0;
-    g_target_queue_bytes = 0;
     g_audio_lock_depth = 0;
     g_in_audio_cb = 0;
 }
@@ -255,14 +227,8 @@ void SDL_PauseAudio(int pause_on)
 
     if (!g_paused)
     {
-        /*
-         * Prefill synchronously on unpause.  There is no background audio thread
-         * in miniSDL, so waiting for the next event/timer poll can leave NEMU's
-         * host callback with silence immediately after SDL_PauseAudio(0).  The
-         * helper itself applies the queue watermark, so this cannot fill the
-         * whole emulated device buffer in one unpause call.
-         */
-        CallbackHelper();
+        // Prefill before the next event or timer poll.
+        SDL_PumpAudio();
     }
 }
 
@@ -567,149 +533,68 @@ void SDL_UnlockAudio()
     if (g_audio_lock_depth > 0)
         g_audio_lock_depth--;
 
-    if (g_audio_lock_depth == 0 && !g_in_audio_cb)
-        CallbackHelper();
-}
-
-// Call this very frequently from event or delay APIs.
-// SDL_PauseAudio(0) also calls it once for bounded prefill.
-void CallbackHelper(void)
-{
-    // Fast exits for common conditions
-
-    if (g_paused)
-        return;
-
-    if (!g_spec.callback)
-        return;
-
-    if (g_bytes_per_frame <= 0)
-        return; // misconfigured format
-
-    if (g_audio_lock_depth > 0)
-        return;
-
-    // Prevent recursive entry if callback calls APIs that also call CallbackHelper
-
-    if (g_in_audio_cb)
-        return;
-
-    // Query free space first, skip if none
-    /*
-     * NDL_QueryAudio() returns free bytes in the device queue, not queued
-     * bytes.  Only ask the application for samples that can be accepted soon;
-     * this keeps the blocking /dev/sb write bounded and prevents latency from
-     * growing beyond the emulated device buffer.
-     */
-    int free_bytes = NDL_QueryAudio();
-
-    if (free_bytes <= 0)
-        return;
-
-    free_bytes = alignDownToFrame(free_bytes);
-
-    if (free_bytes <= 0)
-        return;
-
-    if (g_device_capacity <= 0 || free_bytes > g_device_capacity)
-    {
-        g_device_capacity = alignDownToFrame(free_bytes);
-        configureQueueWatermark();
-    }
-
-    if (g_target_queue_bytes <= 0)
-        return;
-
-    int queued_bytes = g_device_capacity - free_bytes;
-
-    if (queued_bytes < 0)
-        queued_bytes = 0;
-
-    /*
-     * Hysteresis avoids tiny callback lengths.  Refill when the queue has
-     * dropped by at least one normal callback chunk, then top it back up to the
-     * target watermark.
-     */
-    const int target_per_cb = alignDownToFrame((int)g_spec.size);
-    const int low_watermark = g_target_queue_bytes > target_per_cb ? g_target_queue_bytes - target_per_cb : 0;
-
-    if (queued_bytes > low_watermark)
-        return;
-
-    int fill_budget = g_target_queue_bytes - queued_bytes;
-
-    if (fill_budget <= 0)
-        return;
-
-    static uint8_t buf[MAX_PUSH_BYTES];
-    int bursts = 0;
-    int produced = 0;
-
-    // Enter reentrancy-protected region
-    /*
-     * Some game audio callbacks call back into SDL APIs that may pump events or
-     * timers.  The guard keeps that from nesting another CallbackHelper() and
-     * overproducing samples against the same free-space snapshot.
-     */
-    g_in_audio_cb = 1;
-
-    // Feed several chunks back to back, until the watermark is restored.
-    while (free_bytes >= g_bytes_per_frame && produced < fill_budget && bursts < MAX_CALLBACKS_PER_PUMP)
-    {
-        int chunk = target_per_cb;
-
-        if (chunk > fill_budget - produced)
-            chunk = fill_budget - produced;
-
-        if (chunk > free_bytes)
-            chunk = free_bytes;
-
-        if (chunk > MAX_PUSH_BYTES)
-            chunk = MAX_PUSH_BYTES;
-
-        // Align to whole frames to keep channels in sync
-        chunk = (chunk / g_bytes_per_frame) * g_bytes_per_frame;
-
-        if (chunk <= 0)
-            break;
-
-        // App fills PCM into buf
-        g_spec.callback(g_spec.userdata, buf, chunk);
-
-        // Push to device, /dev/sb is blocking per write, but we cap size
-        /*
-         * /dev/sb accepts a byte stream.  The frame alignment above preserves
-         * interleaved channel boundaries, so a partial refill cannot swap left
-         * and right samples on the next callback.
-         */
-        int played = NDL_PlayAudio(buf, chunk);
-
-        if (played <= 0)
-            break;
-
-        produced += alignDownToFrame(played);
-        bursts += 1;
-
-        if (played != chunk)
-            break;
-
-        // Re-query to minimize races with hardware consumption
-        free_bytes = NDL_QueryAudio();
-
-        if (free_bytes <= 0)
-            break;
-
-        free_bytes = alignDownToFrame(free_bytes);
-    }
-
-    // Leave protected region
-    g_in_audio_cb = 0;
+    if (g_audio_lock_depth == 0)
+        SDL_PumpAudio();
 }
 
 void SDL_PumpAudio(void)
 {
-    if (!g_in_audio_cb)
+    // Mixer callbacks can re-enter SDL through event polling or timers.
+    if (g_paused || !g_spec.callback || g_bytes_per_frame <= 0 || g_audio_lock_depth > 0 || g_in_audio_cb)
+        return;
+
+    const int writable_bytes = alignDownToFrame(NDL_QueryAudio());
+
+    if (writable_bytes == 0)
+        return;
+
+    // A device may first report its full capacity after opening.
+    if (writable_bytes > g_device_capacity)
+        g_device_capacity = writable_bytes;
+
+    const int capacity = g_device_capacity;
+    const int callback_bytes = (int)g_spec.size;
+    const uint64_t requested_bytes = (uint64_t)callback_bytes * g_target_queue_callbacks;
+    const int target_bytes = requested_bytes > (uint64_t)capacity ? capacity : (int)requested_bytes;
+    int queued_bytes = capacity - writable_bytes;
+
+    // Wait until at least one whole callback fits below the target.
+    // An empty device smaller than a callback can still accept a partial block.
+    if (queued_bytes > 0 && target_bytes - queued_bytes < callback_bytes)
+        return;
+
+    static uint8_t buffer[MAX_PUSH_BYTES];
+    g_in_audio_cb = 1;
+
+    for (int calls = 0; calls < MAX_CALLBACKS_PER_PUMP && queued_bytes < target_bytes; ++calls)
     {
-        CallbackHelper();
+        int chunk_bytes = target_bytes - queued_bytes;
+
+        if (chunk_bytes > callback_bytes)
+            chunk_bytes = callback_bytes;
+
+        if (chunk_bytes > MAX_PUSH_BYTES)
+            chunk_bytes = MAX_PUSH_BYTES;
+
+        chunk_bytes = alignDownToFrame(chunk_bytes);
+
+        if (chunk_bytes == 0)
+            break;
+
+        g_spec.callback(g_spec.userdata, buffer, chunk_bytes);
+
+        if (NDL_PlayAudio(buffer, chunk_bytes) != chunk_bytes)
+            break;
+
+        // The device may have consumed another block while the callback rendered.
+        queued_bytes = capacity - alignDownToFrame(NDL_QueryAudio());
     }
+
+    g_in_audio_cb = 0;
+}
+
+// Preserve the original pump entry point for callers linked against miniSDL.
+void CallbackHelper(void)
+{
+    SDL_PumpAudio();
 }

@@ -1,0 +1,38 @@
+--- mcu.cpp
++++ mcu.cpp
+@@ -17,6 +17,7 @@
+  *
+  */
+ // Navy Doom adaptation (2026-11-28): schedule pending interrupts, PCM, timers and analogue conversion on demand.
++// Navy Doom adaptation (2026-11-28): use the H8 ROM instruction cache and clear it on reset or ROM patching.
+ #include "mcu.h"
+ #include "navy_timer_step.h"
+ 
+@@ -791,8 +792,7 @@
+ #if NUKED_ENABLE_DECODER2
+     decoder2::FetchDecodeExecuteNext(mcu);
+ #else
+-    uint8_t operand = MCU_ReadCodeAdvance(mcu);
+-    MCU_Operand_Table[operand](mcu, operand);
++    Navy_ExecuteROMInstruction(mcu);
+ #endif
+ 
+     if (mcu.sr & STATUS_T)
+@@ -822,6 +822,8 @@
+ 
+ void MCU_Reset(mcu_t& mcu)
+ {
++    Navy_ClearROMInstructions();
++
+     mcu.r[0] = 0;
+     mcu.r[1] = 0;
+     mcu.r[2] = 0;
+@@ -945,6 +947,8 @@
+ 
+ void MCU_PatchROM(mcu_t& mcu)
+ {
++    Navy_ClearROMInstructions();
++
+     (void)mcu;
+     //rom2[0x1333] = 0x11;
+     //rom2[0x1334] = 0x19;

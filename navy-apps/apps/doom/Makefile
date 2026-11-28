@@ -20,21 +20,44 @@ EXCLUDED_SRCS = \
   $(DOOM_DIR)/doomgeneric_linuxvt.c \
   $(DOOM_DIR)/doomgeneric_soso.c \
   $(DOOM_DIR)/doomgeneric_sosox.c \
+  $(DOOM_DIR)/i_sdlsound.c \
   $(DOOM_DIR)/i_sdlmusic.c \
   $(DOOM_DIR)/i_allegromusic.c \
   $(DOOM_DIR)/i_allegrosound.c
 
-# Build Doom's SDL sound-effect backend, but keep the SDL music backend out of
-# this Navy target.  Doom WAD music is MUS/MIDI data and Navy does not currently
-# ship a MIDI/OPL synthesiser, so navy_music_stub.c supplies a quiet music module
-# while i_sdlsound.c still feeds PCM sound effects into libSDL_mixer.
-SRCS = $(filter-out $(EXCLUDED_SRCS),$(wildcard $(DOOM_DIR)/*.c)) navy_music_stub.c
-
+# Keep the imported Doom checkout pristine. Build the adapted DMX sound driver
+# from its source so cache ownership and the game's positional mixing stay in sync.
+NAVY_SFX_SRC = build/navy_i_sdlsound.c
+SRCS = $(filter-out $(EXCLUDED_SRCS),$(wildcard $(DOOM_DIR)/*.c)) $(NAVY_SFX_SRC)
 INC_PATH += $(DOOM_DIR)
-# CFLAGS += -DFEATURE_SOUND
+CFLAGS += -DFEATURE_SOUND
 LIBS += libminiSDL libSDL_mixer
 
+# Preparation is an explicit download step. Other ISAs retain the PCM SFX path.
+DOOM_SC55 ?= $(if $(and $(filter riscv64,$(ISA)),$(wildcard sc55/upstream/src/backend/mcu.cpp)),1,0)
+
+ifeq ($(DOOM_SC55),1)
+  ifneq ($(ISA),riscv64)
+    $(error Doom SC-55 requires ISA=riscv64)
+  endif
+
+  ifeq ($(wildcard sc55/upstream/src/backend/mcu.cpp),)
+    $(error run scripts/setup-doom-sc55.sh to prepare the synthesiser)
+  endif
+
+  override NAVY_RUNTIME := cxx
+  SRCS += navy_score.c navy_music.c
+  include sc55/rules.mk
+else
+  SRCS += navy_music_stub.c
+endif
+
 include $(NAVY_HOME)/Makefile
+
+$(NAVY_SFX_SRC): $(DOOM_DIR)/i_sdlsound.c i_sdlsound.patch
+	@mkdir -p $(@D)
+	@patch --batch --fuzz=0 -s -o $@.tmp $< < i_sdlsound.patch
+	@mv $@.tmp $@
 
 install-file:
 	@if [ ! -f "$(DOOM_WAD)" ]; then \

@@ -1,0 +1,1269 @@
+--- pcm.cpp
++++ pcm.cpp
+@@ -20,9 +20,11 @@
+  *          PCM chip decap
+  *
+  */
++// Navy Doom adaptation (2026-11-28): optimise voice rendering, envelopes and mixing for the RV64 guest.
+ #include "pcm.h"
+ #include "mcu.h"
+ #include "mcu_interrupt.h"
++#include <array>
+ #include <cstdint>
+ #include <cstring>
+ 
+@@ -309,96 +311,68 @@
+     },
+ };
+ 
+-inline void calc_tv(pcm_t& pcm, int e, int adjust, uint16_t *levelcur, int active, int *volmul)
+-{
+-    // int adjust = ram2[3+e];
+-    // int levelcur = ram2[9+e] & 0x7fff;
++// The envelope speed register selects the same prescaler and step size
++// for every voice. Decode its 256 possible values once, at compile time.
++struct EnvelopeSpeed
++{
++    uint8_t counter_shift, write_mask, decay_shift, ramp_shift;
++    uint16_t ramp_step;
++    bool ramp;
++};
++
++static constexpr auto envelope_speeds = []
++{
++    std::array<EnvelopeSpeed, 256> speeds{};
++    constexpr uint8_t counter_shifts[] = {2, 4, 6, 8};
++    constexpr uint8_t write_masks[] = {3, 15, 63, 127};
++
++    for (unsigned speed = 0; speed < speeds.size(); ++speed)
++    {
++        const bool low_range = (speed & 0xf0) == 0;
++        const bool odd_shift = low_range || (speed & 0x10);
++        const bool prescaled = (speed & 0xc0) == 0xc0;
++        const unsigned mode = ((speed >> 4) & 2) | unsigned(odd_shift);
++
++        auto &entry = speeds[speed];
++        // The last rate mode writes every 128 ticks but uses counter bits 8..11.
++        entry.counter_shift = prescaled ? counter_shifts[mode] : 0;
++        entry.write_mask = prescaled ? write_masks[mode] : 0;
++        entry.decay_shift = (10 - (speed & 15)) & 15;
++        entry.ramp_shift = (10 - (((speed >> 4) & 14) | unsigned(odd_shift))) & 15;
++        entry.ramp_step = ((speed & 15) << 9) | (low_range ? 0 : 0x2000);
++        entry.ramp = !(speed & 0x80) || (!(speed & 0x40) && (!odd_shift || !(speed & 0x20)));
++    }
++
++    return speeds;
++}();
++
++template <int e> inline void calc_tv(pcm_t &pcm, int adjust, uint16_t *levelcur, int active, int *volmul)
++{
+     *levelcur &= 0x7fff;
+-    int speed = adjust & 0xff;
+-    int target = (adjust >> 8) & 0xff;
+-
+-                
+-    const bool w1 = (speed & 0xf0) == 0;
+-    const bool w2 = w1 || (speed & 0x10) != 0;
+-    const bool w3 = pcm.nfs &&
+-        ((speed & 0x80) == 0 || ((speed & 0x40) == 0 && (!w2 || (speed & 0x20) == 0)));
+-
+-    int type = (int)w2 | ((int)w3 << 3);
+-    if (speed & 0x20)
+-        type |= 2;
+-    if ((speed & 0x80) == 0 || (speed & 0x40) == 0)
+-        type |= 4;
+-
+-
+-    bool write = !active;
+-    int addlow = 0;
+-    if (type & 4)
+-    {
+-        if (pcm.tv_counter & 8)
+-            addlow |= 1;
+-        if (pcm.tv_counter & 4)
+-            addlow |= 2;
+-        if (pcm.tv_counter & 2)
+-            addlow |= 4;
+-        if (pcm.tv_counter & 1)
+-            addlow |= 8;
+-        write |= 1;
+-    }
+-    else
+-    {
+-        switch (type & 3)
+-        {
+-        case 0:
+-            if (pcm.tv_counter & 0x20)
+-                addlow |= 1;
+-            if (pcm.tv_counter & 0x10)
+-                addlow |= 2;
+-            if (pcm.tv_counter & 8)
+-                addlow |= 4;
+-            if (pcm.tv_counter & 4)
+-                addlow |= 8;
+-            write |= (pcm.tv_counter & 3) == 0;
+-            break;
+-        case 1:
+-            if (pcm.tv_counter & 0x80)
+-                addlow |= 1;
+-            if (pcm.tv_counter & 0x40)
+-                addlow |= 2;
+-            if (pcm.tv_counter & 0x20)
+-                addlow |= 4;
+-            if (pcm.tv_counter & 0x10)
+-                addlow |= 8;
+-            write |= (pcm.tv_counter & 15) == 0;
+-            break;
+-        case 2:
+-            if (pcm.tv_counter & 0x200)
+-                addlow |= 1;
+-            if (pcm.tv_counter & 0x100)
+-                addlow |= 2;
+-            if (pcm.tv_counter & 0x80)
+-                addlow |= 4;
+-            if (pcm.tv_counter & 0x40)
+-                addlow |= 8;
+-            write |= (pcm.tv_counter & 63) == 0;
+-            break;
+-        case 3:
+-            if (pcm.tv_counter & 0x800)
+-                addlow |= 1;
+-            if (pcm.tv_counter & 0x400)
+-                addlow |= 2;
+-            if (pcm.tv_counter & 0x200)
+-                addlow |= 4;
+-            if (pcm.tv_counter & 0x100)
+-                addlow |= 8;
+-            write |= (pcm.tv_counter & 127) == 0;
+-            break;
+-        }
+-    }
+-
+-    if ((type & 8) == 0)
+-    {
+-        int shift = speed & 15;
+-        shift = (10 - shift) & 15;
++
++    // With a zero increment below the target, a ramp cannot move. The
++    // fractional dither occupies only the discarded low four bits. At the
++    // target, envelopes 1 and 2 clamp an overshoot; envelope 0 can output it.
++    const int current_level = *levelcur;
++    const int target_level = (adjust & 0xff00) >> 1;
++
++    if (pcm.nfs && (e != 2 || active) && (((adjust & 255) == 0 && current_level <= target_level) || (e != 0 && current_level == target_level)))
++    {
++        if constexpr (e != 2)
++            *volmul = current_level & 0x7ffe;
++
++        return;
++    }
++
++    const auto &speed = envelope_speeds[adjust & 255];
++    const int target = (adjust >> 8) & 255;
++    static constexpr uint8_t reverse_nibble[] = {0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15};
++    const int addlow = reverse_nibble[(pcm.tv_counter >> speed.counter_shift) & 15];
++    const bool write = !active || !(pcm.tv_counter & speed.write_mask);
++
++    if (!pcm.nfs || !speed.ramp)
++    {
++        const int shift = speed.decay_shift;
+ 
+         int sum1 = (target << 11); // 5
+         if (e != 2 || active)
+@@ -426,17 +400,13 @@
+     }
+     else
+     {
+-        int shift = (speed >> 4) & 14;
+-        shift |= (int)w2;
+-        shift = (10 - shift) & 15;
++        const int shift = speed.ramp_shift;
+ 
+         int sum1 = target << 11; // 5
+         if (e != 2 || active)
+             sum1 -= (*levelcur << 4); // 6
+         const bool neg = (sum1 & 0x80000) != 0;
+-        int preshift = (speed & 15) << 9;
+-        if (!w1)
+-            preshift |= 0x2000;
++        int preshift = speed.ramp_step;
+         if (neg)
+             preshift ^= ~0x3f;
+ 
+@@ -571,6 +541,560 @@
+     }
+ }
+ 
++// The chip inserts six effect returns at fixed positions in the voice scan.
++// Even a silent voice must pass through this stage, including the final slot
++// that commits the stereo accumulators.
++static inline void mix_voice_output(pcm_t &pcm, int slot, const int (&returns)[6], const int (&feedback)[6], int left, int right, int reverb,
++                                    int chorus)
++{
++    const bool last = slot + 1 == pcm.config.reg_slots;
++    const int position = last ? 31 : slot + 1;
++
++    if (position >= 17)
++    {
++        static constexpr int8_t tap_at_position[] = {0, 1, -1, -1, 2, 3, 4, -1, -1, -1, -1, -1, -1, -1, 5};
++        const int tap = tap_at_position[position - 17];
++
++        if (tap >= 0)
++        {
++            auto &channel = pcm.ram1[31][(tap & 1) ? 3 : 1];
++            channel = static_cast<uint32_t>(addclip20(channel, returns[tap] >> 1, returns[tap] & 1));
++
++            auto &send = pcm.rcsum[tap == 2 || tap == 4 ? 0 : 1];
++            send = addclip20(send, feedback[tap] >> 1, feedback[tap] & 1);
++        }
++    }
++
++    const int sum_l = addclip20(pcm.ram1[31][1], left >> 6, (left >> 5) & 1);
++    const int sum_r = addclip20(pcm.ram1[31][3], right >> 6, (right >> 5) & 1);
++    pcm.rcsum[0] = addclip20(pcm.rcsum[0], reverb >> 1, reverb & 1);
++    pcm.rcsum[1] = addclip20(pcm.rcsum[1], chorus >> 1, chorus & 1);
++
++    if (last)
++    {
++        pcm.accum_l = sum_l;
++        pcm.accum_r = sum_r;
++    }
++    else
++    {
++        pcm.ram1[31][1] = static_cast<uint32_t>(sum_l);
++        pcm.ram1[31][3] = static_cast<uint32_t>(sum_r);
++    }
++}
++
++static inline void clear_voice_history(uint32_t *ram1, uint16_t *ram2, bool nfs)
++{
++    if (nfs)
++    {
++        ram1[1] = ram1[3] = ram1[5] = 0;
++    }
++
++    ram2[8] = ram2[9] = ram2[10] = 0;
++}
++
++// The two filter histories keep the unmasked final add. Each intermediate
++// accumulator is sign-extended from 20 bits before its next use.
++static inline int filter_mk1(uint32_t *ram1, unsigned filter, unsigned mode, int input)
++{
++    const int history_reg1 = sx20(static_cast<int32_t>(ram1[1]));
++    const int history_reg3 = sx20(static_cast<int32_t>(ram1[3]));
++    const int coefficient_high = static_cast<int8_t>(filter >> 8);
++    const int coefficient_low = (filter >> 1) & 127;
++    const int resonance = (mode >> 8) & 127;
++
++    // In each stage the low-coefficient addend already fits signed 20 bits.
++    // Adding half a unit before the shift implements the chip's carry bit.
++    const int next_reg3 = sx20(history_reg3 + ((history_reg1 * coefficient_high + 32) >> 6)) + ((history_reg1 * coefficient_low + 4096) >> 13);
++    const int resonant_feedback = sx20(next_reg3 + ((history_reg1 * resonance + 32) >> 6));
++    const int output = sx20(input) - resonant_feedback;
++
++    const int feedback = sx20(output);
++    const int next_reg1 = sx20(history_reg1 + ((feedback * coefficient_high + 32) >> 6)) + ((feedback * coefficient_low + 4096) >> 13);
++
++    ram1[3] = static_cast<uint32_t>(next_reg3);
++    ram1[1] = static_cast<uint32_t>(next_reg1);
++
++    return output;
++}
++
++// The caller selects an active Mk I voice running forward with 20-bit
++// endpoints. Inlining keeps the surrounding slot registers live on RV64.
++[[gnu::always_inline]] static inline int render_forward_mk1(pcm_t &pcm, uint32_t *ram1, uint16_t *ram2)
++{
++    constexpr uint32_t address_mask = 0xfffff;
++    const uint32_t address = ram1[4];
++    const uint32_t end_address = ram1[0];
++    const uint32_t loop_address = ram1[2];
++
++    const unsigned voice_control = ram2[7];
++    const unsigned phase_register = ram2[8];
++    const unsigned phase = phase_register & 0x3fff;
++    const unsigned advanced_phase = phase + pcm.ram2[voice_control & 31][0];
++    const unsigned phase_carry = advanced_phase >> 14;
++    ram2[8] = (phase_register & 0x4000u) | (advanced_phase & 0x3fffu);
++
++    const uint32_t bank_address = (voice_control & 0xf00u) << 12;
++    const unsigned bank_shift = (pcm.config_reg_3d & 0x20) ? 21 : 19;
++
++    const auto map_rom = [&](uint32_t offset) -> const uint8_t *
++    {
++        const unsigned bank = ((bank_address | offset) >> bank_shift) & 7;
++        return bank == 0 ? pcm.waverom1 : bank == 1 ? pcm.waverom2 : bank == 2 ? pcm.waverom3 : nullptr;
++    };
++
++    const auto sample_at = [&](uint32_t offset) -> int
++    {
++        const auto rom = map_rom(offset);
++        return rom ? static_cast<int8_t>(rom[offset]) : 0;
++    };
++
++    const auto step_address = [&](uint32_t offset) { return offset == end_address ? loop_address : ((offset + 1u) & address_mask); };
++
++    uint32_t address1, address2, address3;
++    uint32_t next_address;
++    int sample0, sample1, sample2;
++    int sample3 = 0;
++
++    if (address == end_address && loop_address == end_address)
++    {
++        address1 = address2 = address3 = next_address = address;
++        sample0 = sample1 = sample2 = sample3 = sample_at(address);
++    }
++    else if (((end_address - address) & address_mask) >= 4 && (address & 0x7ffff) <= 0x7fffc)
++    {
++        // Only the four read locations must share a physical bank. The
++        // writeback can land in the next bank or wrap the address counter.
++        address1 = address + 1;
++        address2 = address + 2;
++        address3 = address + 3;
++        next_address = (address + phase_carry) & address_mask;
++
++        const uint8_t *rom = map_rom(address);
++
++        if (rom)
++        {
++            const uint8_t *wave_bytes = rom + address;
++            sample0 = static_cast<int8_t>(wave_bytes[0]);
++            sample1 = static_cast<int8_t>(wave_bytes[1]);
++            sample2 = static_cast<int8_t>(wave_bytes[2]);
++
++            if (phase_carry == 4)
++                sample3 = static_cast<int8_t>(wave_bytes[3]);
++        }
++        else
++        {
++            sample0 = sample1 = sample2 = 0;
++        }
++    }
++    else
++    {
++        address1 = step_address(address);
++        address2 = step_address(address1);
++        address3 = step_address(address2);
++
++        sample0 = sample_at(address);
++        sample1 = sample_at(address1);
++        sample2 = sample_at(address2);
++
++        switch (phase_carry)
++        {
++        case 0:
++            next_address = address;
++            break;
++        case 1:
++            next_address = address1;
++            break;
++        case 2:
++            next_address = address2;
++            break;
++        case 3:
++            next_address = address3;
++            break;
++        default:
++            next_address = step_address(address3);
++            sample3 = sample_at(address3);
++            break;
++        }
++    }
++
++    ram1[4] = next_address;
++
++    const unsigned old_nibble = voice_control >> 12;
++    const int shift0 = (10 - old_nibble) & 15;
++    int shift1 = shift0;
++    int shift2 = shift0;
++    int shift3 = shift0;
++
++    const unsigned group_changes =
++        (address ^ address1) | (address ^ address2) | (address ^ next_address) | (phase_carry == 4 ? address ^ address3 : 0);
++
++    if (group_changes >= 16)
++    {
++        // A crossing in the end group takes the loop nibble. At the very
++        // top of ROM the adjacent metadata group is 0x10000 before halving.
++        const uint32_t group = (address >> 4) == (end_address >> 4) ? loop_address >> 4 : (address >> 4) + 1;
++        const auto packed = static_cast<uint8_t>(sample_at(group >> 1));
++        const unsigned nibble = (packed >> ((group & 1u) * 4)) & 15;
++        const int shift = (10 - nibble) & 15;
++
++        if ((address ^ address1) >= 16)
++            shift1 = shift;
++
++        if ((address ^ address2) >= 16)
++            shift2 = shift;
++
++        if ((address ^ address3) >= 16)
++            shift3 = shift;
++
++        if ((address ^ next_address) >= 16)
++            ram2[7] = (voice_control & 0xfffu) | (nibble << 12);
++    }
++
++    const uint32_t raw_reference = ram1[5];
++
++    if (!(sample0 | sample1 | sample2 | sample3) && !(raw_reference | ram1[1] | ram1[3]))
++        return 0;
++
++    const int reference = sx20(static_cast<int32_t>(raw_reference));
++    const auto round_shift = [](int value, int shift) { return (value + ((1 << shift) >> 1)) >> shift; };
++
++    if (phase_carry)
++    {
++        int next_reference = reference + round_shift(sample0 * 1024, shift0);
++
++        if (phase_carry >= 2)
++            next_reference = sx20(next_reference) + round_shift(sample1 * 1024, shift1);
++
++        if (phase_carry >= 3)
++            next_reference = sx20(next_reference) + round_shift(sample2 * 1024, shift2);
++
++        if (phase_carry == 4)
++            next_reference = sx20(next_reference) + round_shift(sample3 * 1024, shift3);
++
++        ram1[5] = static_cast<uint32_t>(next_reference);
++    }
++
++    const int history_reg1 = sx20(static_cast<int32_t>(ram1[1]));
++    const int history_reg3 = sx20(static_cast<int32_t>(ram1[3]));
++    const unsigned filter = ram2[11];
++    const unsigned mode = ram2[6];
++
++    if (!(filter & 0xfffeu) && !(mode & 2))
++    {
++        ram1[1] = static_cast<uint32_t>(history_reg1);
++        ram1[3] = static_cast<uint32_t>(history_reg3);
++
++        return 0; // This output mode selects ram1[3].
++    }
++
++    int input = reference;
++
++    if (sample0 | sample1 | sample2)
++    {
++        const unsigned interp_ratio = phase >> 7;
++        input += round_shift((interp_lut[0][interp_ratio] * sample0) >> 2, shift0);
++        input += round_shift((interp_lut[1][interp_ratio] * sample1) >> 2, shift1);
++        input += round_shift((interp_lut[2][interp_ratio] * sample2) >> 2, shift2);
++    }
++
++    return filter_mk1(ram1, filter, mode, input);
++}
++
++struct VoiceSample
++{
++    int output;
++    bool irq;
++};
++
++static inline VoiceSample render_general_voice(pcm_t &pcm, uint32_t *ram1, uint16_t *ram2, bool key, bool okey)
++{
++    const bool active = key && okey;
++    const bool kon = key && !okey;
++
++    // address generator
++
++    bool b15 = (ram2[8] & 0x8000) != 0;    // 0
++    const bool b6 = (ram2[7] & 0x40) != 0; // 1
++    const bool b7 = (ram2[7] & 0x80) != 0; // 1
++    int hiaddr = (ram2[7] >> 8) & 15;      // 1
++    int old_nibble = (ram2[7] >> 12) & 15; // 1
++
++    int address = (int)ram1[4];      // 0
++    int address_end = (int)ram1[0];  // 1 or 2
++    int address_loop = (int)ram1[2]; // 2 or 1
++
++    int cmp1 = b15 ? address_loop : address_end;
++    int cmp2 = address;
++    const bool nibble_cmp1 = (cmp1 & 0xffff0) == (cmp2 & 0xffff0); // 2
++    bool irq_flag = 0;
++
++    // fixme:
++    if (kon)
++        irq_flag = ((cmp1 + address_loop) & 0x100000) != 0;
++    else
++        irq_flag = ((address + ((-address_loop) & 0xfffff)) & 0x100000) != 0;
++
++    irq_flag ^= b7;
++
++    int sub_phase = (ram2[8] & 0x3fff); // 1
++    int interp_ratio = (sub_phase >> 7) & 127;
++    sub_phase += pcm.ram2[ram2[7] & 31][0]; // 5
++    int sub_phase_of = (sub_phase >> 14) & 7;
++
++    if (pcm.nfs)
++    {
++        ram2[8] &= ~0x3fff;
++        ram2[8] |= sub_phase & 0x3fff;
++    }
++
++    int samples[4] = {};
++    bool same_nibble[4] = {true, true, true, true};
++    int newnibble = old_nibble;
++    int next_address = address;
++    bool next_b15 = b15;
++    bool usenew = false;
++
++    const uint32_t origin = static_cast<uint32_t>(address);
++    const int direction = (b7 != (b6 && b15)) ? -1 : 1;
++    const uint32_t fourth = origin + static_cast<uint32_t>(4 * direction);
++    const bool mk1_active = active && pcm.mcu->romset == Romset::MK1 && origin <= 0xfffffu;
++
++    if (mk1_active && address == address_end && address == address_loop)
++    {
++        // Both comparator targets and the loop reload refer to this
++        // same byte. An already active voice retains its shift nibble.
++        const uint32_t full = (static_cast<uint32_t>(hiaddr) << 20) | origin;
++        const auto value = static_cast<int8_t>(PCM_ReadROM(pcm, full));
++
++        for (int &sample : samples)
++            sample = value;
++
++        if (sub_phase_of)
++        {
++            // Each hit reverses a ping-pong voice. Only the first
++            // three carries latch direction; a fourth only latches address.
++            const int latched = sub_phase_of < 3 ? sub_phase_of : 3;
++            next_b15 = b6 && (b15 != ((latched & 1) != 0));
++        }
++    }
++    else if (mk1_active && (!b15 || b6) && !nibble_cmp1 && (origin ^ fourth) < 16u)
++    {
++        // All four reads and the final writeback lie inside one DPCM
++        // shift group and away from the loop/end comparator. These
++        // addresses share one bank under either Mk I bank mapping.
++        const uint32_t full = (static_cast<uint32_t>(hiaddr) << 20) | origin;
++        const uint32_t bank = (full >> ((pcm.config_reg_3d & 0x20) ? 21 : 19)) & 7;
++        const uint8_t *rom = bank == 0 ? pcm.waverom1 : bank == 1 ? pcm.waverom2 : bank == 2 ? pcm.waverom3 : nullptr;
++
++        if (rom)
++        {
++            const uint8_t *p = rom + origin;
++
++#pragma GCC unroll 4
++            for (int i = 0; i < 4; ++i)
++                samples[i] = static_cast<int8_t>(p[i * direction]);
++        }
++
++        // A 14-bit fractional phase plus a 16-bit increment advances
++        // by at most four. Unpopulated ROM banks return zero.
++        next_address = address + sub_phase_of * direction;
++    }
++    else
++    {
++        int nibble_address = (!b6 && nibble_cmp1) ? address_loop : address; // 3
++        const bool address_b4 = (nibble_address & 0x10) != 0;
++        int wave_address = nibble_address >> 5;
++        const bool xor2 = (address_b4 ^ b7);
++        const bool check1 = xor2 && active;
++        const bool xor1 = (b15 ^ !nibble_cmp1);
++        const bool nibble_add = b6 ? check1 && xor1 : (!nibble_cmp1 && check1);
++        const bool nibble_subtract = b6 && !xor1 && active && !xor2;
++
++        if (b7)
++            wave_address -= nibble_add - nibble_subtract;
++        else
++            wave_address += nibble_add - nibble_subtract;
++
++        wave_address &= 0xfffff;
++
++        newnibble = PCM_ReadROM(pcm, (uint32_t)((hiaddr << 20) | wave_address));
++        const bool newnibble_sel = address_b4 ^ ((b6 || !nibble_cmp1) && okey);
++
++        if (newnibble_sel)
++            newnibble = (newnibble >> 4) & 15;
++        else
++            newnibble &= 15;
++
++        // The first ROM read sees the full software-written address.
++        // Only an address-generator step constrains it to twenty bits.
++        uint32_t cursor = origin;
++
++#pragma GCC unroll 4
++        for (int i = 0; i < 4; ++i)
++        {
++            const uint32_t full = (static_cast<uint32_t>(hiaddr) << 20) | cursor;
++            samples[i] = static_cast<int8_t>(PCM_ReadROM(pcm, full));
++            same_nibble[i] = ((origin ^ cursor) & 0xffff0u) == 0;
++
++            const uint32_t limit = static_cast<uint32_t>(b15 ? address_loop : address_end);
++            const bool hit = ((limit ^ cursor) & 0xfffffu) == 0;
++
++            if (hit)
++            {
++                // A ping-pong voice repeats the endpoint as it reverses.
++                // An ordinary loop reloads its start on the matching step.
++                if (!b6)
++                    cursor = static_cast<uint32_t>(address_loop);
++            }
++            else
++            {
++                const int step = (b7 != (b6 && b15)) ? -1 : 1;
++                cursor += static_cast<uint32_t>(step);
++            }
++
++            cursor &= 0xfffffu;
++
++            // The chip records three direction transitions. A fourth
++            // phase carry updates the address but retains direction #3.
++            if (i < 3)
++                b15 = b6 && (b15 != hit);
++
++            if (i + 1 == sub_phase_of)
++            {
++                next_address = static_cast<int>(cursor);
++                next_b15 = b15;
++                usenew = ((origin ^ cursor) & 0xffff0u) != 0;
++            }
++        }
++    }
++
++    const auto &[samp0, samp1, samp2, samp3] = samples;
++    const auto &[nibble_cmp2, nibble_cmp3, nibble_cmp4, nibble_cmp5] = same_nibble;
++
++    if (active && pcm.nfs)
++        ram1[4] = (uint32_t)next_address;
++
++    if (pcm.nfs)
++    {
++        ram2[8] &= ~0x8000;
++        ram2[8] |= (uint16_t)(next_b15 << 15);
++    }
++
++    // dpcm
++
++    // 18
++    int reference = (int)ram1[5];
++
++    // 19
++    int preshift = samp0 << 10;
++    int select_nibble = nibble_cmp2 ? old_nibble : newnibble;
++    int shift = (10 - select_nibble) & 15;
++
++    int shifted = (preshift << 1) >> shift;
++
++    if (sub_phase_of >= 1)
++        reference = addclip20(reference, shifted >> 1, shifted & 1);
++
++    preshift = samp1 << 10;
++    select_nibble = nibble_cmp3 ? old_nibble : newnibble;
++    shift = (10 - select_nibble) & 15;
++
++    shifted = (preshift << 1) >> shift;
++
++    if (sub_phase_of >= 2)
++        reference = addclip20(reference, shifted >> 1, shifted & 1);
++
++    preshift = samp2 << 10;
++    select_nibble = nibble_cmp4 ? old_nibble : newnibble;
++    shift = (10 - select_nibble) & 15;
++
++    shifted = (preshift << 1) >> shift;
++
++    if (sub_phase_of >= 3)
++        reference = addclip20(reference, shifted >> 1, shifted & 1);
++
++    preshift = samp3 << 10;
++    select_nibble = nibble_cmp5 ? old_nibble : newnibble;
++    shift = (10 - select_nibble) & 15;
++
++    shifted = (preshift << 1) >> shift;
++
++    if (sub_phase_of >= 4)
++        reference = addclip20(reference, shifted >> 1, shifted & 1);
++
++    // The filter consumes the low 20 bits of the interpolated
++    // sum. Its three rounded tap contributions can be added before
++    // that sign extension. The independent DPCM reference above
++    // retains its per-add writeback semantics.
++    int test = sx20((int32_t)ram1[5]);
++
++    if (samp0 | samp1 | samp2)
++    {
++        const auto tap = [](int coefficient, int sample, int nibble)
++        {
++            // Coefficients are 0..4095, so coefficient*64 fits signed
++            // 20 bits. Retain the original truncation before rounding.
++            const int product = (coefficient * sample) >> 2;
++            const int shift = (10 - nibble) & 15;
++            return (product + ((1 << shift) >> 1)) >> shift;
++        };
++
++        test += tap(interp_lut[0][interp_ratio], samp0, nibble_cmp2 ? old_nibble : newnibble);
++        test += tap(interp_lut[1][interp_ratio], samp1, nibble_cmp3 ? old_nibble : newnibble);
++        test += tap(interp_lut[2][interp_ratio], samp2, nibble_cmp4 ? old_nibble : newnibble);
++    }
++
++    int reg1 = (int)ram1[1];
++    int reg3 = (int)ram1[3];
++    int reg2_6 = (ram2[6] >> 8) & 127;
++    int filter = ram2[11];
++    int v3;
++
++    if (pcm.mcu->is_mk1)
++    {
++        v3 = filter_mk1(ram1, filter, ram2[6], test);
++    }
++    else
++    {
++        // hack: use 32-bit math to avoid overflow
++        int mult1 = reg1 * (int8_t)(filter >> 8);         // 8
++        int mult2 = reg1 * (int8_t)((filter >> 1) & 127); // 9
++        int mult3 = reg1 * (int8_t)reg2_6;                // 10
++
++        int v2 = reg3 + (mult1 >> 6) + ((mult1 >> 5) & 1);   // 9
++        int v1 = v2 + (mult2 >> 13) + ((mult2 >> 12) & 1);   // 10
++        int subvar = v1 + (mult3 >> 6) + ((mult3 >> 5) & 1); // 11
++
++        ram1[3] = (uint32_t)v1;
++
++        int tests = test;
++        tests <<= 12;
++        tests >>= 12;
++
++        v3 = tests - subvar; // 12
++
++        int mult4 = v3 * (int8_t)(filter >> 8);
++        int mult5 = v3 * (int8_t)((filter >> 1) & 127);
++        int v4 = reg1 + (mult4 >> 6) + ((mult4 >> 5) & 1); // 14
++        int v5 = v4 + (mult5 >> 13) + ((mult5 >> 12) & 1); // 15
++
++        ram1[1] = (uint32_t)v5;
++    }
++
++    ram1[5] = (uint32_t)reference;
++
++    if (key && pcm.nfs)
++    {
++        ram2[7] &= ~0xf020;
++        ram2[7] |= (uint16_t)(((usenew || kon) ? newnibble : old_nibble) << 12);
++
++        // update key
++        ram2[7] |= (uint16_t)(key << 5);
++    }
++
++    return {v3, irq_flag};
++}
++
+ void PCM_Update(pcm_t& pcm, uint64_t cycles)
+ {
+     while (pcm.cycles < cycles)
+@@ -664,7 +1188,7 @@
+             const bool key = 1;
+             const bool active = okey && key;
+             int u = 0;
+-            calc_tv(pcm, 1, pcm.ram2[30][0], &pcm.ram2[30][9], active, &u);
++            calc_tv<1>(pcm, pcm.ram2[30][0], &pcm.ram2[30][9], active, &u);
+         }
+ 
+         {
+@@ -1096,326 +1620,34 @@
+             const bool key = (voice_active >> slot) & 1;
+ 
+             const bool active = okey && key;
+-            const bool kon = key && !okey;
+-
+-            // address generator
+-
+-            bool b15 = (ram2[8] & 0x8000) != 0; // 0
+-            const bool b6 = (ram2[7] & 0x40) != 0; // 1
+-            const bool b7 = (ram2[7] & 0x80) != 0; // 1
+-            int hiaddr = (ram2[7] >> 8) & 15; // 1
+-            int old_nibble = (ram2[7] >> 12) & 15; // 1
+-
+-            int address = (int)ram1[4]; // 0
+-            int address_end = (int)ram1[0]; // 1 or 2
+-            int address_loop = (int)ram1[2]; // 2 or 1
+-
+-            int cmp1 = b15 ? address_loop : address_end;
+-            int cmp2 = address;
+-            const bool nibble_cmp1 = (cmp1 & 0xffff0) == (cmp2 & 0xffff0); // 2
+-            bool irq_flag = 0;
+-
+-            // fixme:
+-            if (kon)
+-                irq_flag = ((cmp1 + address_loop) & 0x100000) != 0;
++
++            // A key-off slot clears its DPCM, filter and amplitude histories.
++            // Its filter envelope and effect returns are still observable.
++            // Slot 31 shares RAM with the summing stage, so preserve its order.
++            if (!key && pcm.nfs && slot != 31)
++            {
++                calc_tv<2>(pcm, ram2[5], &ram2[11], false, NULL);
++                mix_voice_output(pcm, slot, rcadd, rcadd2, 0, 0, 0, 0);
++                clear_voice_history(ram1, ram2, true);
++
++                continue;
++            }
++
++            VoiceSample wave;
++
++            if (active && pcm.nfs && pcm.mcu->romset == Romset::MK1 && !(ram2[7] & 0xc0) && !(ram2[8] & 0x8000) &&
++                (ram1[0] | ram1[2] | ram1[4]) < 0x100000u)
++            {
++                // The ordinary forward comparator tests the pre-step address.
++                wave.irq = ram1[2] != 0 && ram1[4] >= ram1[2];
++                wave.output = render_forward_mk1(pcm, ram1, ram2);
++            }
+             else
+-                irq_flag = ((address + ((-address_loop) & 0xfffff)) & 0x100000) != 0;
+-            irq_flag ^= b7;
+-
+-            int nibble_address = (!b6 && nibble_cmp1) ? address_loop : address; // 3
+-            const bool address_b4 = (nibble_address & 0x10) != 0;
+-            int wave_address = nibble_address >> 5;
+-            const bool xor2 = (address_b4 ^ b7);
+-            const bool check1 = xor2 && active;
+-            const bool xor1 = (b15 ^ !nibble_cmp1);
+-            const bool nibble_add = b6 ? check1 && xor1 : (!nibble_cmp1 && check1);
+-            const bool nibble_subtract = b6 && !xor1 && active && !xor2;
+-            if (b7)
+-                wave_address -= nibble_add - nibble_subtract;
+-            else
+-                wave_address += nibble_add - nibble_subtract;
+-            wave_address &= 0xfffff;
+-
+-            int newnibble = PCM_ReadROM(pcm, (uint32_t)((hiaddr << 20) | wave_address));
+-            const bool newnibble_sel = address_b4 ^ ((b6 || !nibble_cmp1) && okey);
+-            if (newnibble_sel)
+-                newnibble = (newnibble >> 4) & 15;
+-            else
+-                newnibble &= 15;
+-
+-            int sub_phase = (ram2[8] & 0x3fff); // 1
+-            int interp_ratio = (sub_phase >> 7) & 127;
+-            sub_phase += pcm.ram2[ram2[7] & 31][0]; // 5
+-            int sub_phase_of = (sub_phase >> 14) & 7;
+-            if (pcm.nfs)
+-            {
+-                ram2[8] &= ~0x3fff;
+-                ram2[8] |= sub_phase & 0x3fff;
+-            }
+-
+-
+-            // address 0
+-            int address_cnt = address;
+-            int samp0 = (int8_t)PCM_ReadROM(pcm, (uint32_t)((hiaddr << 20) | address_cnt)); // 18
+-
+-            cmp1 = address;
+-            cmp2 = address_cnt;
+-            const bool nibble_cmp2 = (cmp1 & 0xffff0) == (cmp2 & 0xffff0); // 8
+-            cmp1 = b15 ? address_loop : address_end;
+-            cmp2 = address_cnt;
+-            bool address_cmp = (cmp1 & 0xfffff) == (cmp2 & 0xfffff); // 9
+-
+-            int next_address = address_cnt; // 11
+-            bool usenew = !nibble_cmp2;
+-            bool next_b15 = b15;
+-
+-            cmp1 = (!b6 && address_cmp) ? address_loop : address_cnt;
+-            cmp2 = address_cnt;
+-            int address_cnt2 = (kon || (!b6 && address_cmp)) ? cmp1 : cmp2;
+-
+-            bool address_add = (!address_cmp && b6 && !b15) || (!address_cmp && !b6);
+-            bool address_sub = !address_cmp && b6 && b15;
+-            if (b7)
+-                address_cnt2 -= address_add - address_sub;
+-            else
+-                address_cnt2 += address_add - address_sub;
+-            address_cnt = address_cnt2 & 0xfffff; // 11
+-            b15 = b6 && (b15 ^ address_cmp); // 11
+-
+-            int samp1 = (int8_t)PCM_ReadROM(pcm, (uint32_t)((hiaddr << 20) | address_cnt)); // 20
+-
+-            cmp1 = address;
+-            cmp2 = address_cnt;
+-            const bool nibble_cmp3 = (cmp1 & 0xffff0) == (cmp2 & 0xffff0); // 12
+-            cmp1 = b15 ? address_loop : address_end;
+-            cmp2 = address_cnt;
+-            address_cmp = (cmp1 & 0xfffff) == (cmp2 & 0xfffff); // 13
+-
+-            if (sub_phase_of >= 1)
+-            {
+-                next_address = address_cnt; // 13
+-                usenew = !nibble_cmp3;
+-                next_b15 = b15;
+-            }
+-
+-            cmp1 = (!b6 && address_cmp) ? address_loop : address_cnt;
+-            cmp2 = address_cnt;
+-            address_cnt2 = (kon || (!b6 && address_cmp)) ? cmp1 : cmp2;
+-
+-            address_add = (!address_cmp && b6 && !b15) || (!address_cmp && !b6);
+-            address_sub = !address_cmp && b6 && b15;
+-            if (b7)
+-                address_cnt2 -= address_add - address_sub;
+-            else
+-                address_cnt2 += address_add - address_sub;
+-            address_cnt = address_cnt2 & 0xfffff; // 15
+-            b15 = b6 && (b15 ^ address_cmp); // 15
+-
+-            int samp2 = (int8_t)PCM_ReadROM(pcm, (uint32_t)((hiaddr << 20) | address_cnt)); // 1
+-
+-            cmp1 = address;
+-            cmp2 = address_cnt;
+-            const bool nibble_cmp4 = (cmp1 & 0xffff0) == (cmp2 & 0xffff0); // 16
+-            cmp1 = b15 ? address_loop : address_end;
+-            cmp2 = address_cnt;
+-            address_cmp = (cmp1 & 0xfffff) == (cmp2 & 0xfffff); // 17
+-
+-            if (sub_phase_of >= 2)
+-            {
+-                next_address = address_cnt; // 17
+-                usenew = !nibble_cmp4;
+-                next_b15 = b15;
+-            }
+-
+-            cmp1 = (!b6 && address_cmp) ? address_loop : address_cnt;
+-            cmp2 = address_cnt;
+-            address_cnt2 = (kon || (!b6 && address_cmp)) ? cmp1 : cmp2;
+-
+-            address_add = (!address_cmp && b6 && !b15) || (!address_cmp && !b6);
+-            address_sub = !address_cmp && b6 && b15;
+-            if (b7)
+-                address_cnt2 -= address_add - address_sub;
+-            else
+-                address_cnt2 += address_add - address_sub;
+-            address_cnt = address_cnt2 & 0xfffff; // 19
+-            b15 = b6 && (b15 ^ address_cmp); // 19
+-
+-            int samp3 = (int8_t)PCM_ReadROM(pcm, (uint32_t)((hiaddr << 20) | address_cnt)); // 5
+-
+-            cmp1 = address;
+-            cmp2 = address_cnt;
+-            const bool nibble_cmp5 = (cmp1 & 0xffff0) == (cmp2 & 0xffff0); // 20
+-            cmp1 = b15 ? address_loop : address_end;
+-            cmp2 = address_cnt;
+-            address_cmp = (cmp1 & 0xfffff) == (cmp2 & 0xfffff); // 21
+-
+-            if (sub_phase_of >= 3)
+-            {
+-                next_address = address_cnt; // 21
+-                usenew = !nibble_cmp5;
+-                next_b15 = b15;
+-            }
+-
+-            cmp1 = (!b6 && address_cmp) ? address_loop : address_cnt;
+-            cmp2 = address_cnt;
+-            address_cnt2 = (kon || (!b6 && address_cmp)) ? cmp1 : cmp2;
+-
+-            address_add = (!address_cmp && b6 && !b15) || (!address_cmp && !b6);
+-            address_sub = !address_cmp && b6 && b15;
+-            if (b7)
+-                address_cnt2 -= address_add - address_sub;
+-            else
+-                address_cnt2 += address_add - address_sub;
+-            address_cnt = address_cnt2 & 0xfffff; // 23
+-            // b15 = b6 && (b15 ^ address_cmp); // 23
+-
+-            cmp1 = address;
+-            cmp2 = address_cnt;
+-            const bool nibble_cmp6 = (cmp1 & 0xffff0) == (cmp2 & 0xffff0); // 24
+-
+-            if (sub_phase_of >= 4)
+-            {
+-                next_address = address_cnt; // 1
+-                usenew = !nibble_cmp6;
+-                // b15 is not updated?
+-            }
+-
+-            if (active && pcm.nfs)
+-                ram1[4] = (uint32_t)next_address;
+-
+-            if (pcm.nfs)
+-            {
+-                ram2[8] &= ~0x8000;
+-                ram2[8] |= (uint16_t)(next_b15 << 15);
+-            }
+-
+-            // dpcm
+-
+-            // 18
+-            int reference = (int)ram1[5];
+-
+-            // 19
+-            int preshift = samp0 << 10;
+-            int select_nibble = nibble_cmp2 ? old_nibble : newnibble;
+-            int shift = (10 - select_nibble) & 15;
+-
+-            int shifted = (preshift << 1) >> shift;
+-
+-            if (sub_phase_of >= 1)
+-                reference = addclip20(reference, shifted >> 1, shifted & 1);
+-
+-            preshift = samp1 << 10;
+-            select_nibble = nibble_cmp3 ? old_nibble : newnibble;
+-            shift = (10 - select_nibble) & 15;
+-
+-            shifted = (preshift << 1) >> shift;
+-
+-            if (sub_phase_of >= 2)
+-                reference = addclip20(reference, shifted >> 1, shifted & 1);
+-
+-            preshift = samp2 << 10;
+-            select_nibble = nibble_cmp4 ? old_nibble : newnibble;
+-            shift = (10 - select_nibble) & 15;
+-
+-            shifted = (preshift << 1) >> shift;
+-
+-            if (sub_phase_of >= 3)
+-                reference = addclip20(reference, shifted >> 1, shifted & 1);
+-
+-            preshift = samp3 << 10;
+-            select_nibble = nibble_cmp5 ? old_nibble : newnibble;
+-            shift = (10 - select_nibble) & 15;
+-
+-            shifted = (preshift << 1) >> shift;
+-
+-            if (sub_phase_of >= 4)
+-                reference = addclip20(reference, shifted >> 1, shifted & 1);
+-
+-            // interpolation
+-
+-            int test = (int)ram1[5];
+-
+-            int step0 = multi(interp_lut[0][interp_ratio] << 6, (int8_t)samp0) >> 8;
+-            select_nibble = nibble_cmp2 ? old_nibble : newnibble;
+-            shift = (10 - select_nibble) & 15;
+-            step0 =  (step0 << 1) >> shift;
+-
+-            test = addclip20(test, step0 >> 1, step0 & 1);
+-
+-
+-            int step1 = multi(interp_lut[1][interp_ratio] << 6, (int8_t)samp1) >> 8;
+-            select_nibble = nibble_cmp3 ? old_nibble : newnibble;
+-            shift = (10 - select_nibble) & 15;
+-            step1 = (step1 << 1) >> shift;
+-
+-            test = addclip20(test, step1 >> 1, step1 & 1);
+-
+-            int step2 = multi(interp_lut[2][interp_ratio] << 6, (int8_t)samp2) >> 8;
+-            select_nibble = nibble_cmp4 ? old_nibble : newnibble;
+-            shift = (10 - select_nibble) & 15;
+-            step2 = (step2 << 1) >> shift;
+-
+-            int reg1 = (int)ram1[1];
+-            int reg3 = (int)ram1[3];
+-            int reg2_6 = (ram2[6] >> 8) & 127;
+-
+-            test = addclip20(test, step2 >> 1, step2 & 1);
+-
+-            int filter = ram2[11];
+-            int v3;
+-
+-            if (pcm.mcu->is_mk1)
+-            {
+-                int mult1 = multi(reg1, (int8_t)(filter >> 8)); // 8
+-                int mult2 = multi(reg1, (int8_t)((filter >> 1) & 127)); // 9
+-                int mult3 = multi(reg1, (int8_t)reg2_6); // 10
+-
+-                int v2 = addclip20(reg3, mult1 >> 6, (mult1 >> 5) & 1); // 9
+-                int v1 = addclip20(v2, mult2 >> 13, (mult2 >> 12) & 1); // 10
+-                int subvar = addclip20(v1, (mult3 >> 6), (mult3 >> 5) & 1); // 11
+-
+-                ram1[3] = (uint32_t)v1;
+-
+-                v3 = addclip20(test, subvar ^ 0xfffff, 1); // 12
+-
+-                int mult4 = multi(v3, (int8_t)(filter >> 8));
+-                int mult5 = multi(v3, (int8_t)((filter >> 1) & 127));
+-                int v4 = addclip20(reg1, mult4 >> 6, (mult4 >> 5) & 1); // 14
+-                int v5 = addclip20(v4, mult5 >> 13, (mult5 >> 12) & 1); // 15
+-
+-                ram1[1] = (uint32_t)v5;
+-            }
+-            else
+-            {
+-                // hack: use 32-bit math to avoid overflow
+-                int mult1 = reg1 * (int8_t)(filter >> 8); // 8
+-                int mult2 = reg1 * (int8_t)((filter >> 1) & 127); // 9
+-                int mult3 = reg1 * (int8_t)reg2_6; // 10
+-
+-                int v2 = reg3 + (mult1 >> 6) + ((mult1 >> 5) & 1); // 9
+-                int v1 = v2 + (mult2 >> 13) + ((mult2 >> 12) & 1); // 10
+-                int subvar = v1 + (mult3 >> 6) + ((mult3 >> 5) & 1); // 11
+-
+-                ram1[3] = (uint32_t)v1;
+-
+-                int tests = test;
+-                tests <<= 12;
+-                tests >>= 12;
+-
+-                v3 = tests - subvar; // 12
+-
+-                int mult4 = v3 * (int8_t)(filter >> 8);
+-                int mult5 = v3 * (int8_t)((filter >> 1) & 127);
+-                int v4 = reg1 + (mult4 >> 6) + ((mult4 >> 5) & 1); // 14
+-                int v5 = v4 + (mult5 >> 13) + ((mult5 >> 12) & 1); // 15
+-
+-                ram1[1] = (uint32_t)v5;
+-            }
+-
+-
+-            ram1[5] = (uint32_t)reference;
+-
+-            if (active && (ram2[6] & 1) != 0 && (ram2[8] & 0x4000) == 0 && !pcm.irq_assert && irq_flag)
++            {
++                wave = render_general_voice(pcm, ram1, ram2, key, okey);
++            }
++
++            if (active && (ram2[6] & 1) != 0 && (ram2[8] & 0x4000) == 0 && !pcm.irq_assert && wave.irq)
+             {
+                 //fprintf(stderr, "irq voice %i\n", slot);
+                 if (pcm.nfs)
+@@ -1431,122 +1663,46 @@
+             int volmul1 = 0;
+             int volmul2 = 0;
+ 
+-            calc_tv(pcm, 0, ram2[3], &ram2[9], active, &volmul1);
+-            calc_tv(pcm, 1, ram2[4], &ram2[10], active, &volmul2);
+-            calc_tv(pcm, 2, ram2[5], &ram2[11], active, NULL);
++            calc_tv<0>(pcm, ram2[3], &ram2[9], active, &volmul1);
++            calc_tv<1>(pcm, ram2[4], &ram2[10], active, &volmul2);
++            calc_tv<2>(pcm, ram2[5], &ram2[11], active, NULL);
+ 
+             // if (volmul1 && volmul2)
+             //     volmul1 += 0;
+ 
+-            int sample = (ram2[6] & 2) == 0 ? (int)ram1[3] : v3;
+-            //sample = test;
+-
+-            int multiv1 = multi(sample, (int8_t)(volmul1 >> 8));
+-            int multiv2 = multi(sample, (int8_t)((volmul1 >> 1) & 127));
+-
+-            int sample2 = addclip20(multiv1 >> 6, multiv2 >> 13, ((multiv2 >> 12) | (multiv1 >> 5)) & 1);
+-
+-            int multiv3 = multi(sample2, (int8_t)(volmul2 >> 8));
+-            int multiv4 = multi(sample2, (int8_t)((volmul2 >> 1) & 127));
+-
+-            int sample3 = addclip20(multiv3 >> 6, multiv4 >> 13, ((multiv4 >> 12) | (multiv3 >> 5)) & 1);
+-
+-            int pan = active ? ram2[1] : 0;
+-            int rc = active ? ram2[2] : 0;
+-
+-            int sampl = multi(sample3, (int8_t)((pan >> 8) & 255));
+-            int sampr = multi(sample3, (int8_t)((pan >> 0) & 255));
+-
+-            int rc0 = multi(sample3, (int8_t)((rc >> 8) & 255)) >> 5; // reverb
+-            int rc1 = multi(sample3, (int8_t)((rc >> 0) & 255)) >> 5; // chorus
+-            
+-            // mix reverb/chorus?
+-            int slot2 = (slot == pcm.config.reg_slots - 1) ? 31 : slot + 1;
+-            switch (slot2)
+-            {
+-                // 17, 18 - reverb
+-
+-                case 17:
+-                    pcm.ram1[31][1] = (uint32_t)addclip20((int32_t)pcm.ram1[31][1], rcadd[0] >> 1, rcadd[0] & 1);
+-                    break;
+-                case 18:
+-                    pcm.ram1[31][3] = (uint32_t)addclip20((int32_t)pcm.ram1[31][3], rcadd[1] >> 1, rcadd[1] & 1);
+-                    break;
+-                case 21:
+-                    pcm.ram1[31][1] = (uint32_t)addclip20((int32_t)pcm.ram1[31][1], rcadd[2] >> 1, rcadd[2] & 1);
+-                    break;
+-                case 22:
+-                    pcm.ram1[31][3] = (uint32_t)addclip20((int32_t)pcm.ram1[31][3], rcadd[3] >> 1, rcadd[3] & 1);
+-                    break;
+-                case 23:
+-                    pcm.ram1[31][1] = (uint32_t)addclip20((int32_t)pcm.ram1[31][1], rcadd[4] >> 1, rcadd[4] & 1);
+-                    break;
+-                case 31:
+-                    pcm.ram1[31][3] = (uint32_t)addclip20((int32_t)pcm.ram1[31][3], rcadd[5] >> 1, rcadd[5] & 1);
+-                    break;
+-            }
+-
+-            int32_t suml = addclip20((int32_t)pcm.ram1[31][1], sampl >> 6, (sampl >> 5) & 1);
+-            int32_t sumr = addclip20((int32_t)pcm.ram1[31][3], sampr >> 6, (sampr >> 5) & 1);
+-
+-            switch (slot2)
+-            {
+-                case 17:
+-                    pcm.rcsum[1] = addclip20(pcm.rcsum[1], rcadd2[0] >> 1, rcadd2[0] & 1);
+-                    break;
+-                case 18:
+-                    pcm.rcsum[1] = addclip20(pcm.rcsum[1], rcadd2[1] >> 1, rcadd2[1] & 1);
+-                    break;
+-                case 21:
+-                    pcm.rcsum[0] = addclip20(pcm.rcsum[0], rcadd2[2] >> 1, rcadd2[2] & 1);
+-                    break;
+-                case 22:
+-                    pcm.rcsum[1] = addclip20(pcm.rcsum[1], rcadd2[3] >> 1, rcadd2[3] & 1);
+-                    break;
+-                case 23:
+-                    pcm.rcsum[0] = addclip20(pcm.rcsum[0], rcadd2[4] >> 1, rcadd2[4] & 1);
+-                    break;
+-                case 31:
+-                    pcm.rcsum[1] = addclip20(pcm.rcsum[1], rcadd2[5] >> 1, rcadd2[5] & 1);
+-                    break;
+-            }
+-
+-            pcm.rcsum[0] = addclip20(pcm.rcsum[0], rc0 >> 1, rc0 & 1);
+-            pcm.rcsum[1] = addclip20(pcm.rcsum[1], rc1 >> 1, rc1 & 1);
+-
+-            if (slot != pcm.config.reg_slots - 1)
+-            {
+-                pcm.ram1[31][1] = (uint32_t)suml;
+-                pcm.ram1[31][3] = (uint32_t)sumr;
++            if (active && volmul1 && volmul2)
++            {
++                int sample = (ram2[6] & 2) == 0 ? (int)ram1[3] : wave.output;
++                //sample = test;
++
++                int multiv1 = multi(sample, (int8_t)(volmul1 >> 8));
++                int multiv2 = multi(sample, (int8_t)((volmul1 >> 1) & 127));
++
++                int sample2 = addclip20(multiv1 >> 6, multiv2 >> 13, ((multiv2 >> 12) | (multiv1 >> 5)) & 1);
++
++                int multiv3 = multi(sample2, (int8_t)(volmul2 >> 8));
++                int multiv4 = multi(sample2, (int8_t)((volmul2 >> 1) & 127));
++
++                int sample3 = addclip20(multiv3 >> 6, multiv4 >> 13, ((multiv4 >> 12) | (multiv3 >> 5)) & 1);
++
++                int pan = ram2[1];
++                int rc = ram2[2];
++
++                int sampl = multi(sample3, (int8_t)((pan >> 8) & 255));
++                int sampr = multi(sample3, (int8_t)((pan >> 0) & 255));
++
++                int rc0 = multi(sample3, (int8_t)((rc >> 8) & 255)) >> 5; // reverb
++                int rc1 = multi(sample3, (int8_t)((rc >> 0) & 255)) >> 5; // chorus
++
++                mix_voice_output(pcm, slot, rcadd, rcadd2, sampl, sampr, rc0, rc1);
+             }
+             else
+             {
+-                pcm.accum_l = suml;
+-                pcm.accum_r = sumr;
+-            }
+-
+-            if (key && pcm.nfs)
+-            {
+-                ram2[7] &= ~0xf020;
+-                ram2[7] |= (uint16_t)(((usenew || kon) ? newnibble : old_nibble) << 12);
+-
+-                // update key
+-                ram2[7] |= (uint16_t)(key << 5);
++                mix_voice_output(pcm, slot, rcadd, rcadd2, 0, 0, 0, 0);
+             }
+ 
+             if (!active)
+-            {
+-                if (pcm.nfs)
+-                {
+-                    ram1[1] = 0;
+-                    ram1[3] = 0;
+-                    ram1[5] = 0;
+-                }
+-
+-                ram2[8] = 0;
+-                ram2[9] = 0;
+-                ram2[10] = 0;
+-            }
++                clear_voice_history(ram1, ram2, pcm.nfs);
+         }
+ 
+         if (pcm.nfs)

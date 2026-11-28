@@ -14,3 +14,17 @@ __pycache__/
 /.compile-commands/
 /qemu
 AGENT.md
+
+*.[Ww][Aa][Dd]
+*.[Rr][Oo][Mm]
+[Ss][Cc]55_*[Rr][Oo][Mm][123].[Bb][Ii][Nn]
+*[Ss][Cc]*55*.[Rr][Aa][Rr]
+*[Ss][Cc]*55*.[Zz][Ii][Pp]
+*[Ss][Cc]*55*.7[Zz]
+[Dd][Oo][Oo][Mm]*[Ww][Aa][Dd]*.[Rr][Aa][Rr]
+[Dd][Oo][Oo][Mm]*[Ww][Aa][Dd]*.[Zz][Ii][Pp]
+[Dd][Oo][Oo][Mm]*[Ww][Aa][Dd]*.7[Zz]
+*.[Pp][Cc][Mm]
+*.[Ss]16[Ll][Ee]
+[Ee]1[Mm]1*.[Ww][Aa][Vv]
+ramdisk.img

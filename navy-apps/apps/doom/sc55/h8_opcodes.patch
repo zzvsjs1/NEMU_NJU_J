@@ -1,0 +1,24 @@
+--- mcu_opcodes.cpp
++++ mcu_opcodes.cpp
+@@ -16,6 +16,7 @@
+  * GNU General Public License for more details.
+  *
+  */
++// Navy Doom adaptation (2026-11-28): route H8 operand reads through the guest memory fast path.
+ #include "mcu_opcodes.h"
+ #include "mcu.h"
+ #include "mcu_interrupt.h"
+@@ -516,9 +517,11 @@
+             {
+                 MCU_Interrupt_Exception(mcu, EXCEPTION_SOURCE_ADDRESS_ERROR);
+             }
+-            return MCU_Read16(mcu, MCU_GetAddress(mcu.operand_ep, mcu.operand_ea));
++
++            return Navy_OperandMemoryRead<true>(mcu, mcu.operand_ep, mcu.operand_ea);
++
+         case MCU_Operand_Size::BYTE:
+-            return MCU_Read(mcu, MCU_GetAddress(mcu.operand_ep, mcu.operand_ea));
++            return Navy_OperandMemoryRead<false>(mcu, mcu.operand_ep, mcu.operand_ea);
+         }
+         break;
+     case GENERAL_IMMEDIATE:

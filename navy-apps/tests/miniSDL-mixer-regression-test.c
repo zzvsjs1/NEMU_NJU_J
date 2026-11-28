@@ -376,6 +376,40 @@ static void test_free_chunk_respects_allocated_and_reports_finished_channel(void
     Mix_CloseAudio();
 }
 
+static void write_hook_music(void *userdata, Uint8 *stream, int len)
+{
+    for (int i = 0; i < len; i++)
+    {
+        CHECK(stream[i] == 128);
+        stream[i] = *(Uint8 *)userdata;
+    }
+}
+
+static void test_music_hook_mixes_before_effects(void)
+{
+    Uint8 stream[2] = {0};
+    Uint8 music_sample = 139;
+    Mix_Chunk *chunk = make_test_chunk(1);
+    put_u16le(chunk->abuf, 256);
+    put_u16le(chunk->abuf + 2, 512);
+
+    CHECK(Mix_OpenAudio(22050, AUDIO_U8, 1, 64) == 0);
+    CHECK(Mix_PlayChannel(0, chunk, -1) == 0);
+
+    Mix_HookMusic(write_hook_music, &music_sample);
+    mixer_callback(NULL, stream, sizeof(stream));
+
+    CHECK(stream[0] == 140 && stream[1] == 141);
+
+    Mix_HookMusic(NULL, NULL);
+    mixer_callback(NULL, stream, sizeof(stream));
+
+    CHECK(stream[0] == 129 && stream[1] == 130);
+
+    Mix_FreeChunk(chunk);
+    Mix_CloseAudio();
+}
+
 static void test_music_replacement_clears_previous_music(void)
 {
     Mix_Music *first = Mix_LoadMUS("navy-apps/fsimg/share/music/rhythm/empty.ogg");
@@ -509,6 +543,7 @@ typedef struct
 } TestCase;
 
 static const TestCase tests[] = {
+    {"music-hook", test_music_hook_mixes_before_effects},
     {"muted-channel", test_muted_channel_stays_muted_on_play},
     {"replace-channel", test_specific_channel_replacement_finishes_old_channel},
     {"free-chunk", test_free_chunk_respects_allocated_and_reports_finished_channel},

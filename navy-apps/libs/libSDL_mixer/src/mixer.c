@@ -56,6 +56,8 @@ static void (*channel_finished_hook)(int channel) = NULL;
 
 static Mix_Music *current_music = NULL;
 static int music_volume = MIX_MAX_VOLUME;
+static void (*music_hook)(void *, Uint8 *, int) = NULL;
+static void *music_hook_userdata = NULL;
 static void (*music_finished_hook)(void) = NULL;
 
 static char mixer_error[128] = "";
@@ -482,12 +484,25 @@ static void mixer_callback(void *userdata, uint8_t *stream, int len)
      */
     memset(stream, device.format == AUDIO_U8 ? 128 : 0, len);
 
+    /* Select the music source once per block. Effects mix on top of either
+     * source, even if a completion callback changes the hook mid-block. */
+    const int use_builtin_music = music_hook == NULL;
+
+    if (!use_builtin_music)
+    {
+        music_hook(music_hook_userdata, stream, len);
+    }
+
     int frames = len / frame_bytes;
 
     for (int i = 0; i < frames; i++)
     {
         uint8_t *frame = stream + i * frame_bytes;
-        mix_music_frame(frame);
+
+        if (use_builtin_music)
+        {
+            mix_music_frame(frame);
+        }
 
         for (int c = 0; c < mix_channel_count; c++)
         {
@@ -1016,6 +1031,9 @@ void Mix_CloseAudio()
         return;
 
     SDL_LockAudio();
+    music_hook = NULL;
+    music_hook_userdata = NULL;
+
     finish_music(0);
     stop_all_channels(0);
     SDL_UnlockAudio();
@@ -1523,6 +1541,14 @@ int Mix_HaltMusic()
     finish_music(1);
     SDL_UnlockAudio();
     return 0;
+}
+
+void Mix_HookMusic(void (*mix_func)(void *, Uint8 *, int), void *userdata)
+{
+    SDL_LockAudio();
+    music_hook = mix_func;
+    music_hook_userdata = mix_func != NULL ? userdata : NULL;
+    SDL_UnlockAudio();
 }
 
 void Mix_HookMusicFinished(void (*music_finished)())

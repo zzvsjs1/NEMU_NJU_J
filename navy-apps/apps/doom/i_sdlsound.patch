@@ -1,0 +1,490 @@
+--- a/i_sdlsound.c
++++ b/i_sdlsound.c
+@@ -13,6 +13,9 @@
+ // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ // GNU General Public License for more details.
+ //
++// Modified for Navy on 2026-11-28 to resample DMX sound effects and
++// adapt the sound cache to the Navy SDL mixer.
++//
+ // DESCRIPTION:
+ //	System interface for sound.
+ //
+@@ -41,8 +44,8 @@
+ #include "z_zone.h"
+ 
+ #include "doomtype.h"
++#include "tables.h"
+ 
+-#define LOW_PASS_FILTER 1
+ //#define DEBUG_DUMP_WAVS
+ #define NUM_CHANNELS 16
+ 
+@@ -77,7 +80,7 @@
+ 
+ static allocated_sound_t *allocated_sounds_head = NULL;
+ static allocated_sound_t *allocated_sounds_tail = NULL;
+-static int allocated_sounds_size = 0;
++static size_t allocated_sounds_size = 0;
+ 
+ int use_libsamplerate = 0;
+ 
+@@ -188,7 +191,7 @@
+     // Keep freeing sound effects that aren't currently being played,
+     // until there is enough space for the new sound.
+ 
+-    while (allocated_sounds_size + len > snd_cachesize)
++    while (allocated_sounds_size > (size_t)snd_cachesize || len > (size_t)snd_cachesize - allocated_sounds_size)
+     {
+         // Free a sound.  If there is nothing more to free, stop.
+ 
+@@ -230,7 +233,12 @@
+ 
+     snd->chunk.abuf = (byte *) (snd + 1);
+     snd->chunk.alen = len;
+-    snd->chunk.allocated = 1;
++
++    // The cache owns the PCM inline after its header.
++    snd->chunk.allocated = 0;
++    snd->chunk.frequency = mixer_freq;
++    snd->chunk.format = mixer_format;
++    snd->chunk.channels = mixer_channels;
+     snd->chunk.volume = MIX_MAX_VOLUME;
+ 
+     snd->sfxinfo = sfxinfo;
+@@ -446,35 +454,6 @@
+ 
+ #endif
+ 
+-static boolean ConvertibleRatio(int freq1, int freq2)
+-{
+-    int ratio;
+-
+-    if (freq1 > freq2)
+-    {
+-        return ConvertibleRatio(freq2, freq1);
+-    }
+-    else if ((freq2 % freq1) != 0)
+-    {
+-        // Not in a direct ratio
+-
+-        return false;
+-    }
+-    else
+-    {
+-        // Check the ratio is a power of 2
+-
+-        ratio = freq2 / freq1;
+-
+-        while ((ratio & 1) == 0)
+-        {
+-            ratio = ratio >> 1;
+-        }
+-
+-        return ratio == 1;
+-    }
+-}
+-
+ #ifdef DEBUG_DUMP_WAVS
+ 
+ // Debug code to dump resampled sound effects to WAV files for analysis.
+@@ -491,7 +470,7 @@
+     // Header
+ 
+     fwrite("RIFF", 1, 4, wav);
+-    i = LONG(36 + samplerate);
++    i = LONG(36 + length);
+     fwrite(&i, 4, 1, wav);
+     fwrite("WAVE", 1, 4, wav);
+ 
+@@ -525,174 +504,169 @@
+ 
+ #endif
+ 
+-// Generic sound expansion function for any sample rate.
+-// Returns number of clipped samples (always 0).
+-
+-static boolean ExpandSoundData_SDL(sfxinfo_t *sfxinfo,
+-                                   byte *data,
+-                                   int samplerate,
+-                                   int length)
+-{
+-    SDL_AudioCVT convertor;
+-    Mix_Chunk *chunk;
+-    uint32_t expanded_length;
+- 
+-    // Calculate the length of the expanded version of the sample.    
+-
+-    expanded_length = (uint32_t) ((((uint64_t) length) * mixer_freq) / samplerate);
++// The FIR coefficients depend only on the two rates. Share them between
++// effects, and cache the converted samples using Doom's existing sound cache.
++#define FIR_TAPS 32
++#define FIR_PHASES 64
++#define FIR_SCALE 16384
+ 
+-    // Double up twice: 8 -> 16 bit and mono -> stereo
++static int16_t fir[FIR_PHASES][FIR_TAPS];
++static int fir_input_rate, fir_output_rate;
+ 
+-    expanded_length *= 4;
++static double SinPi(double x)
++{
++    // Doom's sine table samples the centre of each angular interval.
++    double position = x * (FINEANGLES / 2) - 0.5;
++    int lower = (int)position;
++
++    if (lower > position)
++        --lower;
+ 
+-    // Allocate a chunk in which to expand the sound
++    double fraction = position - lower;
++    int a = finesine[lower & FINEMASK];
++    int b = finesine[(lower + 1) & FINEMASK];
++
++    return (a + fraction * (b - a)) / FRACUNIT;
++}
+ 
+-    chunk = AllocateSound(sfxinfo, expanded_length);
++static void PrepareFilter(int source_rate, int output_rate)
++{
++    if (source_rate == fir_input_rate && output_rate == fir_output_rate)
++        return;
+ 
+-    if (chunk == NULL)
++    // Limit the bandwidth to the lower Nyquist frequency. The Blackman
++    // window tapers the finite sinc kernel to zero at both ends.
++    double cutoff = output_rate < source_rate ? (double)output_rate / source_rate : 1.0;
++
++    for (int phase = 0; phase < FIR_PHASES; ++phase)
+     {
+-        return false;
++        double weights[FIR_TAPS], sum = 0;
++
++        for (int tap = 0; tap < FIR_TAPS; ++tap)
++        {
++            double x = tap - (FIR_TAPS / 2 - 1) - (double)phase / FIR_PHASES;
++            double window = 0.42 + 0.5 * SinPi(0.5 + 2 * x / FIR_TAPS) + 0.08 * SinPi(0.5 + 4 * x / FIR_TAPS);
++            double sinc = x == 0 ? cutoff : SinPi(cutoff * x) / (3.141592653589793 * x);
++            weights[tap] = window * sinc;
++            sum += weights[tap];
++        }
++
++        // Make the integer response to a constant input exactly unity.
++        int total = 0;
++
++        for (int tap = 0; tap < FIR_TAPS; ++tap)
++        {
++            double scaled = weights[tap] * FIR_SCALE / sum;
++            fir[phase][tap] = (int)(scaled + (scaled < 0 ? -0.5 : 0.5));
++            total += fir[phase][tap];
++        }
++
++        fir[phase][FIR_TAPS / 2 - 1] += FIR_SCALE - total;
+     }
++
++    fir_input_rate = source_rate;
++    fir_output_rate = output_rate;
++}
+ 
+-    // If we can, use the standard / optimized SDL conversion routines.
+-        Sint16 *expanded = (Sint16 *) chunk->abuf;
+-        int expand_ratio;
+-        int i;
++static boolean ExpandSoundData_SDL(sfxinfo_t *sfxinfo, byte *data, int samplerate, int length)
++{
++    if (samplerate <= 0 || mixer_freq <= 0 || length <= 0)
++        return false;
+ 
+-        // Generic expansion if conversion does not work:
+-        //
+-        // SDL's audio conversion only works for rate conversions that are
+-        // powers of 2; if the two formats are not in a direct power of 2
+-        // ratio, do this naive conversion instead.
++    uint64_t frames = ((uint64_t)length * mixer_freq + samplerate - 1) / samplerate;
++    if (frames > UINT32_MAX / 4 || frames > (SIZE_MAX - sizeof(allocated_sound_t)) / 4)
++        return false;
+ 
+-        // number of samples in the converted sound
++    Mix_Chunk *chunk = AllocateSound(sfxinfo, (size_t)frames * 4);
++    if (chunk == NULL)
++        return false;
+ 
+-        expanded_length = ((uint64_t) length * mixer_freq) / samplerate;
+-        expand_ratio = (length << 8) / expanded_length;
++    if (samplerate != mixer_freq)
++        PrepareFilter(samplerate, mixer_freq);
+ 
+-        for (i=0; i<expanded_length; ++i)
++    int16_t *output = (int16_t *)chunk->abuf;
++    uint64_t position = 0;
++
++    for (uint32_t frame = 0; frame < frames; ++frame, position += samplerate)
++    {
++        // Keep the timebase exact even for long effects at non-integer ratios.
++        int source = position / mixer_freq;
++        int phase = ((position % mixer_freq) * FIR_PHASES + mixer_freq / 2) / mixer_freq;
++
++        if (phase == FIR_PHASES)
+         {
+-            Sint16 sample;
+-            int src;
+-
+-            src = (i * expand_ratio) >> 8;
+-
+-            sample = data[src] | (data[src] << 8);
+-            sample -= 32768;
+-
+-            // expand 8->16 bits, mono->stereo
+-
+-            expanded[i * 2] = expanded[i * 2 + 1] = sample;
++            phase = 0;
++            ++source;
+         }
+ 
+-#ifdef LOW_PASS_FILTER
+-        // Perform a low-pass filter on the upscaled sound to filter
+-        // out high-frequency noise from the conversion process.
+-
++        int sample;
++        if (phase == 0 && samplerate <= mixer_freq)
+         {
+-            float rc, dt, alpha;
+-
+-            // Low-pass filter for cutoff frequency f:
+-            //
+-            // For sampling rate r, dt = 1 / r
+-            // rc = 1 / 2*pi*f
+-            // alpha = dt / (rc + dt)
+-
+-            // Filter to the half sample rate of the original sound effect
+-            // (maximum frequency, by nyquist)
+-
+-            dt = 1.0f / mixer_freq;
+-            rc = 1.0f / (3.14f * samplerate);
+-            alpha = dt / (rc + dt);
+-
+-            // Both channels are processed in parallel, hence [i-2]:
+-
+-            for (i=2; i<expanded_length * 2; ++i)
++            sample = ((int)data[source < length ? source : length - 1] - 128) * 256;
++        }
++        else
++        {
++            int sum = 0;
++
++            for (int tap = 0; tap < FIR_TAPS; ++tap)
+             {
+-                expanded[i] = (Sint16) (alpha * expanded[i]
+-                                      + (1 - alpha) * expanded[i-2]);
++                int index = source + tap - (FIR_TAPS / 2 - 1);
++                if (index < 0)
++                    index = 0;
++                else if (index >= length)
++                    index = length - 1;
++
++                sum += ((int)data[index] - 128) * fir[phase][tap];
+             }
++
++            sample = sum / (FIR_SCALE / 256);
++            if (sample < INT16_MIN)
++                sample = INT16_MIN;
++            else if (sample > INT16_MAX)
++                sample = INT16_MAX;
+         }
+-#endif /* #ifdef LOW_PASS_FILTER */
+-
++
++        *output++ = sample;
++        *output++ = sample;
++    }
++
+     return true;
+ }
+ 
+-// Load and convert a sound effect
+-// Returns true if successful
+-
+ static boolean CacheSFX(sfxinfo_t *sfxinfo)
+ {
+-    int lumpnum;
+-    unsigned int lumplen;
+-    int samplerate;
+-    unsigned int length;
+-    byte *data;
+-
+-    // need to load the sound
+-
+-    lumpnum = sfxinfo->lumpnum;
+-    data = W_CacheLumpNum(lumpnum, PU_STATIC);
+-    lumplen = W_LumpLength(lumpnum);
+-
+-    // Check the header, and ensure this is a valid sound
+-
+-    if (lumplen < 8
+-     || data[0] != 0x03 || data[1] != 0x00)
+-    {
+-        // Invalid sound
+-
++    int lumpnum = sfxinfo->lumpnum;
++    int lumplen = W_LumpLength(lumpnum);
++
++    if (lumplen < 8)
+         return false;
+-    }
+-
+-    // 16 bit sample rate field, 32 bit length field
+-
+-    samplerate = (data[3] << 8) | data[2];
+-    length = (data[7] << 24) | (data[6] << 16) | (data[5] << 8) | data[4];
+-
+-    // If the header specifies that the length of the sound is greater than
+-    // the length of the lump itself, this is an invalid sound lump
+ 
+-    // We also discard sound lumps that are less than 49 samples long,
+-    // as this is how DMX behaves - although the actual cut-off length
+-    // seems to vary slightly depending on the sample rate.  This needs
+-    // further investigation to better understand the correct
+-    // behavior.
+-
+-    if (length > lumplen - 8 || length <= 48)
++    byte *data = W_CacheLumpNum(lumpnum, PU_STATIC);
++    int samplerate = data[2] | (data[3] << 8);
++    uint32_t length = data[4] | (data[5] << 8) | (data[6] << 16) | ((uint32_t)data[7] << 24);
++    boolean ok = false;
++
++    // DMX format 3 counts both 16-byte padding regions in the length.
++    // Vanilla DMX skips those regions and ignores lumps of 48 samples or less.
++    if (data[0] == 3 && data[1] == 0 && samplerate > 0 && length > 48 && length <= (uint32_t)lumplen - 8)
+     {
+-        return false;
+-    }
+-
+-    // The DMX sound library seems to skip the first 16 and last 16
+-    // bytes of the lump - reason unknown.
+-
+-    data += 16;
+-    length -= 32;
+-
+-    // Sample rate conversion
+-
+-    if (!ExpandSoundData(sfxinfo, data + 8, samplerate, length))
+-    {
+-        return false;
+-    }
+-
++        ok = ExpandSoundData(sfxinfo, data + 8 + 16, samplerate, length - 32);
++
+ #ifdef DEBUG_DUMP_WAVS
+-    {
+-        char filename[16];
+-
+-        M_snprintf(filename, sizeof(filename), "%s.wav",
+-                   DEH_String(S_sfx[sound].name));
+-        WriteWAV(filename, sound_chunks[sound].abuf,
+-                 sound_chunks[sound].alen, mixer_freq);
+-    }
++        if (ok)
++        {
++            char filename[16];
++            allocated_sound_t *sound = sfxinfo->driver_data;
++
++            M_snprintf(filename, sizeof(filename), "%s.wav", DEH_String(sfxinfo->name));
++            WriteWAV(filename, sound->chunk.abuf, sound->chunk.alen, mixer_freq);
++        }
+ #endif
++    }
+ 
+-    // don't need the original lump any more
+-  
+     W_ReleaseLumpNum(lumpnum);
+-
+-    return true;
++
++    return ok;
+ }
+ 
+ static void GetSfxLumpName(sfxinfo_t *sfx, char *buf, size_t buf_len)
+@@ -853,7 +827,11 @@
+     // Release a sound effect if there is already one playing
+     // on this channel
+ 
+-    ReleaseSoundOnChannel(channel);
++    if (channels_playing[channel] != NULL)
++    {
++        Mix_HaltChannel(channel);
++        ReleaseSoundOnChannel(channel);
++    }
+ 
+     // Get the sound data
+ 
+@@ -866,13 +844,22 @@
+ 
+     // play sound
+ 
+-    Mix_PlayChannelTimed(channel, &snd->chunk, 0, -1);
++    SDL_LockAudio();
++
++    if (Mix_PlayChannelTimed(channel, &snd->chunk, 0, -1) < 0)
++    {
++        UnlockAllocatedSound(snd);
++        SDL_UnlockAudio();
++
++        return -1;
++    }
+ 
+     channels_playing[channel] = sfxinfo;
+ 
+     // set separation, etc.
+  
+     I_SDL_UpdateSoundParams(channel, vol, sep);
++    SDL_UnlockAudio();
+ 
+     return channel;
+ }
+@@ -933,6 +920,13 @@
+     }
+ 
+     Mix_CloseAudio();
++
++    for (int channel = 0; channel < NUM_CHANNELS; ++channel)
++        ReleaseSoundOnChannel(channel);
++
++    while (allocated_sounds_tail != NULL)
++        FreeAllocatedSound(allocated_sounds_tail);
++
+     SDL_QuitSubSystem(SDL_INIT_AUDIO);
+ 
+     sound_initialized = false;
+@@ -987,12 +981,22 @@
+     if (Mix_OpenAudio(snd_samplerate, AUDIO_S16SYS, 2, GetSliceSize()) < 0)
+     {
+         fprintf(stderr, "Error initialising SDL_mixer: %s\n", Mix_GetError());
++        SDL_QuitSubSystem(SDL_INIT_AUDIO);
++
+         return false;
+     }
+ 
+     ExpandSoundData = ExpandSoundData_SDL;
+ 
+-    Mix_QuerySpec(&mixer_freq, &mixer_format, &mixer_channels);
++    if (!Mix_QuerySpec(&mixer_freq, &mixer_format, &mixer_channels) || mixer_freq <= 0 || mixer_format != AUDIO_S16SYS || mixer_channels != 2 ||
++        Mix_AllocateChannels(NUM_CHANNELS) != NUM_CHANNELS)
++    {
++        fprintf(stderr, "Doom requires a stereo signed 16-bit mixer and %d effect channels.\n", NUM_CHANNELS);
++        Mix_CloseAudio();
++        SDL_QuitSubSystem(SDL_INIT_AUDIO);
++
++        return false;
++    }
+ 
+ #ifdef HAVE_LIBSAMPLERATE
+     if (use_libsamplerate != 0)
+@@ -1040,8 +1044,6 @@
+         }
+     }
+ 
+-    Mix_AllocateChannels(NUM_CHANNELS);
+-
+     SDL_PauseAudio(0);
+ 
+     sound_initialized = true;

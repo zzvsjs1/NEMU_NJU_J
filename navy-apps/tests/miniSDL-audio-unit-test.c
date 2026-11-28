@@ -170,6 +170,139 @@ static void test_unpause_prefill_uses_watermark_not_whole_device(void)
     CHECK(fake_audio_played == 32768);
 }
 
+static void fill_audio_while_device_plays(void *userdata, uint8_t *stream, int len)
+{
+    int *drains_remaining = userdata;
+
+    if (*drains_remaining > 0)
+    {
+        CHECK(len <= fake_audio_capacity - fake_audio_free);
+        fake_audio_free += len;
+        --*drains_remaining;
+    }
+
+    fill_audio(NULL, stream, len);
+}
+
+static void test_pump_accounts_for_device_consumption_during_render(void)
+{
+    reset_fake_audio(65536);
+
+    int drains_remaining = 0;
+    SDL_AudioSpec spec = valid_spec();
+    SDL_AudioSpec obtained;
+    spec.callback = fill_audio_while_device_plays;
+    spec.userdata = &drains_remaining;
+
+    CHECK(SDL_OpenAudio(&spec, &obtained) == 0);
+    SDL_PauseAudio(0);
+
+    const int chunk_bytes = (int)obtained.size;
+    const int free_at_watermark = fake_audio_free;
+
+    // One block starts the refill. The device consumes two more while the pump renders.
+    int calls_before = callback_calls;
+    fake_audio_free += chunk_bytes;
+    drains_remaining = 2;
+
+    SDL_PumpAudio();
+
+    CHECK(drains_remaining == 0);
+    CHECK(callback_calls - calls_before == 3);
+    CHECK(fake_audio_free == free_at_watermark);
+
+    // A device consuming every newly rendered block must still let the game regain control.
+    calls_before = callback_calls;
+    fake_audio_free += chunk_bytes;
+    drains_remaining = MAX_CALLBACKS_PER_PUMP + 1;
+
+    SDL_PumpAudio();
+
+    CHECK(callback_calls - calls_before == MAX_CALLBACKS_PER_PUMP);
+    CHECK(drains_remaining == 1);
+    CHECK(fake_audio_free == free_at_watermark + chunk_bytes);
+
+    SDL_CloseAudio();
+}
+
+static void test_queue_target_changes_take_effect_on_the_next_pump(void)
+{
+    reset_fake_audio(65536);
+    SDL_AudioSpec spec = valid_spec();
+    SDL_AudioSpec obtained;
+
+    CHECK(SDL_OpenAudio(&spec, &obtained) == 0);
+    const int chunk = (int)obtained.size;
+
+    SDL_SetAudioQueueTarget(12);
+    CHECK(callback_calls == 0);
+
+    SDL_PauseAudio(0);
+    CHECK(callback_calls == 8); // Unpause still respects the per-pump limit.
+
+    SDL_PumpAudio();
+    CHECK(fake_audio_free == fake_audio_capacity - 12 * chunk);
+
+    SDL_SetAudioQueueTarget(0);
+    SDL_PumpAudio();
+
+    CHECK(callback_calls == 12);
+    CHECK(fake_audio_free == fake_audio_capacity - 12 * chunk);
+
+    // The old queue drains naturally. At seven blocks one refill restores eight.
+    fake_audio_free += 5 * chunk;
+    SDL_PumpAudio();
+
+    CHECK(callback_calls == 13);
+    CHECK(fake_audio_free == fake_audio_capacity - 8 * chunk);
+
+    SDL_SetAudioQueueTarget(UINT_MAX);
+    SDL_PumpAudio();
+    CHECK(fake_audio_free == 0);
+
+    SDL_CloseAudio();
+
+    SDL_SetAudioQueueTarget(2); // A closed device cannot configure the next open.
+    CHECK(SDL_OpenAudio(&spec, NULL) == 0);
+    SDL_PauseAudio(0);
+    SDL_PumpAudio();
+    CHECK(fake_audio_free == fake_audio_capacity - 8 * chunk);
+
+    SDL_CloseAudio();
+}
+
+static void test_queue_target_honours_small_or_late_capacity(void)
+{
+    reset_fake_audio(0);
+    SDL_AudioSpec spec = valid_spec();
+    SDL_AudioSpec obtained;
+
+    CHECK(SDL_OpenAudio(&spec, &obtained) == 0);
+    SDL_SetAudioQueueTarget(12);
+    SDL_PauseAudio(0);
+
+    CHECK(callback_calls == 0);
+
+    const int chunk = (int)obtained.size;
+    fake_audio_capacity = fake_audio_free = 16 * chunk;
+
+    SDL_PumpAudio();
+    SDL_PumpAudio();
+
+    CHECK(fake_audio_free == fake_audio_capacity - 12 * chunk);
+
+    // Capacity can be smaller than one normal callback. Keep frames intact.
+    reset_fake_audio(chunk / 2 + 1);
+    CHECK(SDL_OpenAudio(&spec, NULL) == 0);
+    SDL_SetAudioQueueTarget(UINT_MAX);
+    SDL_PauseAudio(0);
+
+    CHECK(callback_bytes == chunk / 2);
+    CHECK(fake_audio_free == 1);
+
+    SDL_CloseAudio();
+}
+
 static void test_lock_audio_defers_cooperative_callbacks(void)
 {
     reset_fake_audio(65536);
@@ -326,6 +459,9 @@ int main(void)
     test_open_audio_rejects_invalid_runtime_inputs();
     test_open_audio_fills_obtained_transfer_size();
     test_unpause_prefill_uses_watermark_not_whole_device();
+    test_pump_accounts_for_device_consumption_during_render();
+    test_queue_target_changes_take_effect_on_the_next_pump();
+    test_queue_target_honours_small_or_late_capacity();
     test_lock_audio_defers_cooperative_callbacks();
     test_load_wav_rejects_bad_block_align();
     test_load_wav_truncates_partial_frame_data();

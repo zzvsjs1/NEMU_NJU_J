@@ -1,0 +1,10 @@
+/upstream/
+/generated/
+/.setup.*/
+!/SHA256SUMS
+!/pcm.patch
+!/mcu_gated.cpp.patch
+!/mcu_timer.h.patch
+!/h8_rules.mk
+!/h8_mcu.patch
+!/h8_opcodes.patch

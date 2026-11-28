@@ -55,7 +55,12 @@ extern "C"
     int Mix_VolumeMusic(int volume);
     int Mix_HaltMusic();
     void Mix_FreeMusic(Mix_Music *music);
+
+    /* A hook supplies PCM in the device format and controls its own volume.
+     * Passing NULL restores the built-in music player. */
+    void Mix_HookMusic(void (*mix_func)(void *, Uint8 *, int), void *userdata);
     void Mix_HookMusicFinished(void (*music_finished)());
+
     Mix_Chunk *Mix_LoadWAV_RW(SDL_RWops *src, int freesrc);
     char *Mix_GetError();
     void Mix_CloseAudio();

@@ -1,0 +1,52 @@
+--- a/mcu.cpp
++++ b/mcu.cpp
+@@ -16,7 +16,9 @@
+  * GNU General Public License for more details.
+  *
+  */
++// Navy Doom adaptation (2026-11-28): schedule pending interrupts, PCM, timers and analogue conversion on demand.
+ #include "mcu.h"
++#include "navy_timer_step.h"
+ 
+ #include "decoder2/dispatch.h"
+ #include "diagnostics.h"
+@@ -898,10 +900,10 @@
+ 
+ void MCU_Step(mcu_t& mcu)
+ {
+-    if (!mcu.ex_ignore)
++    if (mcu.ex_ignore)
++        mcu.ex_ignore = 0;
++    else if (mcu.interrupt_pending.Size() || mcu.trapa_pending.Size() || mcu.exception_pending >= 0)
+         MCU_Interrupt_Handle(mcu);
+-    else
+-        mcu.ex_ignore = 0;
+ 
+     if (!mcu.sleep)
+         MCU_ReadInstruction(mcu);
+@@ -911,10 +913,11 @@
+     // if (mcu.cycles % 24000000 == 0)
+     //     fprintf(stderr, "seconds: %i\n", (int)(mcu.cycles / 24000000));
+ 
+-    PCM_Update(*mcu.pcm, mcu.cycles);
+-
+-    TIMER_Clock(*mcu.timer, mcu.cycles);
+-
++    if (mcu.pcm->cycles < mcu.cycles)
++        PCM_Update(*mcu.pcm, mcu.cycles);
++
++    Navy_TimerAdvanceStep(*mcu.timer, mcu, mcu.cycles);
++
+     if (!mcu.is_mk1 && !mcu.is_jv880 && !mcu.is_scb55)
+         SM_Update(*mcu.sm, mcu.cycles);
+     else
+@@ -923,7 +926,8 @@
+         MCU_UpdateUART_TX(mcu);
+     }
+ 
+-    MCU_UpdateAnalog(mcu, mcu.cycles);
++    if ((mcu.dev_register[DEV_ADCSR] & 0x20) || mcu.analog_end_time)
++        MCU_UpdateAnalog(mcu, mcu.cycles);
+ 
+     if (mcu.is_mk1)
+     {

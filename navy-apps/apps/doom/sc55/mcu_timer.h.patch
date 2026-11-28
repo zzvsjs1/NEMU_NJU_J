@@ -1,0 +1,27 @@
+--- a/mcu_timer.h
++++ b/mcu_timer.h
+@@ -16,8 +16,11 @@
+  * GNU General Public License for more details.
+  *
+  */
++// Navy Doom adaptation (2026-11-28): track the next timer interrupt and pending interrupt state.
+ #pragma once
+ 
++#include "mcu_interrupt.h"
++#include "bounded_ordered_bitset.h"
+ #include <array>
+ #include <cstdint>
+ 
+@@ -64,6 +67,12 @@
+ 
+     FRT_Step_Table frt_step_table;
+     TMR_Step_Table tmr_step_table;
++
++    // Zero forces a rescan, UINT64_MAX means no source can assert a new IRQ.
++    uint64_t next_irq = 0;
++
++    using PendingSet = BoundedOrderedBitSet<INTERRUPT_SOURCE_MAX, MCU_Interrupt_Source>;
++    PendingSet::Iterator last_pending = PendingSet{}.begin();
+ };
+ 
+ void TIMER_Init(mcu_timer_t& timer, mcu_t& mcu);
