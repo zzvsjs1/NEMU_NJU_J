@@ -23,6 +23,7 @@ typedef struct
 
 static int lock_calls;
 static int unlock_calls;
+static unsigned queue_target, first_refill_target;
 static void *tracked_free_forbidden;
 static int tracked_free_forbidden_count;
 
@@ -53,6 +54,7 @@ static void tracked_free(void *ptr)
 
 int SDL_OpenAudio(SDL_AudioSpec *desired, SDL_AudioSpec *obtained)
 {
+    queue_target = UINT_MAX;
     if (obtained != NULL)
         *obtained = *desired;
     return 0;
@@ -62,9 +64,15 @@ void SDL_CloseAudio(void)
 {
 }
 
+void SDL_SetAudioQueueTarget(unsigned blocks)
+{
+    queue_target = blocks;
+}
+
 void SDL_PauseAudio(int pause_on)
 {
-    (void)pause_on;
+    if (!pause_on)
+        first_refill_target = queue_target;
 }
 
 void SDL_LockAudio(void)
@@ -534,6 +542,17 @@ static void test_mono_output_decodes_stereo_ogg_music_safely(void)
     free(ogg);
 }
 
+static void test_first_refill_uses_requested_queue(void)
+{
+    CHECK(Mix_OpenAudioWithQueueTarget(44100, AUDIO_S16SYS, 2, 1024, 2) == 0);
+    CHECK(first_refill_target == 2);
+    Mix_CloseAudio();
+
+    CHECK(Mix_OpenAudio(44100, AUDIO_S16SYS, 2, 1024) == 0);
+    CHECK(first_refill_target == 0);
+    Mix_CloseAudio();
+}
+
 typedef void (*TestFn)(void);
 
 typedef struct
@@ -543,6 +562,7 @@ typedef struct
 } TestCase;
 
 static const TestCase tests[] = {
+    {"first-refill", test_first_refill_uses_requested_queue},
     {"music-hook", test_music_hook_mixes_before_effects},
     {"muted-channel", test_muted_channel_stays_muted_on_play},
     {"replace-channel", test_specific_channel_replacement_finishes_old_channel},

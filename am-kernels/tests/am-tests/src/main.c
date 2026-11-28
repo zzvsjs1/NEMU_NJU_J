@@ -13,6 +13,9 @@ static const char *tests[256] = {
     ['M'] = "mouse test",
     ['v'] = "display test",
     ['a'] = "audio test",
+#ifdef __PLATFORM_NEMU
+    ['s'] = "SC-55 block rendering (requires prepared ROMs)",
+#endif
     ['p'] = "x86 virtual memory test",
 };
 
@@ -29,6 +32,9 @@ int main(const char *args)
         CASE('M', mouse_test, IOE);
         CASE('v', video_test, IOE);
         CASE('a', audio_test, IOE);
+#ifdef __PLATFORM_NEMU
+        CASE('s', sc55_test, IOE);
+#endif
         CASE('p', vm_test, CTE(vm_handler), VME(simple_pgalloc, simple_pgfree));
     case 'H':
     default:

@@ -29,25 +29,21 @@ EXCLUDED_SRCS = \
 # from its source so cache ownership and the game's positional mixing stay in sync.
 NAVY_SFX_SRC = build/navy_i_sdlsound.c
 SRCS = $(filter-out $(EXCLUDED_SRCS),$(wildcard $(DOOM_DIR)/*.c)) $(NAVY_SFX_SRC)
-INC_PATH += $(DOOM_DIR)
+INC_PATH += $(DOOM_DIR) .
 CFLAGS += -DFEATURE_SOUND
 LIBS += libminiSDL libSDL_mixer
 
-# Preparation is an explicit download step. Other ISAs retain the PCM SFX path.
-DOOM_SC55 ?= $(if $(and $(filter riscv64,$(ISA)),$(wildcard sc55/upstream/src/backend/mcu.cpp)),1,0)
+# Probe /dev/sc55 at runtime. Only NEMU needs the chip sources and ROMs.
+DOOM_SC55 ?= 1
 
 ifeq ($(DOOM_SC55),1)
-  ifneq ($(ISA),riscv64)
-    $(error Doom SC-55 requires ISA=riscv64)
+  # Keep the existing RV64 libc and its floating-point timedemo output when
+  # installed. The C device client also builds with the regular Navy runtime.
+  DOOM_CXX_SYSROOT = $(or $(NAVY_CXX_SYSROOT),$(NAVY_HOME)/runtime/cxx/build/sysroot/riscv64-unknown-elf)
+  ifneq ($(and $(filter riscv64,$(ISA)),$(wildcard $(DOOM_CXX_SYSROOT)/build-manifest.txt)),)
+    NAVY_RUNTIME := cxx
   endif
-
-  ifeq ($(wildcard sc55/upstream/src/backend/mcu.cpp),)
-    $(error run scripts/setup-doom-sc55.sh to prepare the synthesiser)
-  endif
-
-  override NAVY_RUNTIME := cxx
-  SRCS += navy_score.c navy_music.c
-  include sc55/rules.mk
+  SRCS += navy_score.c navy_music.c navy_sc55_device.c
 else
   SRCS += navy_music_stub.c
 endif

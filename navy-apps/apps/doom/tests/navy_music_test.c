@@ -23,10 +23,11 @@ int Mix_QuerySpec(int *rate, Uint16 *format, int *channels)
     return device_open;
 }
 
-int Mix_OpenAudio(int rate, Uint16 format, int channels, int chunk)
+int Mix_OpenAudioWithQueueTarget(int rate, Uint16 format, int channels, int chunk, unsigned blocks)
 {
     assert(rate == snd_samplerate && format == AUDIO_S16SYS && channels == 2 && chunk > 0);
 
+    queue_blocks = blocks;
     device_open = 1;
 
     return 0;
@@ -55,13 +56,6 @@ void SDL_LockAudio(void)
 
 void SDL_UnlockAudio(void)
 {
-}
-
-void SDL_SetAudioQueueTarget(unsigned callbacks)
-{
-    assert(device_open);
-
-    queue_blocks = callbacks;
 }
 
 int navy_sc55_open(int rate)
@@ -99,7 +93,7 @@ int main(void)
     short samples[400 * 2] = {0};
     music_module_t *m = &DG_music_module;
 
-    assert(m->Init() && device_open && synth_open && hook && queue_blocks == 16);
+    assert(m->Init() && device_open && synth_open && hook && queue_blocks == 2);
 
     void *song = m->RegisterSong(mus, sizeof(mus));
     assert(song);
@@ -122,11 +116,13 @@ int main(void)
 
     m->UnRegisterSong(song);
     m->Shutdown();
-    assert(!synth_open && !hook && device_closes == 1 && queue_blocks == 0);
+    assert(!synth_open && !hook && device_closes == 1);
 
-    device_open = 1; /* Already opened by the SFX module. */
-    assert(m->Init() && queue_blocks == 16);
+    /* The SFX module owns this mixer and its queue setting. */
+    device_open = 1;
+    queue_blocks = 3;
+    assert(m->Init() && queue_blocks == 3);
 
     m->Shutdown();
-    assert(device_open && device_closes == 1 && queue_blocks == 0);
+    assert(device_open && device_closes == 1 && queue_blocks == 3);
 }

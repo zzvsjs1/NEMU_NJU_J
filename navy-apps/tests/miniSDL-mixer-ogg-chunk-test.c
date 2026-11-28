@@ -30,6 +30,11 @@ void SDL_CloseAudio(void)
 {
 }
 
+void SDL_SetAudioQueueTarget(unsigned blocks)
+{
+    (void)blocks;
+}
+
 void SDL_PauseAudio(int pause_on)
 {
     (void)pause_on;

@@ -51,6 +51,14 @@ AM_DEVREG(25, INPUT_MOUSE, RD, int type; int x, y; int button; int buttons; int 
 AM_DEVREG(26, TIMER_REALTIME, RD, uint64_t us);
 #endif
 
+#if defined(__PLATFORM_NEMU)
+// A positive rate opens a fresh synthesiser. Zero releases it. MIDI writes
+// and signed 16-bit stereo PCM reads return the byte count completed in bytes.
+AM_DEVREG(27, SC55_CTRL, WR, uint32_t sample_rate; bool ok);
+AM_DEVREG(28, SC55_MIDI, WR, const void *data; size_t bytes);
+AM_DEVREG(29, SC55_RENDER, WR, void *data; size_t bytes);
+#endif
+
 // Input
 
 #define AM_KEYS(_) \

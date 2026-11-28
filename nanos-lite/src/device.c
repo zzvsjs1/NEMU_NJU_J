@@ -4,6 +4,9 @@
 #include <memory.h>
 #include <proc.h>
 #include <stdint.h>
+#if defined(__PLATFORM_NEMU)
+#include "fs_internal.h"
+#endif
 
 void syscall_request_resched(void);
 
@@ -737,6 +740,82 @@ size_t sbctl_read(void *buf, size_t offset, size_t len)
     memcpy(buf, &free_bytes, to_copy);
     return to_copy;
 }
+
+#if defined(__PLATFORM_NEMU)
+/* A duplicated or inherited descriptor shares the original session. Only its
+ * last close releases the synth, including when the owner process exits. */
+static enum { SC55_FREE, SC55_AWAITING_RATE, SC55_READY } sc55_state;
+
+int sc55_acquire(int flags)
+{
+    if ((flags & FS_O_ACCMODE) != FS_O_RDWR)
+        return -FS_EINVAL;
+
+    if (sc55_state != SC55_FREE)
+        return -FS_EBUSY;
+
+    sc55_state = SC55_AWAITING_RATE;
+    return 0;
+}
+
+void sc55_release(void)
+{
+    if (sc55_state == SC55_READY)
+    {
+        AM_SC55_CTRL_T ctrl = {.sample_rate = 0};
+        ioe_write(AM_SC55_CTRL, &ctrl);
+        if (!ctrl.ok)
+            Log("SC-55 close failed");
+    }
+
+    sc55_state = SC55_FREE;
+}
+
+size_t sc55_write(const void *buf, size_t offset, size_t len)
+{
+    (void)offset;
+    if (len == 0)
+        return 0;
+
+    if (sc55_state == SC55_AWAITING_RATE)
+    {
+        uint32_t rate;
+        if (len != sizeof(rate))
+            return (size_t)-FS_EINVAL;
+
+        memcpy(&rate, buf, sizeof(rate));
+        if (rate == 0)
+            return (size_t)-FS_EINVAL;
+
+        AM_SC55_CTRL_T ctrl = {.sample_rate = rate};
+        ioe_write(AM_SC55_CTRL, &ctrl);
+        if (!ctrl.ok)
+            return (size_t)-FS_EIO;
+
+        sc55_state = SC55_READY;
+        return len;
+    }
+
+    assert(sc55_state == SC55_READY);
+    AM_SC55_MIDI_T midi = {.data = buf, .bytes = len};
+    ioe_write(AM_SC55_MIDI, &midi);
+    return midi.bytes ? midi.bytes : (size_t)-FS_EIO;
+}
+
+size_t sc55_read(void *buf, size_t offset, size_t len)
+{
+    (void)offset;
+    if (len == 0)
+        return 0;
+
+    if (sc55_state != SC55_READY || len % sizeof(int16_t[2]) != 0)
+        return (size_t)-FS_EINVAL;
+
+    AM_SC55_RENDER_T render = {.data = buf, .bytes = len};
+    ioe_write(AM_SC55_RENDER, &render);
+    return render.bytes ? render.bytes : (size_t)-FS_EIO;
+}
+#endif
 
 void init_device()
 {

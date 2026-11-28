@@ -20,6 +20,7 @@ enum
     FS_O_CLOEXEC = 0x40000,
     FS_O_DIRECTORY = 0x200000,
     FS_FD_CLOEXEC = 1,
+    FS_EIO = 5,
     FS_EBADF = 9,
     FS_EAGAIN = 11,
     FS_ENOMEM = 12,

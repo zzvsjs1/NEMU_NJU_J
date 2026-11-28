@@ -10,6 +10,13 @@
  // DESCRIPTION:
  //	System interface for sound.
  //
+@@ -26,5 +29,5 @@
+ #include <ctype.h>
+ #include <SDL.h>
+-#include <SDL_mixer.h>
++#include "navy_audio.h"
+
+ #ifdef HAVE_LIBSAMPLERATE
 @@ -41,8 +44,8 @@
  #include "z_zone.h"
  
@@ -456,7 +463,8 @@
  
      sound_initialized = false;
 @@ -987,12 +981,22 @@
-     if (Mix_OpenAudio(snd_samplerate, AUDIO_S16SYS, 2, GetSliceSize()) < 0)
+-    if (Mix_OpenAudio(snd_samplerate, AUDIO_S16SYS, 2, GetSliceSize()) < 0)
++    if (navy_open_audio(snd_samplerate, GetSliceSize()) < 0)
      {
          fprintf(stderr, "Error initialising SDL_mixer: %s\n", Mix_GetError());
 +        SDL_QuitSubSystem(SDL_INIT_AUDIO);

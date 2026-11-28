@@ -4,7 +4,7 @@
 /* The portable SFX-only build still needs the complete Doom module vtable. */
 static boolean init(void)
 {
-    fprintf(stderr, "Doom: music disabled in this build (prepare SC-55 and rebuild for riscv64)\n");
+    fprintf(stderr, "Doom: music disabled in this build\n");
 
     return false;
 }

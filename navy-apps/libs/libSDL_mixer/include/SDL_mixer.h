@@ -34,6 +34,8 @@ extern "C"
 #endif
 
     int Mix_OpenAudio(int frequency, uint16_t format, int channels, int chunksize);
+    /* Navy extension. Apply the queue target before the first refill. */
+    int Mix_OpenAudioWithQueueTarget(int frequency, uint16_t format, int channels, int chunksize, unsigned blocks);
     int Mix_QuerySpec(int *frequency, uint16_t *format, int *channels);
     int Mix_AllocateChannels(int numchans);
     void Mix_ChannelFinished(void (*channel_finished)(int channel));

@@ -9,6 +9,10 @@ extern "C"
     /* Return 1 after loading a verified SC-55 v1.21 ROM set, or 0 on failure. */
     int navy_sc55_open(int sample_rate);
     void navy_sc55_close(void);
+#ifndef __NAVY__
+    /* The host device uses acceptance status to report a full MIDI queue. */
+    int navy_sc55_queue_midi(const unsigned char *bytes, int len);
+#endif
     void navy_sc55_midi(const unsigned char *bytes, int len);
     void navy_sc55_render(short *stereo, int frames);
 

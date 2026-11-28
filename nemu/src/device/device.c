@@ -13,6 +13,7 @@ void init_vga();
 void init_i8042();
 void init_mouse();
 void init_audio();
+void init_sc55(void);
 void init_disk();
 void init_sdcard();
 void init_alarm();
@@ -135,6 +136,7 @@ void init_device()
     IFDEF(CONFIG_HAS_KEYBOARD, init_i8042());
     IFDEF(CONFIG_HAS_MOUSE, init_mouse());
     IFDEF(CONFIG_HAS_AUDIO, init_audio());
+    init_sc55();
     IFDEF(CONFIG_HAS_DISK, init_disk());
     IFDEF(CONFIG_HAS_SDCARD, init_sdcard());
 

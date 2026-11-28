@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
+#include <string>
 #include <vector>
 
 #ifndef NAVY_SC55_ROM_DIR
@@ -85,16 +87,22 @@ bool load_roms(Synth &s)
 
     std::vector<uint8_t> scratch(wave_bytes);
 
+#ifdef NEMU_SC55_HOST_ROM_DIR
+    const char *directory = std::getenv("NEMU_SC55_ROM_DIR");
+    if (!directory || !*directory)
+        directory = NEMU_SC55_HOST_ROM_DIR;
+#else
+    const char *directory = NAVY_SC55_ROM_DIR;
+#endif
+
     for (size_t i = 0; i < std::size(roms); ++i)
     {
-        char path[sizeof(NAVY_SC55_ROM_DIR) + 32];
-        std::snprintf(path, sizeof(path), "%s/%s", NAVY_SC55_ROM_DIR, roms[i].name);
-
-        auto file = std::unique_ptr<FILE, CloseFile>(std::fopen(path, "rb"));
+        const std::string path = std::string(directory) + "/" + roms[i].name;
+        auto file = std::unique_ptr<FILE, CloseFile>(std::fopen(path.c_str(), "rb"));
 
         if (!file)
         {
-            std::fprintf(stderr, "SC-55: cannot open %s\n", path);
+            std::fprintf(stderr, "SC-55: cannot open %s\n", path.c_str());
             return false;
         }
 
@@ -105,7 +113,7 @@ bool load_roms(Synth &s)
         if (std::fread(raw.data(), 1, raw.size(), file.get()) != raw.size() || std::fgetc(file.get()) != EOF || std::ferror(file.get()) ||
             !SHA256_HashBytes(raw, digest) || digest != roms[i].hash)
         {
-            std::fprintf(stderr, "SC-55: %s does not match the v1.21 ROM set\n", path);
+            std::fprintf(stderr, "SC-55: %s does not match the v1.21 ROM set\n", path.c_str());
             return false;
         }
 
@@ -247,29 +255,47 @@ void navy_sc55_close(void)
     synth.reset();
 }
 
-void navy_sc55_midi(const unsigned char *bytes, int len)
+int navy_sc55_queue_midi(const unsigned char *bytes, int len)
 {
     if (!synth || !bytes || len <= 0)
-        return;
+        return 0;
 
     if (synth->pending_midi.empty() && static_cast<size_t>(len) <= uart_space(synth->mcu))
     {
         for (int i = 0; i < len; ++i)
             MCU_PostUART(synth->mcu, bytes[i]);
 
-        return;
+        return 1;
     }
 
-    // Bursts such as long SysEx data may exceed the emulated UART. Preserve
-    // byte order and let its hardware clock drain the excess during rendering.
+    // The hardware UART drains only as PCM is rendered. Bound the extra burst
+    // storage so a client that only writes MIDI cannot grow the host heap.
+    constexpr size_t max_pending_bytes = 64 * 1024;
+    const size_t pending = synth->pending_midi.size() - synth->pending_position;
+    if (static_cast<size_t>(len) > max_pending_bytes - pending)
+        return 0;
+
+    if (synth->pending_position)
+    {
+        synth->pending_midi.erase(synth->pending_midi.begin(), synth->pending_midi.begin() + synth->pending_position);
+        synth->pending_position = 0;
+    }
+
     try
     {
         synth->pending_midi.insert(synth->pending_midi.end(), bytes, bytes + len);
+        return 1;
     }
     catch (const std::exception &ex)
     {
         std::fprintf(stderr, "SC-55: dropped %d MIDI bytes: %s\n", len, ex.what());
+        return 0;
     }
+}
+
+void navy_sc55_midi(const unsigned char *bytes, int len)
+{
+    navy_sc55_queue_midi(bytes, len);
 }
 
 void navy_sc55_render(short *stereo, int frames)

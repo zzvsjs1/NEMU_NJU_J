@@ -1,7 +1,7 @@
-#include <SDL_mixer.h>
 #include <stdio.h>
 
 #include "i_sound.h"
+#include "navy_audio.h"
 #include "navy_score.h"
 #include "sc55/navy_sc55.h"
 
@@ -93,7 +93,7 @@ static boolean init_music(void)
     /* With -nosfx, the music module owns the one shared PCM device. */
     if (!Mix_QuerySpec(NULL, NULL, NULL))
     {
-        if (Mix_OpenAudio(snd_samplerate, AUDIO_S16SYS, 2, 1024) < 0)
+        if (navy_open_audio(snd_samplerate, 1024) < 0)
         {
             fprintf(stderr, "Doom music: %s\n", Mix_GetError());
             return false;
@@ -110,9 +110,6 @@ static boolean init_music(void)
         fprintf(stderr, "Doom music requires stereo signed 16-bit PCM\n");
     else if (navy_sc55_open(output_rate))
     {
-        /* Build the reserve before a dense passage. Sixteen 1024-frame blocks
-         * cover about 372 ms at 44.1 kHz, within the NEMU device capacity. */
-        SDL_SetAudioQueueTarget(16);
         ready = true;
         Mix_HookMusic(mix_music, NULL);
 
@@ -141,7 +138,6 @@ static void shutdown_music(void)
     if (!ready)
         return;
 
-    SDL_SetAudioQueueTarget(0);
     Mix_HookMusic(NULL, NULL);
     stop();
     navy_sc55_close();

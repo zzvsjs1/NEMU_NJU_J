@@ -21,8 +21,9 @@ https://github.com/zzvsjs1/doomgeneric/blob/548da4b0556470365582b709b1f8898a9578
 
 SC-55 emulation
 ---------------
-The RV64 executable incorporates Nuked-SC55 using J.C. Moyer's 0.7.0
-fork. The MCU, opcodes, timers and PCM sources credit nukeykt
+The NEMU host executable with the SC-55 backend incorporates Nuked-SC55
+using J.C. Moyer's 0.7.0 fork. The Doom application reads the resulting
+PCM from /dev/sc55. The MCU, opcodes, timers and PCM sources credit nukeykt
 (copyright 2021, 2024), with modifications by J.C. Moyer. The PCM source
 credits John McMaster for the chip decap. The wave ROM descrambler in
 src/backend/rom_io.cpp credits J.C. Moyer (copyright 2024–2026).
@@ -32,14 +33,15 @@ The files patched under sc55/ and the corresponding Navy patches are
 licensed under GPL-2.0-or-later. The Navy changes dated 2026-11-28 adapt
 H8 instruction dispatch, schedule peripheral updates and optimise PCM
 voice rendering. The setup script also adapts the MCU for headless
-operation and extracts the upstream descrambler for the RV64 build.
+operation and extracts the upstream descrambler for the synthesiser.
 The patched and extracted sources retain the upstream notices.
 
 Distribution
 ------------
 COPYING.GPL-2.0 contains the GPL version 2 text. When distributing the
-linked Doom executable under GPLv2, retain the applicable notices and
-provide its complete corresponding source under section 3. For a download,
+linked Doom executable or the NEMU executable with Nuked-SC55 under
+GPLv2, retain the applicable notices and provide its complete corresponding
+source under section 3. For a download,
 one option is to offer the source alongside the executable. Include the
 actual upstream versions, local changes and scripts needed to build and
 install that executable. Preserve the licences of other linked components.

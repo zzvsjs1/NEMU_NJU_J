@@ -26,6 +26,12 @@ size_t fb_write(const void *buf, size_t offset, size_t len);
 size_t sb_write(const void *buf, size_t offset, size_t len);
 size_t sbctl_write(const void *buf, size_t offset, size_t len);
 size_t sbctl_read(void *buf, size_t offset, size_t len);
+#if defined(__PLATFORM_NEMU)
+int sc55_acquire(int flags);
+void sc55_release(void);
+size_t sc55_read(void *buf, size_t offset, size_t len);
+size_t sc55_write(const void *buf, size_t offset, size_t len);
+#endif
 
 typedef struct
 {
@@ -43,6 +49,9 @@ typedef struct
     ReadFn read;
     /* Callback used by fs_write() for this special descriptor. */
     WriteFn write;
+    /* Called once per open description, including final release on exit. */
+    int (*acquire)(int flags);
+    void (*release)(void);
 } SpecialFile;
 
 enum
@@ -54,18 +63,24 @@ enum
     FD_EVENTS,
     FD_DISPINFO,
     FD_SB,
-    FD_SBCTL
+    FD_SBCTL,
+#if defined(__PLATFORM_NEMU)
+    FD_SC55,
+#endif
 };
 
 static SpecialFile special_files[] = {
-    [FD_STDIN] = {"stdin", 0, 0, 0},
-    [FD_STDOUT] = {"stdout", 0, 0, serial_write},
-    [FD_STDERR] = {"stderr", 0, 0, serial_write},
-    [FD_FB] = {"/dev/fb", 0, 0, fb_write},
-    [FD_EVENTS] = {"/dev/events", 0, events_read, 0},
-    [FD_DISPINFO] = {"/proc/dispinfo", 0, dispinfo_read, 0},
-    [FD_SB] = {"/dev/sb", 0, 0, sb_write},
-    [FD_SBCTL] = {"/dev/sbctl", 0, sbctl_read, sbctl_write},
+    [FD_STDIN] = {.name = "stdin"},
+    [FD_STDOUT] = {.name = "stdout", .write = serial_write},
+    [FD_STDERR] = {.name = "stderr", .write = serial_write},
+    [FD_FB] = {.name = "/dev/fb", .write = fb_write},
+    [FD_EVENTS] = {.name = "/dev/events", .read = events_read},
+    [FD_DISPINFO] = {.name = "/proc/dispinfo", .read = dispinfo_read},
+    [FD_SB] = {.name = "/dev/sb", .write = sb_write},
+    [FD_SBCTL] = {.name = "/dev/sbctl", .read = sbctl_read, .write = sbctl_write},
+#if defined(__PLATFORM_NEMU)
+    [FD_SC55] = {.name = "/dev/sc55", .read = sc55_read, .write = sc55_write, .acquire = sc55_acquire, .release = sc55_release},
+#endif
 };
 
 enum
@@ -201,6 +216,10 @@ static void release_description(OpenFile *open)
     {
         regular_fs_backend.close(&open->file);
     }
+    else if (open->kind == OPEN_SPECIAL && special_files[open->special].release != NULL)
+    {
+        special_files[open->special].release();
+    }
     else if (open->kind == OPEN_PIPE_READ || open->kind == OPEN_PIPE_WRITE)
     {
         if (open->pipe != NULL)
@@ -331,11 +350,23 @@ int fs_open(const char *pathname, int flags, int mode)
             return -20; /* ENOTDIR */
         }
 
+        SpecialFile *device = &special_files[special];
+        if (device->acquire != NULL)
+        {
+            int error = device->acquire(flags);
+            if (error < 0)
+                return error;
+        }
+
         int fd = allocate_fd(OPEN_SPECIAL, flags);
 
         if (fd >= 0)
         {
             open_file(fd)->special = special;
+        }
+        else if (device->release != NULL)
+        {
+            device->release();
         }
 
         return fd;

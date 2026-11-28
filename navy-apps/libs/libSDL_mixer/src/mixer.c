@@ -956,6 +956,11 @@ static Mix_Chunk *load_ogg_chunk_from_memory(const uint8_t *data, int len)
 
 int Mix_OpenAudio(int frequency, uint16_t format, int channels, int chunksize)
 {
+    return Mix_OpenAudioWithQueueTarget(frequency, format, channels, chunksize, 0);
+}
+
+int Mix_OpenAudioWithQueueTarget(int frequency, uint16_t format, int channels, int chunksize, unsigned blocks)
+{
     if (frequency <= 0)
         frequency = 22050;
 
@@ -1021,6 +1026,7 @@ int Mix_OpenAudio(int frequency, uint16_t format, int channels, int chunksize)
         return -1;
     }
 
+    SDL_SetAudioQueueTarget(blocks);
     SDL_PauseAudio(0);
     return 0;
 }
