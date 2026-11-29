@@ -10,8 +10,12 @@
 enum
 {
     MAX_NR_PROC = 20,
+#if defined(NANOS_NWM_MODE) || defined(NANOS_SINGLE_APP)
     NR_FOREGROUND_PROC = 3,
-    HELLO_PROC = 3,
+#else
+    NR_FOREGROUND_PROC = 5,
+#endif
+    HELLO_PROC = NR_FOREGROUND_PROC,
 };
 
 union PCB

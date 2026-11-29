@@ -131,7 +131,7 @@ void hello_fun(void *arg)
     }
 }
 
-static void start_process(int index, const char *path, char *const arguments[])
+static void start_process(int index, char *const arguments[])
 {
     static char *const environment[] = {NULL};
     PCB *process = &pcb[index];
@@ -140,7 +140,7 @@ static void start_process(int index, const char *path, char *const arguments[])
     process->group = index;
     assert(fs_process_init(&process->files) == 0);
     fs_process_switch(&process->files);
-    context_uload(process, path, arguments, environment);
+    context_uload(process, arguments[0], arguments, environment);
 }
 
 void init_proc(void)
@@ -155,17 +155,24 @@ void init_proc(void)
 #endif
         NULL,
     };
-    start_process(0, arguments[0], arguments);
+    start_process(0, arguments);
 #elif defined(NANOS_SINGLE_APP)
     static char *arguments[] = {"/bin/" NANOS_SINGLE_APP, NULL};
-    start_process(0, arguments[0], arguments);
+    start_process(0, arguments);
 #else
-    static char *doom[] = {"/bin/doom", "-iwad", "/share/games/doom/DOOM.WAD", "-nogui", NULL};
-    static char *fceux[] = {"/bin/fceux", NULL};
-    static char *onscripter[] = {"/bin/onscripter", "-r", "/share/games/ons", NULL};
-    start_process(0, doom[0], doom);
-    start_process(1, onscripter[0], onscripter);
-    start_process(2, fceux[0], fceux);
+    // Row order is the foreground PCB and F-key order.
+    static char *const games[][5] = {
+        {"/bin/onscripter", "-r", "/share/games/ons", NULL},
+        {"/bin/pal", NULL},
+        {"/bin/fceux", NULL},
+        {"/bin/doom", "-iwad", "/share/games/doom/DOOM.WAD", "-nogui", NULL},
+        {"/bin/bird", NULL},
+    };
+    _Static_assert(LENGTH(games) == NR_FOREGROUND_PROC, "each foreground slot needs a game");
+    for (int index = 0; index < NR_FOREGROUND_PROC; index++)
+    {
+        start_process(index, games[index]);
+    }
 #endif
 
     fs_process_switch(NULL);
@@ -357,7 +364,7 @@ Context *schedule(Context *prev)
         // PCB is about to run. This avoids restoring audio/video while another PCB
         // is still finishing the syscall that requested the switch.
         // It also prevents the old app's final callback/poll from using the new
-        // app's restored device format after an F1/F2/F3 hand-off.
+        // app's restored device format after a foreground switch.
         device_restore_foreground_on_schedule();
     }
 

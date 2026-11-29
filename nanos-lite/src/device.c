@@ -292,39 +292,19 @@ void device_restore_foreground_on_schedule(void)
 
 static bool handle_foreground_hotkey(AM_INPUT_KEYBRD_T *keyboard)
 {
-    /* F1-F3 are kernel-owned hotkeys.  They switch the visible foreground app and
-     * are not forwarded to userspace, which prevents games from treating a window
-     * switch as normal input.
-     */
-    switch (keyboard->keycode)
+    // AM numbers the function keys consecutively. Consume both edges of each hotkey.
+    const int index = keyboard->keycode - AM_KEY_F1;
+    if (index < 0 || index >= NR_FOREGROUND_PROC)
     {
-    case AM_KEY_F1:
-        if (keyboard->keydown)
-        {
-            if (switch_fg_pcb(0))
-                syscall_request_resched();
-        }
-
-        return true;
-    case AM_KEY_F2:
-        if (keyboard->keydown)
-        {
-            if (switch_fg_pcb(1))
-                syscall_request_resched();
-        }
-
-        return true;
-    case AM_KEY_F3:
-        if (keyboard->keydown)
-        {
-            if (switch_fg_pcb(2))
-                syscall_request_resched();
-        }
-
-        return true;
-    default:
         return false;
     }
+
+    if (keyboard->keydown && switch_fg_pcb(index))
+    {
+        syscall_request_resched();
+    }
+
+    return true;
 }
 
 static const char *mouse_button_name(int button)
@@ -455,7 +435,7 @@ size_t events_read(void *buf, size_t offset, size_t len)
     /*
      * Keyboard hotkeys and mouse movement share one text device.  Alternating the
      * first source is a small fairness rule: rapid mouse motion should not delay
-     * F1/F2/F3 foreground switches, and a held key should not hide cursor updates.
+     * foreground switches, and a held key should not hide cursor updates.
      */
     size_t n = 0;
 

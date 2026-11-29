@@ -31,5 +31,6 @@ make -C nanos-lite ARCH=x86-nemu NANOS_INIT=onscripter NAVY_APPS=onscripter NAVY
 `proc.c` passes the fixed `-r /share/games/ons` argv when booting
 `/bin/onscripter`.
 
-The default Navy image is kept in sync with the default process list in
-`proc.c`: `/bin/pal`, `/bin/onscripter`, and `/bin/bird`.
+The default games image starts ONScripter in the foreground. Use F1 for
+ONScripter, F2 for PAL (Chinese Paladin), F3 for FCEUX, F4 for Doom, and
+F5 for Flappy Bird. Switching preserves each game's state.

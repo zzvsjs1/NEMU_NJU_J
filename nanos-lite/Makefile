@@ -30,14 +30,11 @@ ifeq ($(ARCH),mips32-nemu)
 CFLAGS += -DNANOS_INIT_MIPS32_PA4
 endif
 
-# The multiprogram games workload is specific to MIPS32. Other architectures
-# keep their existing game image and process layout unchanged.
 ifeq ($(ARCH),mips32-nemu)
 ifeq ($(NANOS_INIT),games)
 CFLAGS += -DNANOS_INIT_MIPS32_PA4 -DMULTIPROGRAM -DTIME_SHARING
-NAVY_APPS := menu nterm pal bird nslider fceux
 NAVY_TESTS := hello
-NAVY_UPDATE_APP_ARGS += VME=1 APPS="$(NAVY_APPS)" TESTS="$(NAVY_TESTS)"
+NAVY_UPDATE_APP_ARGS += VME=1 EXTRA_APPS="menu nterm nslider" TESTS="$(NAVY_TESTS)"
 endif
 ifeq ($(STRACE),1)
 CFLAGS += -DSTRACE

@@ -275,7 +275,7 @@ $(CLEAN_ALL):
 .PHONY: clean-all $(CLEAN_ALL)
 
 ### Build fsimg and ramdisk for Nanos-lite
-APPS = doom onscripter fceux
+APPS = onscripter pal fceux doom bird $(EXTRA_APPS)
 TESTS =
 FSIMG_GENERATED_DIRS = $(NAVY_HOME)/fsimg/bin $(NAVY_HOME)/fsimg/share/games $(NAVY_HOME)/fsimg/share/slides $(NAVY_HOME)/fsimg/tmp
 
