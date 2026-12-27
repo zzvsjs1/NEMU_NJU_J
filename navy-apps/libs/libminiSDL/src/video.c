@@ -2,17 +2,11 @@
 #include <sdl-video.h>
 #include <sdl-file.h>
 #include <assert.h>
-#include <fcntl.h>
 #include <limits.h>
 #include <stdarg.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h>
-
-#ifndef SDL_DISPINFO_PATH
-#define SDL_DISPINFO_PATH "/proc/dispinfo"
-#endif
 
 static uint32_t *update_argb_buf = NULL;
 static size_t update_argb_cap = 0;
@@ -107,68 +101,11 @@ static int checked_argb_count(int w, int h, size_t *pixels)
     return *pixels <= SIZE_MAX / sizeof(uint32_t);
 }
 
-static int read_runtime_display_size(int *display_w, int *display_h)
-{
-    assert(display_w != NULL);
-    assert(display_h != NULL);
-
-    const int fd = open(SDL_DISPINFO_PATH, O_RDONLY);
-    if (fd < 0)
-    {
-        report_video_mode_error("SDL_SetVideoMode: cannot open %s to check the runtime display size", SDL_DISPINFO_PATH);
-        return -1;
-    }
-
-    char buffer[64];
-    const ssize_t nread = read(fd, buffer, sizeof(buffer) - 1);
-    const int close_ret = close(fd);
-
-    if (nread < 0)
-    {
-        report_video_mode_error("SDL_SetVideoMode: cannot read %s to check the runtime display size", SDL_DISPINFO_PATH);
-        return -1;
-    }
-
-    if (close_ret != 0)
-    {
-        report_video_mode_error("SDL_SetVideoMode: cannot close %s after checking the runtime display size", SDL_DISPINFO_PATH);
-        return -1;
-    }
-
-    buffer[nread] = '\0';
-
-    if (sscanf(buffer, "WIDTH:%d\nHEIGHT:%d\n", display_w, display_h) != 2 || *display_w <= 0 || *display_h <= 0)
-    {
-        report_video_mode_error("SDL_SetVideoMode: invalid display information from %s: %s", SDL_DISPINFO_PATH, buffer);
-        return -1;
-    }
-
-    return 0;
-}
-
 static int hardware_canvas_fits_runtime_display(int requested_w, int requested_h)
 {
-    /*
-     * NDL can centre a hardware canvas inside the physical framebuffer, but it
-     * cannot make the framebuffer larger.  When ONScripter asks for 640x480 on a
-     * NEMU build configured as 400x300, letting the request reach NDL only gives a
-     * late assert.  If the assert were removed, the maths below NDL would become
-     * negative: the centred canvas offset would be (400 - 640) / 2, and later
-     * /dev/fb writes would point outside the visible framebuffer.  miniSDL is the
-     * first layer that has both pieces of information needed for a useful runtime
-     * check: the SDL mode requested by the program and the actual display size
-     * exported by Nanos-lite through /proc/dispinfo.  Rejecting the mode here
-     * keeps the failure at the SDL API boundary, before any framebuffer state is
-     * changed and before NEMU sees an invalid blit rectangle.
-     */
-
     if (requested_w == 0 && requested_h == 0)
     {
-        /*
-         * SDL_SetVideoMode(0, 0, ...) is Navy's "use the whole display" request.
-         * NDL_OpenCanvas() already expands this pair to the runtime display size,
-         * so it is always a fitting canvas as long as /proc/dispinfo is valid.
-         */
+        /* NDL_OpenCanvas resolves the default size, including negotiation with NWM. */
         return 1;
     }
 
@@ -180,10 +117,14 @@ static int hardware_canvas_fits_runtime_display(int requested_w, int requested_h
         return 0;
     }
 
-    int display_w = 0;
-    int display_h = 0;
-    if (read_runtime_display_size(&display_w, &display_h) != 0)
+    /*
+     * An oversized canvas would have a negative offset when centred. Check
+     * fixed sizes before NDL_OpenCanvas can clear the existing framebuffer.
+     */
+    int display_w, display_h;
+    if (NDL_GetDisplaySize(&display_w, &display_h) != 0)
     {
+        report_video_mode_error("SDL_SetVideoMode: cannot query the runtime display size");
         return 0;
     }
 
@@ -834,8 +775,8 @@ SDL_Surface *SDL_SetVideoMode(int width, int height, int bpp, uint32_t flags)
     if (flags & SDL_HWSURFACE)
     {
         /*
-         * NDL_OpenCanvas() clears the physical framebuffer, while this sync clears
-         * the app's newly-created hardware surface inside that canvas. This covers
+         * NDL_OpenCanvas() clears the standalone framebuffer or managed canvas.
+         * Publish the app's newly created hardware surface as well. This covers
          * programs like PAL that open a smaller 8-bit surface after NTerm and then
          * change palettes before the whole logical screen has been repainted.
          */
@@ -1082,7 +1023,7 @@ void SDL_SoftStretchUpdate(SDL_Surface *src, SDL_Rect *srcrect, SDL_Surface *dst
      * nearest-neighbour pass:
      *
      *   - dst->pixels stays current, so later palette-only refreshes still work;
-     *   - argb is sent to /dev/fb immediately, avoiding a second full-screen pass.
+     *   - argb is sent to /dev/framebuffer immediately, avoiding a second full-screen pass.
      *
      * That second point matters on NEMU because every extra full-screen pass also
      * feeds the foreground shadow and VGA dirty-rectangle pipeline.

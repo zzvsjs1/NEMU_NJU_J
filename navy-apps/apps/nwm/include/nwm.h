@@ -14,7 +14,7 @@ class WindowManager;
     _("t", timer) \
     _("ku", keyup) \
     _("kd", keydown) \
-    _("md", mousedown) \
+    _("m", mouse) \
     _("A-GRAVE", switch_window) \
     _("A-UP", moveup_window) \
     _("A-DOWN", movedown_window) \
@@ -30,6 +30,7 @@ class Window
 
     WindowManager *wm;
     int app_to_nwm[2], nwm_to_app[2]; // file descriptors connecting the window's children
+    size_t fb_bytes = 0;
 
   public:
     static const int border_px = 1;
@@ -49,6 +50,8 @@ class Window
     pid_t child_pid;
     int child_status;
     bool smoke_canvas_seen;
+    bool mouse_events = false;
+    bool cursor_events = false;
 
     uint32_t *canvas;
     uint32_t *fb; // directly drawn by children
@@ -81,9 +84,11 @@ class WindowManager
     WindowSwitcher *switcher;
     AppFinder *appfinder;
     bool display_switcher, display_appfinder;
+    bool mouse_inside = false, mouse_captured = false;
 
     void set_focus(Window *);
-    void draw_px(int x, int y, uint32_t col, bool has_alpha);
+    void leave_client();
+    void update_cursor();
     void draw_window(Window *win);
     void validate_smoke_canvases();
     void launch_selected_app();
@@ -101,6 +106,7 @@ class WindowManager
     void handle_event(const char *evt);
     void render();
     void mark_dirty(int x, int y);
+    void mark_rect(int x, int y, int width, int height);
 #define DECLARE_HANDLER(n, h) void evt_##h(const char *);
     FOREACH_EVENT(DECLARE_HANDLER)
 #undef DECLARE_HANDLER

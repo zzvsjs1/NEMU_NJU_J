@@ -1,13 +1,7 @@
 #include <assert.h>
 #include <stdint.h>
 
-#include <NDL.h>
-
-void NDL_OpenCanvas(int *w, int *h)
-{
-    (void)w;
-    (void)h;
-}
+#include "miniSDL-canvas-stub.h"
 
 void NDL_DrawRect(uint32_t *pixels, int x, int y, int w, int h)
 {

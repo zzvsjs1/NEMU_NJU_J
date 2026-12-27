@@ -43,7 +43,8 @@ ifeq ($(DOOM_SC55),1)
   ifneq ($(and $(filter riscv64,$(ISA)),$(wildcard $(DOOM_CXX_SYSROOT)/build-manifest.txt)),)
     NAVY_RUNTIME := cxx
   endif
-  SRCS += navy_score.c navy_music.c navy_sc55_device.c
+  LIBS += libscore
+  SRCS += navy_music.c navy_sc55_device.c
 else
   SRCS += navy_music_stub.c
 endif

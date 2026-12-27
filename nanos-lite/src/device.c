@@ -4,16 +4,21 @@
 #include <memory.h>
 #include <proc.h>
 #include <stdint.h>
-#if defined(__PLATFORM_NEMU)
+#include <sys/audio.h>
+#include <sys/framebuffer.h>
+#include <sys/sc55.h>
 #include "fs_internal.h"
-#endif
+#include "pagewalk.h"
 
 void syscall_request_resched(void);
 
-#if defined(__ARCH_X86_NEMU) || defined(__ARCH_MIPS32_NEMU) || defined(__ARCH_RISCV32_NEMU) || defined(__ARCH_RISCV64_NEMU)
+#if defined(__PLATFORM_NEMU)
 #define NEMU_PLATFORM_CONSTANTS_ONLY
 #include <nemu.h>
 #undef NEMU_PLATFORM_CONSTANTS_ONLY
+#endif
+
+#if defined(__ARCH_X86_NEMU) || defined(__ARCH_MIPS32_NEMU) || defined(__ARCH_RISCV32_NEMU) || defined(__ARCH_RISCV64_NEMU)
 #define NEMU_LAZY_FB_CAPTURE 1
 #define VGACTL_REG_ADDR(reg) (VGACTL_ADDR + (reg) * sizeof(uint32_t))
 
@@ -45,7 +50,7 @@ static inline void fb_mmio_outl(uintptr_t addr, uint32_t data)
 static const char *keyname[256] __attribute__((used)) = {[AM_KEY_NONE] = "NONE", AM_KEYS(NAME)};
 
 /*
- * All foreground apps share one physical /dev/fb. If a smaller app such as
+ * All foreground apps share one physical /dev/framebuffer. If a smaller app such as
  * Bird is centred on the screen, then a wider app such as NSlider can paint
  * outside Bird's canvas. When we later switch back to Bird, Bird may repaint
  * only its own canvas, leaving stale pixels around it.
@@ -65,6 +70,17 @@ static int fb_screen_h = 0;
 static uint32_t *fb_backing[NR_FOREGROUND_PROC] = {};
 static bool fb_backing_stale[NR_FOREGROUND_PROC] = {};
 static bool fb_backing_ready = false;
+
+#if NEMU_LAZY_FB_CAPTURE
+static uint32_t fb_cursor[NR_FOREGROUND_PROC];
+
+static void fb_set_cursor(uint32_t shape)
+{
+    /* The host tracks motion. Only changes to the pointer shape cross MMIO. */
+    fb_mmio_outl(VGACTL_REG_ADDR(NEMU_VGACTL_BLIT_SRC), shape);
+    fb_mmio_outl(VGACTL_REG_ADDR(NEMU_VGACTL_BLIT_CMD), NEMU_VGACTL_BLIT_CMD_CURSOR);
+}
+#endif
 
 #if defined(__ISA_MIPS32__) && defined(NANOS_INIT_MIPS32_PA4)
 /*
@@ -88,15 +104,10 @@ static uint32_t fb_user_bounce[PGSIZE / sizeof(uint32_t)] __attribute__((aligned
  * playing one app's samples through another app's host configuration, which
  * makes the music sound sped up, slowed down, or distorted.
  */
-typedef struct
-{
-    bool configured;
-    uint32_t freq;
-    uint32_t channels;
-    uint32_t samples;
-} ForegroundAudioState;
-
-static ForegroundAudioState audio_state[NR_FOREGROUND_PROC] = {};
+/* A zero frequency marks a slot that has never configured audio. The physical
+ * device can also be started by a child outside these foreground slots. */
+static AudioConfig audio_state[NR_FOREGROUND_PROC] = {};
+static bool audio_started = false;
 static bool audio_restore_pending = false;
 
 static size_t round_up_to_page(size_t size)
@@ -104,7 +115,7 @@ static size_t round_up_to_page(size_t size)
     return (size + PGSIZE - 1) & ~(size_t)(PGSIZE - 1);
 }
 
-static size_t fb_backing_size(void)
+size_t framebuffer_size(void)
 {
     return (size_t)fb_screen_w * (size_t)fb_screen_h * sizeof(uint32_t);
 }
@@ -112,12 +123,12 @@ static size_t fb_backing_size(void)
 static void init_fb_backing(void)
 {
     const AM_GPU_CONFIG_T cfg = io_read(AM_GPU_CONFIG);
-    assert(cfg.present);
+    assert(cfg.present && cfg.width > 0 && cfg.height > 0);
 
     fb_screen_w = cfg.width;
     fb_screen_h = cfg.height;
 
-    const size_t fb_size = fb_backing_size();
+    const size_t fb_size = framebuffer_size();
     const size_t alloc_size = round_up_to_page(fb_size);
     const size_t nr_page = alloc_size / PGSIZE;
 
@@ -136,6 +147,18 @@ static bool valid_foreground_index(int owner)
     return owner >= 0 && owner < NR_FOREGROUND_PROC;
 }
 
+static bool owns_display(int owner)
+{
+#if defined(__ISA_MIPS32__)
+    if (owner < 0)
+    {
+        return true;
+    }
+#endif
+
+    return owner == foreground_pcb_index();
+}
+
 static void update_fb_backing(int owner, const void *buf, size_t offset, size_t len)
 {
     /*
@@ -148,15 +171,7 @@ static void update_fb_backing(int owner, const void *buf, size_t offset, size_t 
         return;
     }
 
-    const size_t fb_size = fb_backing_size();
-
-    if (offset >= fb_size)
-    {
-        return;
-    }
-
-    const size_t copy_len = len < fb_size - offset ? len : fb_size - offset;
-    memcpy((uint8_t *)fb_backing[owner] + offset, buf, copy_len);
+    memcpy((uint8_t *)fb_backing[owner] + offset, buf, len);
     fb_backing_stale[owner] = false;
 }
 
@@ -218,14 +233,19 @@ static void fb_restore_foreground(void)
     }
 
     io_write(AM_GPU_FBDRAW, 0, 0, fb_backing[owner], fb_screen_w, fb_screen_h, true);
+
+#if NEMU_LAZY_FB_CAPTURE
+    fb_set_cursor(fb_cursor[owner]);
+#endif
 }
 
-static void audio_program(uint32_t freq, uint32_t channels, uint32_t samples)
+static void audio_program(const AudioConfig *config)
 {
-    io_write(AM_AUDIO_CTRL, .freq = freq, .channels = channels, .samples = samples);
+    io_write(AM_AUDIO_CTRL, .freq = config->freq, .channels = config->channels, .samples = config->samples);
+    audio_started = true;
 }
 
-static void audio_remember_current(uint32_t freq, uint32_t channels, uint32_t samples)
+static void audio_remember_current(const AudioConfig *config)
 {
     /*
      * Userspace SDL state survives a foreground switch, but the single physical
@@ -239,12 +259,7 @@ static void audio_remember_current(uint32_t freq, uint32_t channels, uint32_t sa
         return;
     }
 
-    audio_state[owner] = (ForegroundAudioState){
-        .configured = true,
-        .freq = freq,
-        .channels = channels,
-        .samples = samples,
-    };
+    audio_state[owner] = *config;
 }
 
 static void audio_restore_foreground(void)
@@ -256,9 +271,9 @@ static void audio_restore_foreground(void)
         return;
     }
 
-    const ForegroundAudioState *state = &audio_state[owner];
+    const AudioConfig *state = &audio_state[owner];
 
-    if (!state->configured)
+    if (state->freq == 0)
     {
         return;
     }
@@ -270,7 +285,7 @@ static void audio_restore_foreground(void)
      * audio callback once after polling events. Restoring here prevents the old
      * app from writing one last callback through the new app's audio format.
      */
-    audio_program(state->freq, state->channels, state->samples);
+    audio_program(state);
 }
 
 void device_note_foreground_switch(void)
@@ -359,16 +374,18 @@ static size_t format_mouse_event(char *event, size_t event_size, AM_INPUT_MOUSE_
 
 static size_t copy_event_record(void *buf, size_t len, const char *event, size_t event_len)
 {
-    /* /dev/events is a byte stream in navy apps.  A short userspace buffer may
-     * receive a truncated record; the caller decides when to poll again.
-     */
+    /* Each input read consumes one record, even when the buffer only fits a prefix. */
     const size_t write_len = event_len > len ? len : event_len;
     memcpy(buf, event, write_len);
     return write_len;
 }
 
-static size_t read_keyboard_event(void *buf, size_t len)
+size_t keyboard_read(void *buf, size_t offset, size_t len)
 {
+    (void)offset;
+    if (len == 0)
+        return 0;
+
     AM_INPUT_KEYBRD_T keyboard = io_read(AM_INPUT_KEYBRD);
 
     if (keyboard.keycode == AM_KEY_NONE)
@@ -395,8 +412,12 @@ static size_t read_keyboard_event(void *buf, size_t len)
     return copy_event_record(buf, len, event, (size_t)format_len);
 }
 
-static size_t read_mouse_event(void *buf, size_t len)
+size_t mouse_read(void *buf, size_t offset, size_t len)
 {
+    (void)offset;
+    if (len == 0)
+        return 0;
+
     AM_INPUT_MOUSE_T mouse = io_read(AM_INPUT_MOUSE);
 
     if (mouse.type == AM_MOUSE_NONE)
@@ -417,6 +438,7 @@ static size_t read_mouse_event(void *buf, size_t len)
 
 size_t serial_write(const void *buf, size_t offset, size_t len)
 {
+    (void)offset;
     const char *buff = (const char *)buf;
 
     for (size_t i = 0; i < len; i++)
@@ -427,186 +449,109 @@ size_t serial_write(const void *buf, size_t offset, size_t len)
     return len;
 }
 
-size_t events_read(void *buf, size_t offset, size_t len)
+int framebuffer_ioctl(unsigned long request, void *argument)
 {
-    static bool prefer_mouse = false;
-    (void)offset;
-
-    /*
-     * Keyboard hotkeys and mouse movement share one text device.  Alternating the
-     * first source is a small fairness rule: rapid mouse motion should not delay
-     * foreground switches, and a held key should not hide cursor updates.
-     */
-    size_t n = 0;
-
-    if (prefer_mouse)
+    if (request != FRAMEBUFFER_GET_INFO && request != FRAMEBUFFER_SET_CURSOR)
     {
-        n = read_mouse_event(buf, len);
-
-        if (n == 0)
-            n = read_keyboard_event(buf, len);
-    }
-    else
-    {
-        n = read_keyboard_event(buf, len);
-
-        if (n == 0)
-            n = read_mouse_event(buf, len);
+        return -FS_ENOTTY;
     }
 
-    prefer_mouse = !prefer_mouse;
-    return n;
+    if (argument == NULL)
+    {
+        return -FS_EFAULT;
+    }
+
+    if (request == FRAMEBUFFER_SET_CURSOR)
+    {
+#if NEMU_LAZY_FB_CAPTURE
+        uint32_t shape;
+        memcpy(&shape, argument, sizeof(shape));
+
+        if (shape >= FRAMEBUFFER_CURSOR_COUNT)
+        {
+            return -FS_EINVAL;
+        }
+
+        const int owner = current_pcb_index();
+
+        if (valid_foreground_index(owner))
+        {
+            fb_cursor[owner] = shape;
+        }
+
+        if (owns_display(owner))
+        {
+            fb_set_cursor(shape);
+        }
+
+        return 0;
+#else
+        return -FS_ENOTTY;
+#endif
+    }
+
+    const FramebufferInfo info = {.width = fb_screen_w, .height = fb_screen_h};
+    memcpy(argument, &info, sizeof(info));
+    return 0;
 }
 
-size_t dispinfo_read(void *buf, size_t offset, size_t len)
+/* A linear write can start or end partway through a row. Draw the partial
+ * rows separately and batch complete rows into one rectangle when possible. */
+static void draw_framebuffer(const void *buf, size_t offset, size_t len)
 {
-    /* /proc/dispinfo is regenerated on every read from the current AM GPU
-     * config, so it stays correct even if the display size is supplied by NEMU.
-     * The existing simple procfs model ignores offset for this synthetic file.
-     */
-    const AM_GPU_CONFIG_T gpuConfig = io_read(AM_GPU_CONFIG);
-    assert(gpuConfig.present);
-
-    char buff[64];
-
-    int total = sprintf(buff, "WIDTH:%d\nHEIGHT:%d\n", gpuConfig.width, gpuConfig.height);
-
-    if (total < 0 || total > 64)
-    {
-        Log("dispinfo_read: total < 0 || total > 64  total=%d", total);
-        assert(0);
-
-        total = 0;
-    }
-
-    const size_t avail = total;
-    const size_t toCopy = avail < len ? avail : len;
-
-    // Copy data to user program.
-    memcpy(buf, buff, toCopy);
-
-    return toCopy;
-}
-
-#if defined(__ISA_MIPS32__) && defined(NANOS_INIT_MIPS32_PA4)
-static void draw_scheduled_foreground(const void *buf, size_t pixel_offset, size_t pixel_count)
-{
-    const size_t capacity = sizeof(fb_user_bounce) / sizeof(fb_user_bounce[0]);
-    const uint32_t *source = (const uint32_t *)buf;
-    size_t destination = pixel_offset;
-    size_t remaining = pixel_count;
-
-    assert(fb_screen_w > 0);
-    assert(capacity >= (size_t)fb_screen_w);
+    const uint8_t *source = buf;
+    const size_t width = (size_t)fb_screen_w;
+    size_t position = offset / sizeof(uint32_t);
+    size_t remaining = len / sizeof(uint32_t);
 
     while (remaining > 0)
     {
-        const int row = (int)(destination / (size_t)fb_screen_w);
-        const int col = (int)(destination % (size_t)fb_screen_w);
-        size_t copied_pixels;
-        int draw_width;
-        int draw_height;
+        size_t batch = remaining;
+#if defined(__ISA_MIPS32__) && defined(NANOS_INIT_MIPS32_PA4)
+        const size_t capacity = sizeof(fb_user_bounce) / sizeof(fb_user_bounce[0]);
+        if (batch > capacity)
+            batch = capacity;
+#endif
 
-        if (col == 0 && remaining >= (size_t)fb_screen_w)
-        {
-            /* Batch as many complete rows as the direct-mapped buffer holds. */
-            size_t rows = remaining / (size_t)fb_screen_w;
-            const size_t capacity_rows = capacity / (size_t)fb_screen_w;
+        const size_t column = position % width;
+        const size_t draw_width = batch < width - column ? batch : width - column;
+        const size_t draw_height = draw_width == width ? batch / width : 1;
+        const size_t count = draw_width * draw_height;
+        void *pixels = (void *)source;
 
-            if (rows > capacity_rows)
-                rows = capacity_rows;
+#if defined(__ISA_MIPS32__) && defined(NANOS_INIT_MIPS32_PA4)
+        memcpy(fb_user_bounce, source, count * sizeof(uint32_t));
+        pixels = fb_user_bounce;
+#endif
+        io_write(AM_GPU_FBDRAW, (int)column, (int)(position / width), pixels,
+                 (int)draw_width, (int)draw_height, count == remaining);
 
-            copied_pixels = rows * (size_t)fb_screen_w;
-            draw_width = fb_screen_w;
-            draw_height = (int)rows;
-        }
-        else
-        {
-            /* Finish the current linear row before advancing to the next one. */
-            const size_t row_remaining = (size_t)fb_screen_w - (size_t)col;
-            copied_pixels = remaining < row_remaining ? remaining : row_remaining;
-
-            if (copied_pixels > capacity)
-                copied_pixels = capacity;
-
-            assert(copied_pixels <= (size_t)INT32_MAX);
-            draw_width = (int)copied_pixels;
-            draw_height = 1;
-        }
-
-        memcpy(fb_user_bounce, source, copied_pixels * sizeof(fb_user_bounce[0]));
-        io_write(AM_GPU_FBDRAW, col, row, fb_user_bounce, draw_width, draw_height, true);
-
-        source += copied_pixels;
-        destination += copied_pixels;
-        remaining -= copied_pixels;
+        source += count * sizeof(uint32_t);
+        position += count;
+        remaining -= count;
     }
 }
-#endif
 
-size_t fb_write(const void *buf, size_t offset, size_t len)
+size_t framebuffer_write(const void *buf, size_t offset, size_t len)
 {
     assert(fb_backing_ready);
-    assert(len % sizeof(uint32_t) == 0);
+    if (len == 0)
+        return 0;
+
+    const size_t size = framebuffer_size();
+    if (offset % sizeof(uint32_t) != 0 || len % sizeof(uint32_t) != 0 ||
+        offset > size || len > size - offset)
+        return (size_t)-FS_EINVAL;
 
     const int owner = current_pcb_index();
-    const int foreground_owner = foreground_pcb_index();
 
-#if defined(__ISA_MIPS32__)
-    if (owner >= 0 && owner != foreground_owner)
-#else
-    if (owner != foreground_owner)
-#endif
+    if (!owns_display(owner))
     {
         update_fb_backing(owner, buf, offset, len);
         return len;
     }
 
-    const int screenW = fb_screen_w;
-
-    // Compute necessary variables.
-    const size_t byteOffset = offset;                         // offset in bytes
-    const size_t pixelOffset = byteOffset / sizeof(uint32_t); // now in pixels
-
-    int row = (int)(pixelOffset / screenW); // integer division → row
-    int col = (int)(pixelOffset % screenW); // remainder → column
-
-    size_t pixelCount = len / sizeof(uint32_t); // len is bytes → divide to get pixel count
-
-    if (pixelCount == 0)
-    {
-        return len;
-    }
-
-    // printf("offset=%d row=%d col=%d wPixels=%d\n", (int)offset, row, col, wPixels);
-
-    /*
-     * Full-width writes are common when an app repaints a whole image.  Send
-     * those as one multi-row draw so the VGA sync flag is raised once instead of
-     * once per row.  Other linear spans keep the old one-span behaviour.
-     */
-#if defined(__ISA_MIPS32__) && defined(NANOS_INIT_MIPS32_PA4)
-    if (owner >= 0)
-    {
-        draw_scheduled_foreground(buf, pixelOffset, pixelCount);
-    }
-    else if (col == 0 && pixelCount >= (size_t)screenW && pixelCount % (size_t)screenW == 0)
-#else
-    if (col == 0 && pixelCount >= (size_t)screenW && pixelCount % (size_t)screenW == 0)
-#endif
-    {
-        const int hPixels = (int)(pixelCount / (size_t)screenW);
-        io_write(AM_GPU_FBDRAW, col, row, (void *)buf, screenW, hPixels, true);
-    }
-    else
-    {
-        /* Userspace framebuffer writes are expected to describe one linear span.
-         * Non-full-width spans cannot wrap across rows here, so preserving the old
-         * one-row draw keeps MiniSDL's simple /dev/fb contract intact.
-         */
-        assert(pixelCount <= (size_t)INT32_MAX);
-        io_write(AM_GPU_FBDRAW, col, row, (void *)buf, (int)pixelCount, 1, true);
-    }
+    draw_framebuffer(buf, offset, len);
 
 #if NEMU_LAZY_FB_CAPTURE
     /*
@@ -629,96 +574,92 @@ size_t fb_write(const void *buf, size_t offset, size_t len)
     return len;
 }
 
-// Semantics: write `len` bytes starting at (uint8_t*)buf + offset, block until all bytes are queued.
-// Note: offset applies to the user buffer, not the device, since a stream device has no seek position.
-size_t sb_write(const void *buf, size_t offset, size_t len)
+int audio_ioctl(unsigned long request, void *argument)
 {
-    if (buf == NULL || len == 0)
+    if (request != AUDIO_SET_CONFIG)
+        return -FS_ENOTTY;
+
+    if (argument == NULL)
+        return -FS_EFAULT;
+
+    /* Take one aligned copy before validating or changing the live stream. */
+    AudioConfig config;
+    memcpy(&config, argument, sizeof(config));
+    if (!audio_config_valid(&config))
+        return -FS_EINVAL;
+
+    audio_remember_current(&config);
+    audio_program(&config);
+    return 0;
+}
+
+static int32_t audio_free_bytes(void)
+{
+    int capacity = io_read(AM_AUDIO_CONFIG).bufsize;
+    int used = io_read(AM_AUDIO_STATUS).count;
+    return used >= capacity ? 0 : capacity - used;
+}
+
+size_t audio_read(void *buf, size_t offset, size_t len)
+{
+    (void)offset;
+    if (len == 0)
         return 0;
 
-    const uint8_t *p = (const uint8_t *)buf + offset;
-    size_t remain = len;
+    int32_t available = audio_free_bytes();
+    size_t count = len < sizeof(available) ? len : sizeof(available);
+    memcpy(buf, &available, count);
+    return count;
+}
 
-    while (remain > 0)
+size_t audio_write(const void *buf, size_t offset, size_t len)
+{
+    (void)offset;
+    if (len == 0)
+        return 0;
+
+    /* No callback drains the hardware queue until the first configuration. */
+    if (!audio_started)
+        return (size_t)-FS_EINVAL;
+
+    size_t written = 0;
+    while (written < len)
     {
-        size_t free_bytes = 0;
-
-        // Wait until the device ring buffer exposes some free space
-        while (1)
+        size_t chunk = audio_free_bytes();
+        if (chunk == 0)
         {
-            AM_AUDIO_STATUS_T st = io_read(AM_AUDIO_STATUS);
-            AM_AUDIO_CONFIG_T cfg = io_read(AM_AUDIO_CONFIG);
-            size_t used = (size_t)st.count;
-            size_t cap = (size_t)cfg.bufsize;
-            free_bytes = (used >= cap) ? 0 : (cap - used);
-
-            if (free_bytes > 0)
-                break;
-            MULTIPROGRAM_YIELD(); // be cooperative if a scheduler exists
+            MULTIPROGRAM_YIELD();
+            continue;
         }
 
-        // Write at most the available free space, and no more than what remains
-        size_t n = free_bytes;
+        if (chunk > len - written)
+            chunk = len - written;
 
-        if (n > remain)
-            n = remain;
+        uint8_t *start = (uint8_t *)buf + written;
+#if defined(__ISA_MIPS32__) && defined(NANOS_INIT_MIPS32_PA4)
+        /* A bulk MMIO read cannot trigger a MIPS software TLB refill. Submit
+         * the direct-mapped backing page, stopping at each user page boundary
+         * because successive virtual pages may be physically discontiguous. */
+        if (current != NULL && current->as.ptr != NULL)
+        {
+            uintptr_t address = (uintptr_t)start;
+            uint8_t *page = nanos_pagewalk_lookup_page(current->as.ptr, address);
+            if (page == NULL)
+                return written ? written : (size_t)-FS_EFAULT;
 
-        // Optional, enforce sample frame alignment if the device requires it
-        // size_t frame_bytes = 1;  // e.g., stereo 16-bit PCM is 4 bytes per frame
-        // n -= n % frame_bytes;
-        // if (n == 0) { MULTIPROGRAM_YIELD(); continue; }
+            size_t in_page = address & (PGSIZE - 1);
+            if (chunk > PGSIZE - in_page)
+                chunk = PGSIZE - in_page;
 
-        // Push this chunk
-        Area sbuf;
-        sbuf.start = (void *)p;
-        sbuf.end = (void *)(p + n);
-        io_write(AM_AUDIO_PLAY, sbuf);
-
-        // Advance source pointer
-        p += n;
-        remain -= n;
+            start = page + in_page;
+        }
+#endif
+        Area samples = {.start = start, .end = start + chunk};
+        io_write(AM_AUDIO_PLAY, samples);
+        written += chunk;
     }
 
-    // All requested bytes have been queued to the device
-    return len;
-}
-
-size_t sbctl_write(const void *buf, size_t offset, size_t len)
-{
-    /* MiniSDL writes exactly freq/channels/samples as three 32-bit words.  Any
-     * other length is rejected because a partial audio format would leave NEMU's
-     * host stream in a state no app can reason about.
-     */
-    if (len != 3 * sizeof(uint32_t))
-    {
-        // Not supported
-        return 0;
-    }
-
-    const uint32_t *p = (const uint32_t *)buf;
-    uint32_t freq = p[0];
-    uint32_t channels = p[1];
-    uint32_t samples = p[2];
-
-    // Program the audio device.
-    audio_remember_current(freq, channels, samples);
-    audio_program(freq, channels, samples);
-    return len;
-}
-
-size_t sbctl_read(void *buf, size_t offset, size_t len)
-{
-    /* /dev/sbctl exposes writable space, not used space, matching MiniSDL's
-     * expectation that a positive value means another /dev/sb write can proceed.
-     */
-    AM_AUDIO_STATUS_T st = io_read(AM_AUDIO_STATUS);
-    AM_AUDIO_CONFIG_T cfg = io_read(AM_AUDIO_CONFIG);
-    int32_t free_bytes = (int32_t)cfg.bufsize - (int32_t)st.count;
-
-    // Return one int, truncated to caller's len.
-    size_t to_copy = len < sizeof(int32_t) ? len : sizeof(int32_t);
-    memcpy(buf, &free_bytes, to_copy);
-    return to_copy;
+    return written;
 }
 
 #if defined(__PLATFORM_NEMU)
@@ -751,32 +692,72 @@ void sc55_release(void)
     sc55_state = SC55_FREE;
 }
 
+int sc55_ioctl(unsigned long request, void *argument)
+{
+    if (request != SC55_SET_SAMPLE_RATE && request != SC55_GET_PENDING)
+    {
+        return -FS_ENOTTY;
+    }
+
+    if (argument == NULL)
+    {
+        return -FS_EFAULT;
+    }
+
+    if (request == SC55_GET_PENDING)
+    {
+        if (sc55_state != SC55_READY)
+        {
+            return -FS_EINVAL;
+        }
+
+        AM_SC55_STATUS_T status = io_read(AM_SC55_STATUS);
+
+        if (!status.ok)
+        {
+            return -FS_ENOTTY;
+        }
+
+        memcpy(argument, &status.pending, sizeof(status.pending));
+        return 0;
+    }
+
+    /* Opening the hardware resets the synthesiser. A duplicate descriptor
+     * must not reset an active session underneath another user of it. */
+    if (sc55_state != SC55_AWAITING_RATE)
+    {
+        return -FS_EBUSY;
+    }
+
+    uint32_t rate;
+    memcpy(&rate, argument, sizeof(rate));
+
+    if (rate < NEMU_SC55_MIN_RATE || rate > INT32_MAX)
+    {
+        return -FS_EINVAL;
+    }
+
+    AM_SC55_CTRL_T ctrl = {.sample_rate = rate};
+    ioe_write(AM_SC55_CTRL, &ctrl);
+
+    if (!ctrl.ok)
+    {
+        return -FS_EIO;
+    }
+
+    sc55_state = SC55_READY;
+    return 0;
+}
+
 size_t sc55_write(const void *buf, size_t offset, size_t len)
 {
     (void)offset;
     if (len == 0)
         return 0;
 
-    if (sc55_state == SC55_AWAITING_RATE)
-    {
-        uint32_t rate;
-        if (len != sizeof(rate))
-            return (size_t)-FS_EINVAL;
+    if (sc55_state != SC55_READY)
+        return (size_t)-FS_EINVAL;
 
-        memcpy(&rate, buf, sizeof(rate));
-        if (rate == 0)
-            return (size_t)-FS_EINVAL;
-
-        AM_SC55_CTRL_T ctrl = {.sample_rate = rate};
-        ioe_write(AM_SC55_CTRL, &ctrl);
-        if (!ctrl.ok)
-            return (size_t)-FS_EIO;
-
-        sc55_state = SC55_READY;
-        return len;
-    }
-
-    assert(sc55_state == SC55_READY);
     AM_SC55_MIDI_T midi = {.data = buf, .bytes = len};
     ioe_write(AM_SC55_MIDI, &midi);
     return midi.bytes ? midi.bytes : (size_t)-FS_EIO;

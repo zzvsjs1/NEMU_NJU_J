@@ -57,6 +57,7 @@ AM_DEVREG(26, TIMER_REALTIME, RD, uint64_t us);
 AM_DEVREG(27, SC55_CTRL, WR, uint32_t sample_rate; bool ok);
 AM_DEVREG(28, SC55_MIDI, WR, const void *data; size_t bytes);
 AM_DEVREG(29, SC55_RENDER, WR, void *data; size_t bytes);
+AM_DEVREG(30, SC55_STATUS, RD, bool ok; uint32_t pending);
 #endif
 
 // Input

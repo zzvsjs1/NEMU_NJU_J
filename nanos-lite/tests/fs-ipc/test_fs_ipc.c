@@ -11,14 +11,6 @@
 #define __MEMORY_H__
 #define PGSIZE 4096
 
-typedef struct
-{
-    bool present;
-    size_t vmemsz;
-} AM_GPU_CONFIG_T;
-
-#define io_read(reg) ((AM_GPU_CONFIG_T){.present = true, .vmemsz = 640 * 480 * 4})
-
 static size_t live_pages;
 static int allocation_budget = -1;
 
@@ -146,7 +138,50 @@ size_t serial_write(const void *buffer, size_t offset, size_t length)
     return length;
 }
 
-size_t events_read(void *buffer, size_t offset, size_t length)
+size_t keyboard_read(void *buffer, size_t offset, size_t length)
+{
+    assert(offset == 0 && length >= 5);
+    memcpy(buffer, "kd A\n", 5);
+    return 5;
+}
+
+size_t mouse_read(void *buffer, size_t offset, size_t length)
+{
+    assert(offset == 0 && length >= 9);
+    memcpy(buffer, "mm 1 2 0\n", 9);
+    return 9;
+}
+
+size_t framebuffer_size(void)
+{
+    return 640 * 480 * sizeof(uint32_t);
+}
+
+size_t framebuffer_write(const void *buffer, size_t offset, size_t length)
+{
+    return serial_write(buffer, offset, length);
+}
+
+int framebuffer_ioctl(unsigned long request, void *argument)
+{
+    (void)request;
+    (void)argument;
+    return -FS_ENOTTY;
+}
+
+size_t audio_write(const void *buffer, size_t offset, size_t length)
+{
+    return serial_write(buffer, offset, length);
+}
+
+int audio_ioctl(unsigned long request, void *argument)
+{
+    (void)request;
+    (void)argument;
+    return -FS_ENOTTY;
+}
+
+size_t audio_read(void *buffer, size_t offset, size_t length)
 {
     (void)buffer;
     (void)offset;
@@ -154,29 +189,87 @@ size_t events_read(void *buffer, size_t offset, size_t length)
     return 0;
 }
 
-size_t dispinfo_read(void *buffer, size_t offset, size_t length)
+static void test_serial_device(void)
 {
-    return events_read(buffer, offset, length);
+    int fd = fs_open("/dev/serial", FS_O_WRONLY | FS_O_CLOEXEC, 0);
+    assert(fd > 2);
+    assert(fs_open("/dev/serial", FS_O_RDONLY, 0) == -FS_EACCES);
+    assert(fs_open("/dev/serial", FS_O_RDWR, 0) == -FS_EACCES);
+
+    NanosStat serial, standard_error;
+    assert(fs_stat("/dev/serial", &serial) == 0 && serial.mode == (NANOS_S_IFCHR | 0222u));
+    assert(fs_fstat(2, &standard_error) == 0 && serial.ino != standard_error.ino);
+    assert(fs_fstat(fd, &serial) == 0 && serial.mode == (NANOS_S_IFCHR | 0222u));
+    assert(fs_fcntl(fd, 1, 0) == FS_FD_CLOEXEC);
+    assert(fs_read(fd, &serial, 1) == (size_t)-FS_EBADF);
+    assert(fs_write(fd, "test", 4) == 4);
+    assert(fs_ioctl(fd, 0, NULL) == -FS_ENOTTY);
+    assert(fs_close(fd) == 0);
+    assert(fs_write(1, "ok", 2) == 2 && fs_write(2, "ok", 2) == 2);
 }
 
-size_t fb_write(const void *buffer, size_t offset, size_t length)
+static void test_framebuffer_device(void)
 {
-    return serial_write(buffer, offset, length);
+    int fd = fs_open("/dev/framebuffer", FS_O_WRONLY | FS_O_CLOEXEC, 0);
+    assert(fd >= 0);
+    assert(fs_open("/dev/fb", FS_O_WRONLY, 0) < 0);
+    assert(fs_open("/proc/dispinfo", FS_O_RDONLY, 0) < 0);
+    assert(fs_open("/dev/framebuffer", FS_O_RDONLY, 0) == -FS_EACCES);
+    assert(fs_open("/dev/framebuffer", FS_O_RDWR, 0) == -FS_EACCES);
+
+    NanosStat info;
+    assert(fs_stat("/dev/framebuffer", &info) == 0 && info.ino == 4);
+    assert(info.mode == (NANOS_S_IFCHR | 0222u));
+    assert(fs_fstat(fd, &info) == 0 && info.size == (int64_t)framebuffer_size());
+    assert(fs_lseek(fd, 0, SEEK_END) == framebuffer_size());
+    assert(fs_lseek(fd, 1, SEEK_CUR) == (size_t)-FS_EINVAL);
+    assert(fs_lseek(fd, 0, SEEK_CUR) == framebuffer_size());
+    assert(fs_ioctl(fd, 0, NULL) == -FS_ENOTTY);
+
+    int other = fs_open("dev/framebuffer", FS_O_WRONLY, 0);
+    assert(other >= 0 && fs_lseek(other, 0, SEEK_CUR) == 0);
+    assert(fs_close(other) == 0);
+    assert(fs_close(fd) == 0);
 }
 
-size_t sb_write(const void *buffer, size_t offset, size_t length)
+static void test_audio_device(void)
 {
-    return serial_write(buffer, offset, length);
+    int fd = fs_open("/dev/audio", FS_O_RDWR | FS_O_CLOEXEC, 0);
+    assert(fd >= 0);
+    assert(fs_open("/dev/sb", FS_O_WRONLY, 0) < 0);
+    assert(fs_open("/dev/sbctl", FS_O_RDWR, 0) < 0);
+    assert(fs_open("/dev/audio", FS_O_RDONLY, 0) == -FS_EINVAL);
+    assert(fs_open("/dev/audio", FS_O_WRONLY, 0) == -FS_EINVAL);
+    NanosStat audio, mouse;
+    assert(fs_fstat(fd, &audio) == 0 && audio.mode == (NANOS_S_IFCHR | 0666u));
+    assert(fs_stat("/dev/mouse", &mouse) == 0 && mouse.ino == 9);
+    assert(fs_ioctl(1, 0, NULL) == -FS_ENOTTY);
+    assert(fs_close(fd) == 0);
+    assert(fs_ioctl(fd, 0, NULL) == -FS_EBADF);
 }
 
-size_t sbctl_write(const void *buffer, size_t offset, size_t length)
+static void test_input_devices(void)
 {
-    return serial_write(buffer, offset, length);
-}
+    int keyboard = fs_open("/dev/keyboard", FS_O_RDONLY | FS_O_CLOEXEC, 0);
+    int mouse = fs_open("/dev/mouse", FS_O_RDONLY | FS_O_CLOEXEC, 0);
+    assert(keyboard >= 0 && mouse >= 0 && keyboard != mouse);
+    assert(fs_open("/dev/events", FS_O_RDONLY, 0) < 0);
+    assert(fs_open("/dev/keyboard", FS_O_WRONLY, 0) == -FS_EACCES);
+    assert(fs_open("/dev/mouse", FS_O_RDWR, 0) == -FS_EACCES);
 
-size_t sbctl_read(void *buffer, size_t offset, size_t length)
-{
-    return events_read(buffer, offset, length);
+    NanosStat keyboard_stat, mouse_stat;
+    assert(fs_stat("/dev/keyboard", &keyboard_stat) == 0);
+    assert(fs_fstat(mouse, &mouse_stat) == 0);
+    assert(keyboard_stat.mode == (NANOS_S_IFCHR | 0444u));
+    assert(mouse_stat.mode == (NANOS_S_IFCHR | 0444u));
+    assert(keyboard_stat.ino != mouse_stat.ino);
+
+    char buffer[32];
+    assert(fs_read(mouse, buffer, sizeof(buffer)) == 9 && memcmp(buffer, "mm 1 2 0\n", 9) == 0);
+    assert(fs_read(keyboard, buffer, sizeof(buffer)) == 5 && memcmp(buffer, "kd A\n", 5) == 0);
+    assert(fs_write(mouse, buffer, 1) == (size_t)-FS_EBADF);
+    assert(fs_close(mouse) == 0);
+    assert(fs_close(keyboard) == 0);
 }
 
 static void test_process_descriptors(void)
@@ -325,6 +418,10 @@ static void test_memory_files(void)
 int main(void)
 {
     init_fs();
+    test_input_devices();
+    test_serial_device();
+    test_framebuffer_device();
+    test_audio_device();
     test_process_descriptors();
     test_pipes();
     test_memory_files();

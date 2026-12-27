@@ -44,6 +44,9 @@ WindowManager::~WindowManager()
 Window *WindowManager::spawn(const char *path, const char *argv[])
 {
     static int wx = 0, wy = 0;
+    // A client can check a requested mode before negotiating its own canvas.
+    char display_size[48];
+    snprintf(display_size, sizeof(display_size), "NWM_DISPLAY_SIZE=%dx%d", w, h);
     char navyhome[128];
     const char *home = getenv("NAVY_HOME");
     snprintf(navyhome, sizeof(navyhome), "NAVY_HOME=%s", home ? home : "");
@@ -53,6 +56,7 @@ Window *WindowManager::spawn(const char *path, const char *argv[])
 #endif
     const char *envp[] = {
         "NWM_APP=1",
+        display_size,
         smoke_test ? "NWM_SMOKE_TEST=1" : "NWM_SMOKE_TEST=0",
 #ifdef __ISA_NATIVE__
         ld_preload,
@@ -74,7 +78,7 @@ Window *WindowManager::spawn(const char *path, const char *argv[])
                 return nullptr;
             }
 
-            focus = win;
+            set_focus(win);
             win->move(wx, wy);
             wx += 30;
             wy += 20;
@@ -87,7 +91,16 @@ Window *WindowManager::spawn(const char *path, const char *argv[])
 
 void WindowManager::render()
 {
-    draw_window(background); // TODO: more gracefully handle these
+    update_cursor();
+
+    /* Finish marking tiles before compositing. Changes in the switcher's
+     * transparent margins can expose previously covered windows. */
+    if (focus && display_switcher)
+    {
+        switcher->sync();
+    }
+
+    draw_window(background);
 
     if (focus)
     {
@@ -103,7 +116,6 @@ void WindowManager::render()
 
         if (display_switcher)
         {
-            ((WindowSwitcher *)switcher)->sync();
             draw_window(switcher);
         }
     }
@@ -118,31 +130,38 @@ void WindowManager::render()
     for (int y = 0; y < th; y++)
     {
         for (int x = 0; x < tw; x++)
+        {
             if (changed[x + y * tw])
             {
                 int n = 1;
 
                 while (x + n < tw && changed[x + n + y * tw])
-                    n++;
-
-                for (int i = 0; i < T; i++)
                 {
-                    int x1 = x * T, y1 = y * T + i;
+                    n++;
+                }
 
-                    if (y1 >= h)
-                        continue;
-                    int sz = T * n;
+                int x1 = x * T, y1 = y * T;
+                int columns = x1 + n * T > w ? w - x1 : n * T;
+                int rows = y1 + T > h ? h - y1 : T;
+                uint32_t *src = fb + y1 * w + x1;
 
-                    if (x1 + T * n > w)
+                /* NDL accepts packed pixels. A whole tile row is already
+                 * contiguous, so send it with one framebuffer write. */
+                if (columns == w)
+                {
+                    NDL_DrawRect(src, 0, y1, w, rows);
+                }
+                else
+                {
+                    for (int i = 0; i < rows; ++i)
                     {
-                        sz -= x1 + T * n - w;
+                        NDL_DrawRect(src + i * w, x1, y1 + i, columns, 1);
                     }
-
-                    NDL_DrawRect(&fb[y1 * w + x1], x1, y1, sz, 1);
                 }
 
                 x += n - 1;
             }
+        }
     }
 
     memset(changed, false, tw * th);
@@ -202,62 +221,92 @@ void WindowManager::validate_smoke_canvases()
 
 void WindowManager::set_focus(Window *win)
 {
+    leave_client();
+
     if (focus)
+    {
         focus->draw();
+    }
 
     focus = win;
 
     if (focus)
-        focus->draw();
-}
-
-void WindowManager::draw_px(int x, int y, uint32_t color, bool has_alpha)
-{
-    if (x >= 0 && x < w && y >= 0 && y < h)
     {
-        if (!(has_alpha && (color >> 24) != 0))
-        {
-            fb[y * w + x] = color;
-        }
+        focus->draw();
     }
 }
 
 void WindowManager::draw_window(Window *win)
 {
-    if (win->canvas == nullptr)
+    if (!win->canvas)
+    {
         return;
+    }
 
-    const int T = (1 << tile_shift);
+    /* Clip at tile boundaries, then composite contiguous rows. Only manager
+     * overlays use the high byte as a transparent-pixel marker. */
+    const int T = 1 << tile_shift;
 
-    for (int x = 0; x < tw; x++)
-        for (int y = 0; y < th; y++)
-            if (changed[x + y * tw])
+    for (int y = 0; y < th; ++y)
+    {
+        int top = y * T > win->y ? y * T : win->y;
+        int bottom = (y + 1) * T;
+
+        if (bottom > h)
+        {
+            bottom = h;
+        }
+
+        if (bottom > win->y + win->h)
+        {
+            bottom = win->y + win->h;
+        }
+
+        if (bottom <= top)
+        {
+            continue;
+        }
+
+        for (int x = 0; x < tw; ++x)
+        {
+            if (!changed[y * tw + x])
             {
-                int basex = x * T, basey = y * T;
-
-                if (basex + T < win->x)
-                    continue;
-
-                if (basey + T < win->y)
-                    continue;
-
-                if (basex >= win->x + win->w)
-                    continue;
-
-                if (basey >= win->y + win->h)
-                    continue;
-
-                for (int i = 0; i < T; i++)
-                    for (int j = 0; j < T; j++)
-                    {
-                        int x1 = basex + i - win->x, y1 = basey + j - win->y;
-
-                        if (x1 >= 0 && x1 < win->w && y1 >= 0 && y1 < win->h)
-                        {
-                            draw_px(basex + i, basey + j, win->canvas[y1 * win->w + x1], win->has_alpha);
-                        }
-                    }
+                continue;
             }
+
+            int left = x * T > win->x ? x * T : win->x;
+            int right = (x + 1) * T;
+
+            if (right > w)
+            {
+                right = w;
+            }
+
+            if (right > win->x + win->w)
+            {
+                right = win->x + win->w;
+            }
+
+            if (right <= left)
+            {
+                continue;
+            }
+
+            for (int row = top; row < bottom; ++row)
+            {
+                const uint32_t *src = win->canvas + (row - win->y) * win->w + (left - win->x);
+                uint32_t *dst = fb + row * w + left;
+
+                for (int i = 0; i < right - left; ++i)
+                {
+                    if (!win->has_alpha || !(src[i] >> 24))
+                    {
+                        dst[i] = src[i];
+                    }
+                }
+            }
+        }
+    }
 }
 
 void WindowManager::mark_dirty(int x, int y)
@@ -265,5 +314,28 @@ void WindowManager::mark_dirty(int x, int y)
     if (x >= 0 && y >= 0 && x < w && y < h)
     {
         changed[tw * (y >> tile_shift) + (x >> tile_shift)] = true;
+    }
+}
+
+void WindowManager::mark_rect(int x, int y, int width, int height)
+{
+    if (width <= 0 || height <= 0 || x >= w || y >= h || x <= -width || y <= -height)
+    {
+        return;
+    }
+
+    /* Clip in screen coordinates before rounding out to complete tiles.
+     * A moved window may straddle any edge, including a negative origin. */
+    int left = (x < 0 ? 0 : x) >> tile_shift;
+    int top = (y < 0 ? 0 : y) >> tile_shift;
+    int right = (x + width > w ? w - 1 : x + width - 1) >> tile_shift;
+    int bottom = (y + height > h ? h - 1 : y + height - 1) >> tile_shift;
+
+    for (int ty = top; ty <= bottom; ++ty)
+    {
+        for (int tx = left; tx <= right; ++tx)
+        {
+            changed[tw * ty + tx] = true;
+        }
     }
 }

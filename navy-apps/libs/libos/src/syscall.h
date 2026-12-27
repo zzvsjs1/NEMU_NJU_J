@@ -37,7 +37,8 @@ enum
     SYS_fcntl,
     SYS_memfd_create,
     SYS_mmap,
-    SYS_munmap
+    SYS_munmap,
+    SYS_ioctl
 };
 
 #endif

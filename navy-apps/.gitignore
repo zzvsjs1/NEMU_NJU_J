@@ -3,6 +3,7 @@
 !*/
 !Makefile
 !README.md
+!/apps/nmidi/README.zh-CN.md
 !.gitignore
 !*.[cSh]
 !*.cpp

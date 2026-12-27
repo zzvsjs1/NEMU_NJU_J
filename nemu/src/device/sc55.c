@@ -37,6 +37,12 @@ static bool sc55_command(uint32_t command)
         return opened;
     }
 
+    if (command == NEMU_SC55_STATUS && opened)
+    {
+        regs[NEMU_SC55_ARG / 4] = navy_sc55_pending_midi();
+        return true;
+    }
+
     const paddr_t addr = regs[NEMU_SC55_DMA / 4];
     if (!opened || arg == 0 || arg > NEMU_SC55_BLOCK_BYTES || addr % NEMU_SC55_BLOCK_BYTES != 0 || !in_pmem_range(addr, (int)arg))
         return false;

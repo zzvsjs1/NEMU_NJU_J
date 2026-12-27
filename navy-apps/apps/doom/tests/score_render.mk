@@ -11,9 +11,10 @@ PCM_SHA256 ?= 7fcee952b3fba925068bc52b0d404eb766c76de9c891737575160b88f64a1fb7
 
 include sc55/rules.mk
 
+vpath navy_score.c ../../libs/libscore/src
 SRCS += navy_score.c tests/score_render_test.c
 OBJECTS := $(addprefix $(OUT)/,$(addsuffix .o,$(basename $(SRCS))))
-CPPFLAGS += -iquote sc55 -iquote $(SC55_BACKEND) -DNAVY_SC55_ROM_DIR='"$(ROM_DIR)"'
+CPPFLAGS += -I../../libs/libscore/include -iquote sc55 -iquote $(SC55_BACKEND) -DNAVY_SC55_ROM_DIR='"$(ROM_DIR)"'
 CFLAGS += -std=c11 -O2 -MMD -MP
 CXXFLAGS += -std=c++23 -O2 -MMD -MP
 

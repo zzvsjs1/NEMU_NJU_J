@@ -181,12 +181,13 @@ RV32；下面的 RV64 命令会显式覆盖 `ARCH`，或选择 RV64 NEMU defconf
 
 | 设备 | 状态 | 说明 |
 |------|------|------|
-| 串口 | 支持 | 客户机输出通过 NEMU 串口设备写出。 |
+| 串口 | 支持 | `/dev/serial`、标准输出和标准错误输出均可向串口写入字节。 |
 | 时钟 / RTC | 支持 | 64 位微秒计时器，支持 AM uptime。 |
-| 键盘 | 支持 | SDL scancode 队列映射到 AM 按键事件。 |
-| 鼠标 | 支持 | SDL 移动、左/中/右键和滚轮事件会通过 AM 与 `/dev/events` 暴露。 |
-| VGA / framebuffer | 支持 | ARGB8888 framebuffer，并通过 SDL 显示。 |
-| 音频 | 支持 | SDL 音频后端，也支持 headless benchmark 用的 dummy 后端。 |
+| 键盘 | 支持 | `/dev/keyboard` 提供按键按下和松开事件。 |
+| 鼠标 | 支持 | `/dev/mouse` 提供鼠标移动、按键按下和松开、滚轮滚动事件。 |
+| VGA / 帧缓冲区 | 支持 | 通过 `/dev/framebuffer` 查询屏幕尺寸、写入像素。 |
+| 音频 | 支持 | `/dev/audio` 通过 SDL 播放 PCM 音频，也可使用 dummy 后端。 |
+| SC-55 合成器 | 可选 | NEMU 后端和 ROM 可用时，`/dev/sc55` 接收 MIDI 数据并返回立体声 PCM 数据。 |
 | 磁盘 | 支持 | Navy ramdisk 镜像作为磁盘，Nanos-lite 仍保留内嵌 ramdisk fallback。 |
 | SD 卡 | 实验性 / 默认关闭 | 代码存在，但常规 workflow 使用 disk 设备。 |
 
@@ -204,6 +205,7 @@ RISC-V NEMU 设备通过 NEMU 的 MMIO 区域暴露给客户机。AM 平台头�
 | 鼠标 | `0xa0000070` |
 | VGA 控制寄存器 | `0xa0000100` |
 | 音频控制寄存器 | `0xa0000200` |
+| SC-55 控制寄存器 | `0xa0000240` |
 | 磁盘控制寄存器 | `0xa0000300` |
 | Framebuffer | `0xa1000000` |
 | 音频流缓冲区 | `0xa1400000` |
@@ -213,9 +215,11 @@ RISC-V NEMU 设备通过 NEMU 的 MMIO 区域暴露给客户机。AM 平台头�
 
 ### 串口
 
-客户机向 `SERIAL_PORT` 写字节。AM 通过 `putch()` 使用该设备，Nanos-lite
-把它映射为 `/dev/serial`。在 native NEMU 运行时，字节会写到 host 的标准
-错误输出，因此日志和客户机 console 输出不需要单独 UART 窗口也能看到。
+用 `O_WRONLY | O_CLOEXEC` 打开 `/dev/serial` 后，即可调用 `write()` 发送字节。
+Nanos-lite 将该设备的输出以及默认的标准输出和标准错误输出交给 AM 的 `putch()`，
+由它写入 `SERIAL_PORT`。NEMU 将这些字节写到宿主机的标准错误流。
+本地运行的 Navy 直接将 `/dev/serial` 的输出写到宿主机的标准错误流。
+该设备仅支持输出，无需调用 `ioctl()` 配置。
 
 ### Timer 和 RTC
 
@@ -235,25 +239,25 @@ NEMU system mode 会安装 alarm callback 来产生设备中断。CPU 执行循�
 性能批量检查设备更新，但批量大小是有上限的，避免 timer 和输入处理长期得不
 到执行。
 
-### 键盘和事件
+### 键盘
 
-NEMU 把 SDL scancode 转换成 AM key code，并存入一个小 FIFO。AM 读取
-`KBD_ADDR`，按下事件会在 key code 上设置 `0x8000`。Nanos-lite 通过
-`/dev/events` 暴露字符串事件，例如：
+NEMU 将 SDL 扫描码转换为 AM 键码，存入先进先出队列。AM 读取 `KBD_ADDR`，
+根据 `0x8000` 标志位判断按键是按下还是松开，并通过 `AM_INPUT_KEYBRD` 返回。
+按下再松开 A 键时，可从 `/dev/keyboard` 依次读到两条记录。
 
 ```text
 kd A
 ku A
 ```
 
-F1、F2、F3 会被 Nanos-lite 拦截，用于切换前台应用。这些热键不会继续传给
-用户程序。
+游戏模式下，Nanos-lite 在读取键盘时拦截 F1 到 F5，用于切换前台应用。
+即使游戏主要使用鼠标，也需要持续轮询键盘或调用 `NDL_PollEvent()`，这些热键才会生效。
 
 ### 鼠标
 
-鼠标设备是 `MOUSE_ADDR` 上的 MMIO 事件 FIFO。Host SDL 的移动、按键和滚轮事件
-会被记录成 AM 每次读取一个的事件。AM 通过 `AM_INPUT_MOUSE` 暴露该记录，
-Nanos-lite 再输出 `/dev/events` 文本：
+鼠标设备通过 `MOUSE_ADDR` 上的 MMIO 寄存器提供事件队列。AM 每次读取一个
+SDL 鼠标移动、按键或滚轮事件，通过 `AM_INPUT_MOUSE` 返回。
+Nanos-lite 将事件转换为一行文本，供应用程序从 `/dev/mouse` 读取。
 
 ```text
 mm X Y BUTTONS
@@ -262,51 +266,82 @@ mu BUTTON X Y BUTTONS
 mw DX DY X Y BUTTONS
 ```
 
-`NEMU_MOUSE_SCRIPT` 可以在 dummy driver 测试中注入确定性的鼠标事件，适合没有
-真实 host 鼠标指针的自动化运行。
+每次读取最多返回一条记录，没有事件时返回 0 字节。读取一种设备不会消耗另一种设备的事件。
+Navy 应用程序可以用 `NDL_PollKeyboard()` 和 `NDL_PollMouse()` 分别轮询两个设备，
+也可以调用 `NDL_PollEvent()`，由 NDL 交替优先检查键盘和鼠标。
+
+在仓库根目录运行 `bash tools/check-input-devices.sh`，即可测试设备分发、NDL、
+NWM 客户端和本地 SDL 输入。测试客户机时，可用 `NEMU_MOUSE_SCRIPT` 注入固定的
+鼠标事件序列，例如 `move:42,17;down:left;wheel:-1,2;up:left`，无需操作鼠标。
 
 ### VGA 和 Framebuffer
 
-VGA 控制寄存器报告屏幕大小，取决于 `nemu/menuconfig` 中选择的 `400x300` 或
-`800x600`。Framebuffer 是 `FB_ADDR` 上的线性 ARGB8888 MMIO 区域。AM/NEMU
-地址映射为 `1024x768` ARGB8888 图像预留了足够的 framebuffer 空间，因此
-`/dev/fb` 和 `AM_GPU_CONFIG.vmemsz` 可以覆盖更大的客户机侧缓冲区，并且不会
-和音频流缓冲区重叠。AM 的 `AM_GPU_FBDRAW` 会把像素复制到 framebuffer，并在
-需要 flush 时写 sync 寄存器。
+在 Nanos-lite 和本地运行的 Navy 中，用 `O_WRONLY | O_CLOEXEC` 打开
+`/dev/framebuffer`，即可在同一个文件描述符上调用
+`ioctl(fd, FRAMEBUFFER_GET_INFO, &info)` 查询屏幕尺寸。每次调用 `write()`
+写入像素前，先用 `lseek()` 定位。可见帧缓冲区占 `width * height * 4` 字节。
+像素格式和字节偏移量详见 [Navy 设备文件说明](navy-apps/README.md#特殊文件)。
 
-`AM_GPU_MEMCPY` 和 Nanos-lite 的 framebuffer restore 路径都是软件实现的批量
-复制，目标是这个映射 framebuffer。它们有用，是因为能减少客户机侧重复绘制
-循环，但它们不是单独的硬件 GPU 加速器。
+NEMU 的 VGA 控制寄存器报告当前分辨率，取决于配置中的 `400x300` 或 `800x600`。
+线性 ARGB8888 帧缓冲区的起始地址为 `FB_ADDR`。地址映射最多为 `1024x768`
+个像素预留空间，`AM_GPU_CONFIG.vmemsz` 报告 AM 图形操作可用的这部分容量。
+`AM_GPU_MEMCPY` 将数据复制到 AM 图形内存，`AM_GPU_FBDRAW` 通过 NEMU 的矩形复制命令
+一次更新可见帧缓冲区中的指定区域，并在需要刷新屏幕时写入同步寄存器。
 
-Nanos-lite 暴露：
+放大、恢复或重新显示 SDL 窗口时，NEMU 会按原宽高比居中重绘上一次已提交的画面。
+即使应用停在静止画面，也无需点击。窗口和客户机的宽高比不同时，两侧或上下会留黑边。
+在仓库根目录运行 `bash tools/check-nemu-mouse-resize-axis.sh` 可检查两种分辨率下的重绘和鼠标坐标映射。
 
-- `/proc/dispinfo`：屏幕宽高；
-- `/dev/fb`：framebuffer 写入。
+Nanos-lite 为每个可切换的前台进程保存一份全屏画面。切回某个应用时，
+系统会恢复该应用上次的画面，避免其他程序的像素残留在屏幕上。
 
-为了支持前台应用切换，Nanos-lite 给每个可切换前台进程保存一份全屏 shadow
-buffer。切回某个应用时，会恢复该应用上次的 framebuffer 状态，避免其他程序
-留下的旧像素残留在屏幕上。
+在仓库根目录运行以下命令，即可测试本地帧缓冲区和 NDL。
+
+```bash
+NAVY_HOME="$PWD/navy-apps" SDL_VIDEODRIVER=dummy \
+  make -s -C navy-apps/tests/framebuffer-test ISA=native run
+```
 
 ### 音频
 
 音频设备包含频率、声道数、callback sample 数、流缓冲区大小、init 和已使用
 字节数等控制寄存器。音频样本缓冲区是映射在 `AUDIO_SBUF_ADDR` 的 ring buffer。
 
-AM 把样本字节写入 ring buffer 后，会向 count 寄存器写入一个 delta，也就是
-本次新增的字节数。NEMU 在内部维护真实占用量，并用 SDL audio lock 和 host
-callback 串行化更新，避免 host 正在消费音频时 guest 写回旧 count 导致状态
-回退。
+AM 通过批量追加命令提交源地址和字节数。NEMU 将样本复制到环形缓冲区，
+并与 SDL 音频回调共用一把锁来维护缓冲区的占用量。
 
-Nanos-lite 暴露：
-
-- `/dev/sb`：写音频样本；
-- `/dev/sbctl`：设置音频格式和查询剩余缓冲区。
+在 Nanos-lite 和本地运行的 Navy 中，应用程序用 `O_RDWR | O_CLOEXEC` 打开
+`/dev/audio`，在同一个文件描述符上调用 `ioctl(fd, AUDIO_SET_CONFIG, &cfg)`
+配置播放参数，用 `read()` 查询空闲字节数，用 `write()` 写入 16 位有符号 PCM 数据。
+二进制接口详见 [Navy 设备文件说明](navy-apps/README.md#特殊文件)。
+使用 NDL 的应用程序只需重新编译。
 
 由于 NEMU 进程只有一个 host SDL 音频设备，Nanos-lite 会记住每个前台应用的
-音频格式。切回 PAL 这类应用前，会先恢复它自己的音频配置，再让它继续运行。
+音频格式。切回 PAL 这类应用前，会先恢复它自己的音频配置并清空待播放的样本，
+再让它继续运行。
+
+在仓库根目录执行以下命令，即可在没有显示器或扬声器的环境中一起测试音频设备和 NDL。
+
+```bash
+NAVY_HOME="$PWD/navy-apps" SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+  make -s -C navy-apps/tests/audio-test ISA=native run
+```
 
 `CONFIG_AUDIO_DUMMY` 会保留 guest 可见的音频 MMIO 接口，但立即丢弃排队样本。
 这适合无图形、无声卡或 benchmark 运行。
+
+### SC-55 合成器
+
+运行在 NEMU 上的 Nanos-lite 提供 `/dev/sc55`，一次只允许一个合成器会话。
+本地运行的 Navy 不模拟 SC-55。即使成功打开设备，也要检查
+`ioctl(fd, SC55_SET_SAMPLE_RATE, &rate)` 的返回值。启动合成器需要可选的 NEMU 后端及其 ROM。
+
+使用 `NANOS_INIT=nmidi` 启动 [NMidi 播放器](navy-apps/apps/nmidi/README.zh-CN.md)，或在 NWM 中选择 **SC55 MIDI**，即可浏览客户机文件系统并播放 MIDI 文件。
+
+从首次写入设置采样率的旧接口迁移时，请重新编译 Doom 并更新客户机镜像。
+设置采样率、发送 MIDI 数据和读取 PCM 数据的方法详见
+[Navy 设备文件说明](navy-apps/README.md#特殊文件)。
+Doom 将合成器返回的 PCM 数据与音效混合后，通过 `/dev/audio` 播放。
 
 ### Headless SDL、Dummy VGA 和 Dummy Audio
 

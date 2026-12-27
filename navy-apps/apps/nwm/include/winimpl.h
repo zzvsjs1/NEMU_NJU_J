@@ -12,6 +12,7 @@ static const char *nslider_argv[] = {"/bin/nslider", NULL};
 static const char *fceux_argv[] = {"/bin/fceux", NULL};
 static const char *pal_argv[] = {"/bin/pal", NULL};
 static const char *nplayer_argv[] = {"/bin/nplayer", NULL};
+static const char *nmidi_argv[] = {"/bin/nmidi", NULL};
 static const char *typing_argv[] = {"/bin/typing-game", NULL};
 static const char *onscripter_argv[] = {"/bin/onscripter", "-r", "/share/games/onscripter/clannad", NULL};
 
@@ -28,6 +29,7 @@ static const struct
     {"NPlayer", nplayer_argv[0], nplayer_argv},
     {"Pal", pal_argv[0], pal_argv},
     {"ONScripter", onscripter_argv[0], onscripter_argv},
+    {"SC55MIDI", nmidi_argv[0], nmidi_argv}, // Two four-character rows in the finder.
 };
 
 class BgImage : public Window

@@ -111,6 +111,8 @@ static const char *syscall_name(uintptr_t num)
         return "read";
     case SYS_write:
         return "write";
+    case SYS_ioctl:
+        return "ioctl";
     case SYS_close:
         return "close";
     case SYS_lseek:
@@ -320,6 +322,10 @@ void do_syscall(Context *c)
 
     case SYS_fcntl:
         c->GPRx = fs_fcntl((int)arg1, (int)arg2, arg3);
+        break;
+
+    case SYS_ioctl:
+        c->GPRx = fs_ioctl((int)arg1, (unsigned long)arg2, (void *)arg3);
         break;
 
     case SYS_memfd_create:

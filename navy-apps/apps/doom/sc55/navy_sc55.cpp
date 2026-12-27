@@ -119,7 +119,23 @@ bool load_roms(Synth &s)
 
         if (i >= 2)
         {
+#ifdef NEMU_SC55_HOST_ROM_DIR
+            /* Each slot has one pinned digest, checked above on every open.
+             * Keep only its immutable, decoded wave data on the host. Seeking
+             * still boots a fresh MCU, with no voices or effects carried over. */
+            static std::array<std::vector<uint8_t>, std::size(roms)> decoded;
+            auto &wave = decoded[i];
+
+            if (wave.empty())
+            {
+                wave.resize(dest.size());
+                unscramble(raw.data(), wave.data(), static_cast<int>(wave.size()));
+            }
+
+            std::copy(wave.begin(), wave.end(), dest.begin());
+#else
             unscramble(raw.data(), dest.data(), static_cast<int>(dest.size()));
+#endif
         }
     }
 
@@ -218,16 +234,18 @@ int navy_sc55_open(int sample_rate)
         s->source_rate = PCM_GetOutputFrequency(s->pcm);
         s->output_rate = static_cast<uint32_t>(sample_rate);
 
-        // Wait for the firmware to enable its MIDI receiver and receive
-        // interrupts. Use the hardware clock so host speed cannot lose notes.
+        // The serial control register needs both RE (receive enable, bit 4)
+        // and RIE (receive interrupt enable, bit 6) before we can send MIDI.
+        // Use the hardware clock so host speed cannot lose the first notes.
+        constexpr uint8_t receiver_ready = (1u << 4) | (1u << 6);
         constexpr uint64_t boot_limit = 20'000'000ULL * 10;
 
-        while ((s->mcu.dev_register[DEV_SCR] & 0x50) != 0x50 && s->mcu.cycles < boot_limit)
+        while ((s->mcu.dev_register[DEV_SCR] & receiver_ready) != receiver_ready && s->mcu.cycles < boot_limit)
         {
             MCU_Step(s->mcu);
         }
 
-        if ((s->mcu.dev_register[DEV_SCR] & 0x50) != 0x50)
+        if ((s->mcu.dev_register[DEV_SCR] & receiver_ready) != receiver_ready)
         {
             std::fprintf(stderr, "SC-55: firmware failed to initialise the MIDI UART\n");
             return 0;
@@ -254,6 +272,25 @@ void navy_sc55_close(void)
 {
     synth.reset();
 }
+
+#ifndef __NAVY__
+unsigned int navy_sc55_pending_midi(void)
+{
+    if (!synth)
+    {
+        return 0;
+    }
+
+    /* Moving a byte from the ring into the UART receive register does
+     * not consume it. Count it until the firmware clears RDRF. */
+    const mcu_t &mcu = synth->mcu;
+    size_t queued = synth->pending_midi.size() - synth->pending_position;
+    size_t buffered = uart_buffer_size - 1 - uart_space(mcu);
+    constexpr uint8_t receive_data_full = 1u << 6; // RDRF in the serial status register.
+    bool unread = (mcu.dev_register[DEV_SSR] & receive_data_full) != 0;
+    return static_cast<unsigned int>(queued + buffered + unread);
+}
+#endif
 
 int navy_sc55_queue_midi(const unsigned char *bytes, int len)
 {

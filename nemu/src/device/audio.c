@@ -140,9 +140,8 @@ static void unlock_audio_counter(void)
  * NEMU exposes one host SDL audio device, but under Nanos-lite multiple user
  * programs can be loaded at once and each may call SDL_OpenAudio() when it
  * first becomes foreground. SDL rejects a second open on the same process with
- * "Audio device is already opened", so each guest audio init request is treated
- * as ownership transfer: pause and close the previous host stream, clear the
- * emulated ring-buffer state, then open the new guest's requested format.
+ * "Audio device is already opened". A format change must close the previous
+ * stream first. With an identical callback format only the guest queue resets.
  */
 static void close_audio_if_open(void)
 {
@@ -164,9 +163,6 @@ static void reset_audio_stream(void)
     audio_count = 0;
     audio_note_count();
     publish_audio_count();
-#ifndef CONFIG_AUDIO_DUMMY
-    memset(&spec, 0, sizeof(spec));
-#endif
 }
 
 #ifndef CONFIG_AUDIO_DUMMY
@@ -416,10 +412,25 @@ static void audio_io_handler(uint32_t offset, int len, bool is_write)
         {
             Assert(val == 1, "The write value is not 1 in audio init, please check Abstract Machine.");
 
+#ifndef CONFIG_AUDIO_DUMMY
+            /* A seek or a foreground switch can reuse the SDL callback.
+             * Reset both indices under its lock so the next AM write starts
+             * at byte zero and cannot expose stale samples to the new owner. */
+            if (audio_opened && (uint32_t)spec.freq == audio_base[reg_freq] && spec.channels == audio_base[reg_channels] &&
+                spec.samples == audio_base[reg_samples])
+            {
+                lock_audio_counter();
+                reset_audio_stream();
+                unlock_audio_counter();
+                break;
+            }
+#endif
+
             close_audio_if_open();
             reset_audio_stream();
 
 #ifndef CONFIG_AUDIO_DUMMY
+            memset(&spec, 0, sizeof(spec));
             spec.freq = audio_base[reg_freq];
             spec.format = AUDIO_S16SYS;
             spec.channels = audio_base[reg_channels];
@@ -429,7 +440,7 @@ static void audio_io_handler(uint32_t offset, int len, bool is_write)
 
             /*
              * NEMU stores guest PCM bytes exactly as they were written to
-             * /dev/sb.  There is no conversion layer between the guest ring
+             * /dev/audio.  There is no conversion layer between the guest ring
              * buffer and this callback, so the callback stream must stay in
              * the same S16SYS/frequency/channel layout requested by the
              * guest.  Passing a non-NULL obtained spec lets SDL change the

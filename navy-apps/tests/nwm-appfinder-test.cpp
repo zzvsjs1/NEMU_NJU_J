@@ -20,9 +20,10 @@ static int appfinder_close(int fd);
 #undef fstat
 #undef close
 
-static const char *installed_paths[7];
-static bool directory_entry[7];
-static bool open_entries[7];
+static constexpr int catalogue_size = sizeof(default_apps) / sizeof(default_apps[0]);
+static const char *installed_paths[catalogue_size];
+static bool directory_entry[catalogue_size];
+static bool open_entries[catalogue_size];
 static int installed_count;
 static int outstanding_descriptors;
 static int drawn_characters;
@@ -180,11 +181,24 @@ static void test_empty_catalogue(WindowManager &manager)
     assert(!finder.select_at(finder.x + 6, finder.y + 6));
 }
 
+static void test_midi_player(WindowManager &manager)
+{
+    reset_catalogue();
+    installed_paths[installed_count++] = "/bin/nmidi";
+
+    AppFinder finder(&manager);
+    assert(outstanding_descriptors == 0);
+    assert(finder.select_at(finder.x + 6, finder.y + 6));
+    assert(strcmp(finder.getcmd(), "/bin/nmidi") == 0);
+    assert(strcmp(finder.getargv()[0], "/bin/nmidi") == 0 && !finder.getargv()[1]);
+}
+
 int main()
 {
     WindowManager manager(800, 600);
     test_default_image(manager);
     test_sparse_catalogue(manager);
+    test_midi_player(manager);
     test_empty_catalogue(manager);
     puts("nwm_appfinder test passed");
     return 0;

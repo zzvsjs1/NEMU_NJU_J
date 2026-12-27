@@ -21,6 +21,7 @@ void __am_audio_play(AM_AUDIO_PLAY_T *);
 void __am_sc55_ctrl(AM_SC55_CTRL_T *);
 void __am_sc55_midi(AM_SC55_MIDI_T *);
 void __am_sc55_render(AM_SC55_RENDER_T *);
+void __am_sc55_status(AM_SC55_STATUS_T *);
 void __am_disk_config(AM_DISK_CONFIG_T *cfg);
 void __am_disk_status(AM_DISK_STATUS_T *stat);
 void __am_disk_blkio(AM_DISK_BLKIO_T *io);
@@ -56,6 +57,7 @@ static void *lut[128] = {
     [AM_AUDIO_STATUS] = __am_audio_status,     [AM_AUDIO_PLAY] = __am_audio_play,     [AM_DISK_CONFIG] = __am_disk_config,
     [AM_DISK_STATUS] = __am_disk_status,       [AM_DISK_BLKIO] = __am_disk_blkio,     [AM_NET_CONFIG] = __am_net_config,
     [AM_SC55_CTRL] = __am_sc55_ctrl,           [AM_SC55_MIDI] = __am_sc55_midi,       [AM_SC55_RENDER] = __am_sc55_render,
+    [AM_SC55_STATUS] = __am_sc55_status,
 };
 
 static void fail(void *buf)

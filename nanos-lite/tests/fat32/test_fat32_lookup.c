@@ -187,12 +187,9 @@ static int find_lfn_entry(const Fat32Volume *vol, uint32_t dir_cluster, const ch
 {
     uint8_t sector[FAT32_SECTOR_SIZE];
     uint32_t cluster = dir_cluster;
-    char pieces[20][14];
-    uint8_t present[20];
+    Fat32LfnEntry pieces[FAT32_MAX_LFN_PIECES];
     unsigned count = 0;
     uint64_t start = 0;
-
-    memset(present, 0, sizeof(present));
 
     for (uint32_t links = 0; links < vol->cluster_count; links++)
     {
@@ -214,41 +211,24 @@ static int find_lfn_entry(const Fat32Volume *vol, uint32_t dir_cluster, const ch
 
                 if (entry[11] == FAT32_ATTR_LONG_NAME)
                 {
-                    Fat32LfnEntry lfn;
                     unsigned sequence = entry[0] & 0x1fu;
-
-                    memcpy(&lfn, entry, sizeof(lfn));
 
                     if ((entry[0] & 0x40u) != 0)
                     {
                         count = sequence;
                         start = offset;
-                        memset(present, 0, sizeof(present));
+                        memset(pieces, 0, sizeof(pieces));
                     }
 
-                    if (sequence > 0 && sequence < 20 && fat32_lfn_entry_to_ascii(&lfn, pieces[sequence], sizeof(pieces[sequence])) >= 0)
-                    {
-                        present[sequence] = 1;
-                    }
+                    assert(sequence > 0 && sequence <= FAT32_MAX_LFN_PIECES);
+                    memcpy(&pieces[sequence - 1u], entry, sizeof(Fat32LfnEntry));
                     continue;
                 }
 
                 if (count > 0)
                 {
-                    char reconstructed[260];
-                    size_t pos = 0;
-
-                    for (unsigned sequence = 1; sequence <= count; sequence++)
-                    {
-                        assert(present[sequence] != 0);
-
-                        for (const char *p = pieces[sequence]; *p != '\0'; p++)
-                        {
-                            reconstructed[pos++] = *p;
-                        }
-                    }
-
-                    reconstructed[pos] = '\0';
+                    char reconstructed[FAT32_MAX_NAME + 1u];
+                    assert(fat32_lfn_to_utf8(pieces, count, reconstructed, sizeof(reconstructed)) >= 0);
 
                     if (ascii_equal_ignore_case(reconstructed, name))
                     {
@@ -261,7 +241,6 @@ static int find_lfn_entry(const Fat32Volume *vol, uint32_t dir_cluster, const ch
                 }
 
                 count = 0;
-                memset(present, 0, sizeof(present));
             }
         }
 
@@ -399,6 +378,43 @@ static void test_malformed_lfn_checksum_falls_back_to_short_alias(void)
     fat32_test_disk_close();
 }
 
+static void test_unpaired_surrogate_falls_back_to_short_alias(void)
+{
+    Fat32Volume vol;
+    Fat32DirEntry entry;
+    Fat32Dir dir;
+    Fat32Dirent listed;
+    uint64_t lfn_start, short_offset;
+    unsigned lfn_count;
+    uint8_t short_entry[FAT32_DIR_ENTRY_SIZE];
+    char alias_path[64];
+
+    build_lookup_image();
+    uint32_t share_cluster = mount_and_find_share(&vol);
+    assert(find_lfn_entry(&vol, share_cluster, "long-name.txt", &lfn_start, &lfn_count, &short_offset, short_entry) == 0);
+    assert(lfn_count == 1);
+
+    /* Replace the last UTF-16LE unit with a high surrogate that has no mate. */
+    const uint8_t high_surrogate[] = {0x3d, 0xd8};
+    image_write(lfn_start + 30, high_surrogate, sizeof(high_surrogate));
+    short_alias_to_share_path(short_entry, alias_path);
+
+    fat32_test_disk_open(LOOKUP_IMAGE);
+    assert(fat32_mount_from_disk(512, &vol) == 0);
+    assert(fat32_lookup_path(&vol, "/share/long-name.txt", &entry) == -1);
+    assert(fat32_lookup_path(&vol, alias_path, &entry) == 0 && entry.dir_entry_offset == short_offset);
+
+    assert(fat32_opendir_path(&vol, "/share", &dir) == 0);
+
+    do
+    {
+        assert(fat32_readdir(&vol, &dir, &listed) == 1);
+    } while (listed.entry.dir_entry_offset != short_offset);
+
+    assert(ascii_equal_ignore_case(listed.name, strrchr(alias_path, '/') + 1));
+    fat32_test_disk_close();
+}
+
 static void test_out_of_order_lfn_falls_back_to_short_alias(void)
 {
     Fat32Volume vol;
@@ -483,6 +499,7 @@ int main(void)
 {
     test_lookup_paths();
     test_malformed_lfn_checksum_falls_back_to_short_alias();
+    test_unpaired_surrogate_falls_back_to_short_alias();
     test_out_of_order_lfn_falls_back_to_short_alias();
     test_deleted_and_volume_label_entries_do_not_hide_valid_files();
     test_directory_chain_cycle_returns_error();

@@ -127,6 +127,11 @@ static void test_open_audio_rejects_invalid_runtime_inputs(void)
     CHECK(fake_open_audio_calls == 0);
 
     spec = valid_spec();
+    spec.channels = 9;
+    CHECK(SDL_OpenAudio(&spec, &obtained) == -1);
+    CHECK(fake_open_audio_calls == 0);
+
+    spec = valid_spec();
     spec.samples = 0;
     CHECK(SDL_OpenAudio(&spec, &obtained) == -1);
     CHECK(fake_open_audio_calls == 0);

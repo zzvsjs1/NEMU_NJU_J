@@ -5,7 +5,9 @@
 #include <nwm.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <string.h>
+#include <sys/framebuffer.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <errno.h>
@@ -58,11 +60,7 @@ void Window::draw_raw_ch(BDF_Font *font, int x, int y, char ch, uint32_t color)
 
 void Window::draw()
 {
-    for (int i = 0; i < w; i++)
-        for (int j = 0; j < h; j++)
-        {
-            wm->mark_dirty(this->x + i, this->y + j);
-        }
+    wm->mark_rect(x, y, w, h);
 }
 
 Window::Window(WindowManager *wm, const char *cmd, const char *const *argv, const char **envp)
@@ -236,7 +234,7 @@ bool Window::resize(int width, int height)
 
     if (fb != nullptr)
     {
-        munmap(fb, fw * fh * sizeof(uint32_t));
+        munmap(fb, fb_bytes);
         fb = nullptr;
     }
 
@@ -257,24 +255,45 @@ bool Window::resize(int width, int height)
 
     this->fw = width; // frame buffer w/h
     this->fh = height;
+    fb_bytes = (size_t)fw * fh * sizeof(uint32_t);
 
     if (fbdev_fd != -1)
     {
-        int fbsize = fw * fh * sizeof(uint32_t);
-
-        if (ftruncate(fbdev_fd, fbsize) < 0)
+        /* Preserve the pixel-only handshake if the extra word would require
+         * a page the guest cannot allocate. Both sides use the agreed length. */
+        if (fb_bytes > INT_MAX - sizeof(uint32_t))
         {
-            perror("nwm: ftruncate");
-            return false;
+            cursor_events = false;
         }
 
-        fb = (uint32_t *)mmap(NULL, fbsize, PROT_READ | PROT_WRITE, MAP_SHARED, fbdev_fd, 0);
-
-        if (fb == MAP_FAILED)
+        for (;;)
         {
-            fb = nullptr;
-            perror("nwm: mmap");
-            return false;
+            const size_t bytes = fb_bytes + (cursor_events ? sizeof(uint32_t) : 0);
+
+            if (ftruncate(fbdev_fd, bytes) == 0)
+            {
+                void *mapping = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fbdev_fd, 0);
+
+                if (mapping != MAP_FAILED)
+                {
+                    fb = (uint32_t *)mapping;
+                    fb_bytes = bytes;
+                    break;
+                }
+            }
+
+            if (!cursor_events)
+            {
+                perror("nwm: shared canvas");
+                return false;
+            }
+
+            cursor_events = false;
+        }
+
+        if (cursor_events)
+        {
+            fb[fw * fh] = FRAMEBUFFER_CURSOR_DEFAULT;
         }
     }
 
@@ -320,12 +339,14 @@ bool Window::resize(int width, int height)
          * reply; sending it earlier can delay our own canvas initialisation.
          */
         char response[64];
-        int response_length = choose_client_size
-            ? snprintf(response, sizeof(response), "mmap ok %d %d\n", width, height)
+        int response_length = choose_client_size || cursor_events
+            ? snprintf(response, sizeof(response), "mmap ok %d %d%s\n", width, height, cursor_events ? " cursor" : "")
             : snprintf(response, sizeof(response), "mmap ok\n");
 
         if (write(write_fd, response, response_length) != response_length)
+        {
             return false;
+        }
     }
 
     return true;
@@ -341,7 +362,7 @@ Window::~Window()
 
     if (fb != nullptr)
     {
-        munmap(fb, fw * fh * sizeof(uint32_t));
+        munmap(fb, fb_bytes);
         fb = nullptr;
     }
 
@@ -388,15 +409,21 @@ bool Window::update()
             }
 
             if (nread < 0)
+            {
                 break;
+            }
 
             buf[nread] = '\0';
             int w, h;
-            int ret = sscanf(buf, "%d %d", &w, &h);
+            char option[8] = {}, feature[8] = {};
+            int ret = sscanf(buf, "%d %d %7s %7s", &w, &h, option, feature);
+            mouse_events = ret >= 3 && !strcmp(option, "mouse");
+            cursor_events = mouse_events && ret == 4 && !strcmp(feature, "cursor");
 
-            if (ret != 2 || !resize(w, h))
+            if (ret < 2 || !resize(w, h))
             {
                 /* EOF releases a client whose canvas request cannot be served. */
+                mouse_events = cursor_events = false;
                 close(write_fd);
                 nwm_to_app[1] = write_fd = -1;
                 close(read_fd);
@@ -408,12 +435,40 @@ bool Window::update()
 
     if (fb != nullptr && canvas != nullptr)
     {
-        for (int y = 0; y < fh; y++)
+        /* The canvas holds our last copy of the shared client pixels.
+         * Only publish the changed span of each row. The title border
+         * offsets the destination by one pixel, so use 32-bit accesses
+         * rather than newlib's unaligned byte-by-byte memcpy on RV64. */
+        for (int row = 0; row < fh; ++row)
         {
-            memcpy(&canvas[(dy + y) * w + dx], &fb[y * fw], fw * sizeof(uint32_t));
-        }
+            const uint32_t *src = fb + row * fw;
+            uint32_t *dst = canvas + (dy + row) * w + dx;
+            int first = 0;
 
-        draw();
+            while (first < fw && src[first] == dst[first])
+            {
+                ++first;
+            }
+
+            if (first == fw)
+            {
+                continue;
+            }
+
+            int end = fw;
+
+            while (end > first + 1 && src[end - 1] == dst[end - 1])
+            {
+                --end;
+            }
+
+            for (int i = first; i < end; ++i)
+            {
+                dst[i] = src[i];
+            }
+
+            wm->mark_rect(x + dx + first, y + dy + row, end - first, 1);
+        }
     }
 
     return true;

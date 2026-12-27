@@ -230,6 +230,7 @@ def navy_specs() -> list[CaptureSpec]:
         "libSDL_image",
         "libSDL_ttf",
         "libSDL_mixer",
+        "libscore",
         "libam",
     )
     apps = (
@@ -241,6 +242,7 @@ def navy_specs() -> list[CaptureSpec]:
         "fceux",
         "lua",
         "menu",
+        "nmidi",
         "nplayer",
         "nslider",
         "nterm",

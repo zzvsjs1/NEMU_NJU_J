@@ -6,7 +6,7 @@ NANOS_INIT ?= games
 # Keep image selection explicit so the default games image remains available.
 ifneq ($(filter nwm nwm-smoke,$(NANOS_INIT)),)
 CFLAGS += -DNANOS_NWM_MODE
-NAVY_APPS := nwm nterm fceux
+NAVY_APPS := nwm nterm fceux nmidi
 NAVY_TESTS :=
 ifeq ($(NANOS_INIT),nwm-smoke)
 CFLAGS += -DNANOS_NWM_SMOKE
@@ -16,8 +16,10 @@ endif
 NAVY_UPDATE_APP_ARGS += APPS="$(NAVY_APPS)" TESTS="$(NAVY_TESTS)"
 else ifneq ($(NANOS_INIT),games)
 CFLAGS += -DNANOS_SINGLE_APP=\"$(NANOS_INIT)\"
-NAVY_APPS ?=
-NAVY_TESTS ?= $(NANOS_INIT)
+# A single boot target can be an application or a test. Explicit image lists
+# still take precedence, e.g. when a test launches additional applications.
+NAVY_APPS ?= $(if $(wildcard $(NAVY_HOME)/apps/$(NANOS_INIT)/Makefile),$(NANOS_INIT))
+NAVY_TESTS ?= $(filter-out $(NAVY_APPS),$(NANOS_INIT))
 NAVY_UPDATE_APP_ARGS += APPS="$(NAVY_APPS)" TESTS="$(NAVY_TESTS)"
 endif
 
@@ -34,7 +36,7 @@ ifeq ($(ARCH),mips32-nemu)
 ifeq ($(NANOS_INIT),games)
 CFLAGS += -DNANOS_INIT_MIPS32_PA4 -DMULTIPROGRAM -DTIME_SHARING
 NAVY_TESTS := hello
-NAVY_UPDATE_APP_ARGS += VME=1 EXTRA_APPS="menu nterm nslider" TESTS="$(NAVY_TESTS)"
+NAVY_UPDATE_APP_ARGS += VME=1 EXTRA_APPS="menu nterm nslider nmidi" TESTS="$(NAVY_TESTS)"
 endif
 ifeq ($(STRACE),1)
 CFLAGS += -DSTRACE
@@ -82,10 +84,14 @@ include $(AM_HOME)/Makefile
 endif
 
 ifeq ($(ARCH),native)
-ISA = am_native
+# Only the user binaries use the AM syscall adapter. Kernel headers expect
+# the native ISA selected by the Abstract Machine build.
+NAVY_ISA = am_native
 else
-INC_PATH += include $(NAVY_HOME)/libs/libc/include $(NAVY_HOME)/libs/libos/src
+NAVY_ISA = $(ISA)
+INC_PATH += include $(NAVY_HOME)/libs/libc/include
 endif
+INC_PATH += $(NAVY_HOME)/libs/libos/src $(NAVY_HOME)/libs/libos/include
 
 NANOS_CONFIG_STAMP = $(DST_DIR)/.nanos-config
 
@@ -117,7 +123,7 @@ ifneq ($(FS_MODE_CHECK_GOALS),)
 endif
 
 update:
-	$(MAKE) -s -C $(NAVY_HOME) ISA=$(ISA) FS_MODE=$(FS_MODE) $(NAVY_UPDATE_APP_ARGS) ramdisk
+	$(MAKE) -s -C $(NAVY_HOME) ISA=$(NAVY_ISA) FS_MODE=$(FS_MODE) $(NAVY_UPDATE_APP_ARGS) ramdisk
 	@ln -sf $(NAVY_HOME)/build/ramdisk.img $(RAMDISK_FILE)
 ifeq ($(FS_MODE),flat)
 	@ln -sf $(NAVY_HOME)/build/ramdisk.h src/files.h

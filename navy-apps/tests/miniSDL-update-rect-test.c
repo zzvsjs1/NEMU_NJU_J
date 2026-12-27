@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include <NDL.h>
+#include "miniSDL-canvas-stub.h"
 
 static uint32_t captured_pixels[16];
 static int captured_x = -1;
@@ -22,12 +22,6 @@ static void reset_capture(void)
     captured_w = -1;
     captured_h = -1;
     memset(captured_pixels, 0, sizeof(captured_pixels));
-}
-
-void NDL_OpenCanvas(int *w, int *h)
-{
-    (void)w;
-    (void)h;
 }
 
 void NDL_DrawRect(uint32_t *pixels, int x, int y, int w, int h)

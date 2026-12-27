@@ -19,101 +19,141 @@ uint8_t fat32_lfn_checksum(const uint8_t short_name[11])
     return sum;
 }
 
-static int copy_ascii_unit(uint16_t unit, char *out, size_t out_size, size_t *pos)
+static uint16_t lfn_unit_at(const Fat32LfnEntry *entry, unsigned index)
 {
-    /*
-     * FAT LFN text is UTF-16LE.  Nanos-lite currently keeps pathname matching in
-     * a small ASCII subset, so reject non-printable and non-ASCII units instead
-     * of returning a lossy name.
-     */
-    if (unit == 0x0000)
+    /* Name fields can be unaligned and are little-endian on disk. */
+    const uint8_t *raw = (const uint8_t *)entry;
+    size_t offset;
+
+    if (index < 5)
+    {
+        offset = offsetof(Fat32LfnEntry, name1) + index * 2;
+    }
+    else if (index < 11)
+    {
+        offset = offsetof(Fat32LfnEntry, name2) + (index - 5) * 2;
+    }
+    else
+    {
+        offset = offsetof(Fat32LfnEntry, name3) + (index - 11) * 2;
+    }
+
+    return (uint16_t)(raw[offset] | (uint16_t)raw[offset + 1] << 8);
+}
+
+/* Reserve the final NUL and never emit part of a multi-byte character. */
+static size_t append_utf8(char *out, size_t remaining, uint32_t code)
+{
+    const size_t length = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+
+    if (length >= remaining)
     {
         return 0;
     }
 
-    if (unit < 0x20 || unit > 0x7e)
+    for (size_t i = length - 1; i > 0; --i)
+    {
+        out[i] = (char)(0x80u | (code & 0x3fu));
+        code >>= 6;
+    }
+
+    static const uint8_t prefix[] = {0, 0, 0xc0, 0xe0, 0xf0};
+    out[0] = (char)(prefix[length] | code);
+    return length;
+}
+
+int fat32_lfn_to_utf8(const Fat32LfnEntry *pieces, size_t count, char *out, size_t out_size)
+{
+    size_t used = 0;
+    uint16_t high = 0;
+    bool terminated = false;
+
+    if (!out || !out_size)
     {
         return -1;
     }
 
-    if (*pos + 1 >= out_size)
+    if (!pieces || !count || count > FAT32_MAX_LFN_PIECES)
     {
-        return -1;
+        goto invalid;
     }
 
-    out[*pos] = (char)unit;
-    *pos += 1;
-    return 1;
-}
-
-static uint16_t lfn_unit_at(const Fat32LfnEntry *entry, int index)
-{
-    /* Read packed fields directly, avoiding unaligned pointers to UTF-16 units. */
-    if (index < 5)
+    for (size_t i = 0; i < count; ++i)
     {
-        return entry->name1[index];
-    }
+        const Fat32LfnEntry *entry = &pieces[i];
 
-    if (index < 11)
-    {
-        return entry->name2[index - 5];
-    }
-
-    return entry->name3[index - 11];
-}
-
-static bool lfn_has_only_padding_after(const Fat32LfnEntry *entry, int index)
-{
-    /*
-     * After the first UTF-16 zero terminator in an LFN fragment, the FAT spec
-     * pads remaining code units with 0xffff.  Any other value means the long-name
-     * slot is malformed.
-     */
-    for (int i = index + 1; i < 13; i++)
-    {
-        if (lfn_unit_at(entry, i) != 0xffff)
+        if (entry->attr != FAT32_ATTR_LONG_NAME || entry->type != 0 || entry->first_cluster_low != 0)
         {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-int fat32_lfn_entry_to_ascii(const Fat32LfnEntry *entry, char *out, size_t out_size)
-{
-    size_t pos = 0;
-
-    if (out_size == 0 || entry->attr != FAT32_ATTR_LONG_NAME || entry->type != 0 || entry->first_cluster_low != 0)
-    {
-        return -1;
-    }
-
-    for (int i = 0; i < 13; i++)
-    {
-        int ret = copy_ascii_unit(lfn_unit_at(entry, i), out, out_size, &pos);
-
-        if (ret < 0)
-        {
-            out[0] = '\0';
-            return -1;
+            goto invalid;
         }
 
-        if (ret == 0)
+        for (unsigned j = 0; j < 13; ++j)
         {
-            if (!lfn_has_only_padding_after(entry, i))
+            uint32_t code = lfn_unit_at(entry, j);
+
+            if (terminated)
             {
-                out[0] = '\0';
-                return -1;
+                if (code != 0xffff)
+                {
+                    goto invalid;
+                }
+
+                continue;
             }
 
-            out[pos] = '\0';
-            return (int)pos;
+            if (code == 0)
+            {
+                if (i + 1 != count)
+                {
+                    goto invalid;
+                }
+
+                terminated = true;
+                continue;
+            }
+
+            if (high)
+            {
+                if (code < 0xdc00 || code > 0xdfff)
+                {
+                    goto invalid;
+                }
+
+                code = 0x10000u + ((uint32_t)(high - 0xd800) << 10) + (code - 0xdc00);
+                high = 0;
+            }
+            else if (code >= 0xd800 && code <= 0xdbff)
+            {
+                high = (uint16_t)code;
+                continue;
+            }
+            else if ((code >= 0xdc00 && code <= 0xdfff) || code == 0xffff || code < 0x20 || code == 0x7f || code == '/')
+            {
+                goto invalid;
+            }
+
+            size_t length = append_utf8(out + used, out_size - used, code);
+
+            if (!length)
+            {
+                goto invalid;
+            }
+
+            used += length;
         }
     }
 
-    out[pos] = '\0';
-    return (int)pos;
+    if (!used || high)
+    {
+        goto invalid;
+    }
+
+    out[used] = '\0';
+    return (int)used;
+
+invalid:
+    out[0] = '\0';
+    return -1;
 }
 
 #ifdef FAT32_HOST_TEST

@@ -1,11 +1,50 @@
 #include <nwm.h>
 #include <NDL.h>
 #include <string.h>
+#include <sys/yield.h>
 #ifdef __ISA_NATIVE__
 #include <signal.h>
 #endif
 
 #define RENDER_FPS 30
+#define INPUT_FPS 60
+
+static bool dispatch_input(WindowManager *wm)
+{
+    char buf[64];
+    bool forwarded = false;
+
+    /* Give the client one turn for the whole burst. Yielding for every
+     * motion would delay the button release behind stale coordinates. */
+    for (int i = 0; i < 32; ++i)
+    {
+        int length = NDL_PollEvent(buf, sizeof(buf) - 1);
+
+        if (length <= 0)
+        {
+            break;
+        }
+
+        buf[length] = '\0';
+        wm->handle_event(buf);
+
+        if (!wm->focus || !wm->focus->cursor_events)
+        {
+            break;
+        }
+
+        forwarded = true;
+    }
+
+    /* During a seek the input pipe can be empty for several timer ticks.
+     * Let the client finish its work instead of polling for a whole slice. */
+    if (wm->focus && wm->focus->cursor_events)
+    {
+        sched_yield();
+    }
+
+    return forwarded;
+}
 
 int main(int argc, char **argv)
 {
@@ -50,22 +89,24 @@ int main(int argc, char **argv)
 
     uint32_t last = 0, now = 0;
     const uint32_t started = NDL_GetTicks();
-    char buf[64];
+    bool awaiting_frame = false;
 
     while (1)
     {
-        int event_length = NDL_PollEvent(buf, sizeof(buf) - 1);
-
-        if (event_length > 0)
+        if (dispatch_input(wm))
         {
-            buf[event_length] = '\0';
-            wm->handle_event(buf);
+            awaiting_frame = true;
         }
 
-        if ((now = NDL_GetTicks()) - last > 1000 / RENDER_FPS)
+        /* Only the response to interactive input needs the shorter interval. */
+        uint32_t fps = awaiting_frame ? INPUT_FPS : RENDER_FPS;
+        now = NDL_GetTicks();
+
+        if (now - last > 1000 / fps)
         {
             wm->handle_event("t");
             last = now;
+            awaiting_frame = false;
         }
 
         if (smoke_test)

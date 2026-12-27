@@ -8,8 +8,13 @@
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stddef.h>
+#include <sys/audio.h>
+#include <sys/framebuffer.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/sc55.h>
 #include <sys/wait.h>
+#include <sys/yield.h>
 #include "syscall.h"
 #include "nanos_abi.h"
 
@@ -101,6 +106,11 @@ static intptr_t syscall_result(intptr_t ret)
     }
 
     return ret;
+}
+
+int sched_yield(void)
+{
+    return syscall_result(_syscall_(SYS_yield, 0, 0, 0));
 }
 
 void _exit(int status)
@@ -599,5 +609,36 @@ int symlink(const char *target, const char *linkpath)
 
 int ioctl(int fd, unsigned long request, ...)
 {
-    return -1;
+    /* Unknown requests may have no argument. Let the kernel distinguish a
+     * bad descriptor from an unsupported request without consuming a vararg. */
+    intptr_t argument = 0;
+    va_list args;
+    va_start(args, request);
+
+    switch (request)
+    {
+    case AUDIO_SET_CONFIG:
+    {
+        argument = (intptr_t)va_arg(args, AudioConfig *);
+        break;
+    }
+
+    case FRAMEBUFFER_GET_INFO:
+    {
+        argument = (intptr_t)va_arg(args, FramebufferInfo *);
+        break;
+    }
+
+    case FRAMEBUFFER_SET_CURSOR:
+    case SC55_GET_PENDING:
+    case SC55_SET_SAMPLE_RATE:
+    {
+        argument = (intptr_t)va_arg(args, uint32_t *);
+        break;
+    }
+    }
+
+    va_end(args);
+
+    return syscall_result(_syscall_(SYS_ioctl, fd, (intptr_t)request, argument));
 }

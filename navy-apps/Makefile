@@ -83,8 +83,8 @@ LIBS += compiler-rt
 endif
 endif
 
-### All libraries to add to the include path
-LIBS_INC := $(sort $(LIBS) $(LIB_DEP))
+### Native apps also use libos's shared device headers via the preload backend.
+LIBS_INC := $(sort libos $(LIBS) $(LIB_DEP))
 
 ifeq ($(MAKECMDGOALS),archive)
 LIBS := $(LIB_DEP) # overwrite here to only build and archive the dependent libraries

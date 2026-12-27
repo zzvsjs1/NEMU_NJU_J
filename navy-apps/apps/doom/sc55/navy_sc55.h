@@ -12,6 +12,7 @@ extern "C"
 #ifndef __NAVY__
     /* The host device uses acceptance status to report a full MIDI queue. */
     int navy_sc55_queue_midi(const unsigned char *bytes, int len);
+    unsigned int navy_sc55_pending_midi(void);
 #endif
     void navy_sc55_midi(const unsigned char *bytes, int len);
     void navy_sc55_render(short *stereo, int frames);

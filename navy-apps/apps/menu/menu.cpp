@@ -38,6 +38,7 @@ struct MenuItem
     {"dhrystone", "/bin/dhrystone", NULL},
     {"typing-game", "/bin/typing-game", NULL},
     {"ONScripter", "/bin/onscripter", NULL},
+    {"SC-55 MIDI Player", "/bin/nmidi", NULL},
 };
 
 #define nitems (sizeof(items) / sizeof(items[0]))

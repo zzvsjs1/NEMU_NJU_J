@@ -1,17 +1,32 @@
-#!/usr/bin/env sh
+#!/usr/bin/env bash
 set -eu
 
-vga_c="nemu/src/device/vga.c"
-device_c="nemu/src/device/device.c"
+cd "$(dirname -- "$0")/.."
+work=$(mktemp -d "${TMPDIR:-/tmp}/nemu-window.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
 
-# Resized SDL windows report host-window coordinates, but Navy apps expect
-# guest framebuffer coordinates.  These checks pin the translation path and the
-# clamping rules that keep the right/bottom edges inside the guest screen.
-grep -Fq "vga_translate_mouse_position" "$vga_c"
-grep -Fq "SDL_GetRendererOutputSize" "$vga_c"
-grep -Fq "screen_dst_rect()" "$vga_c"
-grep -Fq "guest_x = (int64_t)(*x - dst.x)" "$vga_c"
-grep -Fq "guest_y = (int64_t)(*y - dst.y)" "$vga_c"
-grep -Fq "guest_x = width - 1" "$vga_c"
-grep -Fq "guest_y = height - 1" "$vga_c"
-grep -Fq "vga_translate_mouse_position(&x, &y)" "$device_c"
+# Supply just the RV64 device settings needed by this test. Leave the user's
+# generated configuration and the emulator build directory untouched.
+mkdir -p "$work/generated"
+cat > "$work/generated/autoconf.h" <<'EOF'
+#define CONFIG_ISA_riscv 1
+#define CONFIG_ISA_riscv64 1
+#define CONFIG_ISA64 1
+#define CONFIG_RV64 1
+#define CONFIG_MBASE (1u << 31)
+#define CONFIG_MSIZE (128u << 20)
+#define CONFIG_HAS_VGA 1
+#define CONFIG_VGA_SHOW_SCREEN 1
+#define CONFIG_HAS_MOUSE 1
+#define CONFIG_VGA_CTL_MMIO VGACTL_ADDR
+#define CONFIG_FB_ADDR FB_ADDR
+EOF
+
+for size in 400x300 800x600; do
+    cc -std=gnu17 -O2 -Wall -Werror -ffunction-sections -fdata-sections \
+        -I"$work" -Inemu/include -Inemu/src/isa/riscv64/include \
+        -D__GUEST_ISA__=riscv64 -D"CONFIG_VGA_SIZE_$size=1" \
+        tools/nemu-window-resize-test.c -Wl,--gc-sections,--wrap=SDL_RenderPresent \
+        -lSDL2 -o "$work/window"
+    SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software "$work/window"
+done

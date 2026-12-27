@@ -3,14 +3,8 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#include <NDL.h>
+#include "miniSDL-canvas-stub.h"
 #include <SDL_ttf.h>
-
-void NDL_OpenCanvas(int *w, int *h)
-{
-    (void)w;
-    (void)h;
-}
 
 void NDL_DrawRect(uint32_t *pixels, int x, int y, int w, int h)
 {

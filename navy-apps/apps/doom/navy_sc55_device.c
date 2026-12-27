@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/sc55.h>
 #include <unistd.h>
 
 static int synth_fd = -1;
@@ -34,10 +36,10 @@ int navy_sc55_open(int sample_rate)
         return 0;
     }
 
-    /* The first write configures the sample clock. Subsequent writes are MIDI
-     * bytes, and each read advances the same clock by the requested PCM frames. */
+    /* Set the clock once. All writes carry MIDI, and each read advances the
+     * synthesiser by the requested number of PCM frames. */
     uint32_t rate = (uint32_t)sample_rate;
-    if (write(synth_fd, &rate, sizeof(rate)) != sizeof(rate))
+    if (ioctl(synth_fd, SC55_SET_SAMPLE_RATE, &rate) < 0)
     {
         fprintf(stderr, "Doom music: NEMU could not start the SC-55 at %d Hz\n", sample_rate);
         navy_sc55_close();

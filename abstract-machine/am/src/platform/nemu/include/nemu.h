@@ -71,6 +71,9 @@ enum
 };
 
 #define NEMU_VGACTL_BLIT_CMD_COPY 1u
+/* CURSOR uses BLIT_SRC as a shape number, never as a guest address.
+ * Keeping the command in the existing block lets older devices ignore it. */
+#define NEMU_VGACTL_BLIT_CMD_CURSOR 2u
 #define NEMU_VGACTL_CAPTURE_CMD_COPY 1u
 
 #define AUDIO_ADDR (DEVICE_BASE + 0x0000200)
@@ -96,6 +99,7 @@ enum
     NEMU_SC55_CLOSE = 2,
     NEMU_SC55_MIDI = 3,
     NEMU_SC55_RENDER = 4,
+    NEMU_SC55_STATUS = 5, /* Returns outstanding MIDI bytes in NEMU_SC55_ARG. */
 };
 
 enum

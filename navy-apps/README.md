@@ -62,7 +62,8 @@ Operating systems with basic file system support (e.g., Nanos-lite) can use this
 
 When compiling natively, `libc` and `libos` are not linked. Instead, the system uses the host glibc/glibstdc++ (linked via `g++` without extra flags).
 
-Device files such as `/dev/events`, `/dev/fb`, and others are simulated via `LD_PRELOAD`. See `libs/libos/src/native.cpp` for details.
+The native runtime uses `LD_PRELOAD` to simulate devices such as `/dev/keyboard`, `/dev/mouse` and `/dev/framebuffer`.
+It routes SDL keyboard and mouse events to separate queues in `libs/libos/src/native.cpp`.
 The native environment emulates a Navy-compatible runtime and allows running native programs with:
 ```bash
 make ISA=native run mainargs="arg1 arg2 ..."
@@ -83,12 +84,18 @@ If assertion failure is not suitable, you can have it call `exit()` instead.
 
 ### Special Files
 
-Navy expects the OS to support the following device files:
+Nanos-lite and native Navy provide separate read-only keyboard and mouse files.
+With a 64-byte buffer, each read returns one newline-terminated record or zero
+bytes if no event is ready. Reading one queue leaves the other untouched.
+
+Rebuild applications linked against the old version of NDL. Programs that opened
+the former combined event file directly must switch to the appropriate device or
+call `NDL_PollEvent()` to receive both kinds of input.
 
 1. Device files:
- * `/dev/events`: Read-only device for key and mouse events. Events are separated by `'\n'`, and key names are all uppercase, matching SDL scan codes (see `nwm/native` for examples). For instance, `kd RETURN` means pressing Enter, `ku A` means releasing A.
-
-   Mouse records use these forms:
+ * `/dev/keyboard` reports key presses and releases using uppercase key names.
+   Pressing Enter produces `kd RETURN` and releasing A produces `ku A`.
+ * `/dev/mouse` reports motion, button presses, button releases and wheel movement.
 
    ```text
    mm X Y BUTTONS
@@ -97,26 +104,61 @@ Navy expects the OS to support the following device files:
    mw DX DY X Y BUTTONS
    ```
 
-   `BUTTON` is `LEFT`, `MIDDLE`, `RIGHT`, `WHEELUP`, or `WHEELDOWN`. `BUTTONS` is
-   the held-button bitmask using the AM mouse button mask values.
- * `/dev/fb`: Write-only device representing a W * H * 4-byte pixel array, row-major order, with each pixel in `00rrggbb` format (8-bit color). Supports `lseek`. Screen size is obtained from `/proc/dispinfo`.
- * `/dev/sbctl` (optional): Read-write device.
-   * On write, the app must write 3 `int`s (12 bytes total) representing `freq`, `channels`, and `samples`, used to initialize the sound card.
-   * On read, the app receives an `int` indicating free bytes in the audio stream buffer.
- * `/dev/sb` (optional): Write-only device for decoded audio data. Does not support `lseek`. Write completes only after the buffer is fully written.
+   `X Y` are framebuffer coordinates. `BUTTON` identifies the left, middle or
+   right button as `LEFT`, `MIDDLE` or `RIGHT`. `BUTTONS` is the held-button
+   bitmask (left 1, middle 2, right 4). `DX DY` are the wheel deltas.
+ * `/dev/serial` is write-only. Open it with `O_WRONLY | O_CLOEXEC` and use
+   `write()` without any `ioctl()` setup. Nanos-lite also connects stdout and
+   stderr to the serial port by default. Native Navy sends serial output to
+   host stderr. Closing the serial descriptor leaves stdout and stderr open.
+ * `/dev/framebuffer` is write-only on Nanos-lite and native Navy. Include
+   `<sys/framebuffer.h>` and `<sys/ioctl.h>` and open it with `O_WRONLY | O_CLOEXEC`.
+   * `ioctl(fd, FRAMEBUFFER_GET_INFO, &info)` returns zero on success and fills
+     the `uint32_t` fields `width` and `height` of `FramebufferInfo` without clearing the display.
+   * `ioctl(fd, FRAMEBUFFER_SET_CURSOR, &shape)` selects a host pointer using a
+     `uint32_t` value from `FRAMEBUFFER_CURSOR_*`. Restore the desktop cursor
+     with `FRAMEBUFFER_CURSOR_DEFAULT`. NDL clients use `NDL_SetCursor(shape)`
+     so NWM can apply the focused window's pointer.
+   * The visible framebuffer holds `width * height * 4` bytes of row-major
+     `0x00RRGGBB` pixels. Before each `write()`, seek to the first pixel with
+     `lseek(fd, ((off_t)y * info.width + x) * 4, SEEK_SET)`. Write a partial-width
+     rectangle one row at a time. Neither a query nor a write advances the
+     offset. A non-empty write fails with `EINVAL` if its offset or length
+     is not a multiple of four bytes, or if it exceeds the visible area.
+ * `/dev/audio` replaces the separate playback and control files on Nanos-lite and
+   native Navy. Include `<sys/audio.h>` and `<sys/ioctl.h>`, open the device with
+   `O_RDWR | O_CLOEXEC` and use the same descriptor for all three operations.
+   * `ioctl(fd, AUDIO_SET_CONFIG, &cfg)` configures playback and returns zero on
+     success. The three `uint32_t` fields of `AudioConfig` are `freq` (Hz),
+     `channels` (1–8) and `samples` (1–65,535 frames per callback). A valid
+     configuration replaces the shared playback format and clears the queue.
+   * `read(fd, &free_bytes, sizeof(free_bytes))` reads one binary `int32_t` giving
+     the number of bytes available for writing.
+   * After configuration, `write(fd, pcm, len)` blocks until all bytes are queued.
+     Every write carries signed 16-bit PCM in native byte order (`AUDIO_S16SYS`),
+     including a 12-byte write.
+ * `/dev/sc55` is available on Nanos-lite under NEMU only. Native Navy has no
+   SC-55 emulation. Include `<sys/sc55.h>` and `<sys/ioctl.h>`, then open with
+   `O_RDWR | O_CLOEXEC`. A second independent open fails with `EBUSY`.
+   * Set a `uint32_t rate` in Hz and call `ioctl(fd, SC55_SET_SAMPLE_RATE, &rate)`
+     once per session. Check for a zero return value before transferring data.
+     Rates outside 8,000 to `INT32_MAX` Hz fail with `EINVAL`. If NEMU cannot
+     start the synthesiser, check for `EIO` and verify the optional backend and ROMs.
+   * `write()` accepts MIDI bytes only. `read()` returns signed 16-bit stereo
+     PCM in whole frames. Request a multiple of four bytes.
+   * `ioctl(fd, SC55_GET_PENDING, &count)` writes the number of MIDI bytes
+     awaiting firmware reception to a `uint32_t`. Only rendering PCM advances
+     the receiver. Older devices may return `ENOTTY` for this query.
+   * Descriptors shared through `dup()` or `fork()` use the same session. The
+     last close releases the synthesiser. To change the rate, start a new session.
+   * Rebuild Doom and update the guest image. Older binaries send the sample
+     rate in the first write, which no longer configures the device.
  * `/dev/null`, `/dev/zero` (optional): Return nothing or infinite zeros.
  * `/dev/tty` (optional): Debug console.
 
 2. procfs filesystem: All files are key-value pairs in the format `[key] : [value]`. Whitespace around the colon is allowed.
- * `/proc/dispinfo`: Screen info with keys: `WIDTH` for width, `HEIGHT` for height.
  * `/proc/cpuinfo` (optional): CPU info.
  * `/proc/meminfo` (optional): Memory info.
-
-Example of a valid `/proc/dispinfo` file:
-```
-WIDTH : 640
-HEIGHT:480
-```
 
 ### Runtime Libraries
 
@@ -124,9 +166,18 @@ HEIGHT:480
 * `libos`: System call interface.
 * `compiler-rt`: Ported from LLVM, provides 64-bit division support on 32-bit ISAs.
 * `libfixedptc`: Fixed-point math library, includes `sin`, `pow`, `log`, and other elementary functions. Can replace floating-point within small ranges.
-* `libndl`: NDL (NJU DirectMedia Layer), low-level abstraction for clock, keyboard, graphics, and audio.
+* `libndl` (NJU DirectMedia Layer) provides clock, keyboard, mouse, graphics and audio access.
+  In standalone applications, `NDL_PollKeyboard(buf, len)` and `NDL_PollMouse(buf, len)`
+  read only the requested device. `NDL_PollEvent(buf, len)` alternates which device it
+  checks first and tries the other when the first has no event. Each call returns
+  the number of bytes read or zero if no event is available.
+  `NDL_GetDisplaySize(&w, &h)` queries the display dimensions without clearing
+  the screen and returns zero on success. Under NWM, it uses the limits supplied
+  by the manager in `NWM_DISPLAY_SIZE`. Use `NDL_OpenCanvas(&w, &h)` to negotiate
+  the actual canvas size.
 * `libbmp`: 32-bit BMP file loader.
 * `libbdf`: BDF font loader.
+* `libscore` decodes MUS and Standard MIDI files for Doom and NMidi.
 * `libminiSDL`: SDL-like multimedia library based on NDL.
 * `libvorbis`: OGG decoder (outputs `s16le` PCM). Ported from [stb project][stb].
 * `libam`: AM API implemented via Navy runtime, supports AM programs. Currently supports TRM and IOE.
@@ -148,6 +199,7 @@ Applications included in the `apps/` directory:
 * `fceux`: NES emulator supported via `libam`.
 * `oslab0`: Student-written game collection running under `libam`.
 * `nplayer`: NJU audio player with volume control and visualization. Supports OGG format only.
+* [`nmidi`](apps/nmidi/README.md) browses folders and plays MIDI files through the SC-55 on NEMU.
 * `lua`: LUA script interpreter.
 * `busybox`: BusyBox 1.32.0. Only a few tools work if system calls are limited.
 * `onscripter`: NScripter interpreter for running visual novels like Planetarian, Clannad in Navy.
@@ -184,7 +236,9 @@ See `apps/nterm/src/term.cpp` for details.
 #### NWM Graphical Applications
 
 Applications created via NWM communicate with NWM using the following file descriptors:
-* File descriptor `3`: Event pipe. Reading from this gives key events in `/dev/events` format.
+* File descriptor `3` carries the initial canvas acknowledgement and key events in
+  `/dev/keyboard` format. Only NMidi currently sets `NDL_INIT_NWM_MOUSE` to also
+  receive `/dev/mouse` records in canvas coordinates. NWM handles launcher clicks.
 * File descriptor `4`: Graphics control pipe. Write two integers (width and height) separated by a space to request a window. Then poll FD 3 for response. If successful, FD 3 returns `mmap ok`. A `0 0` request asks NWM to choose an area that fits the display and its decorations; the reply is `mmap ok WIDTH HEIGHT`, and NDL returns those dimensions to the caller.
 * File descriptor `5`: Shared memory canvas, accessible after window creation confirmation. Its size matches the requested window.
 
@@ -256,7 +310,8 @@ make ISA=xxx ramdisk
 
 编译在本地时不链接libc和libos，使用本地的glibc/glibstdc++ (用g++不带参数链接)。
 
-使用`LD_PRELOAD`实现了本地模拟的`/dev/events`, `/dev/fb`和其他一些设备文件, 具体可参考`libs/libos/src/native.cpp`.
+本地运行时通过 `LD_PRELOAD` 模拟 `/dev/keyboard`、`/dev/mouse` 和 `/dev/framebuffer` 等设备文件。
+`libs/libos/src/native.cpp` 将 SDL 键盘和鼠标事件分别存入两个队列。
 代码模拟了与Navy兼容的运行时环境, 使用以下命令运行native程序:
 ```bash
 make ISA=native run mainargs="参数1 参数2 ..."
@@ -277,28 +332,71 @@ Navy的运行时环境会提供一部分POSIX系统调用, 具体见`libs/libos/
 
 ### 特殊文件
 
-Navy假设操作系统提供以下设备文件的支持:
+Nanos-lite 和本地运行的 Navy 都为键盘和鼠标提供独立的只读设备文件。
+使用 64 字节的缓冲区时，每次读取返回一条以换行符结尾的记录，没有事件时返回 0 字节。
+读取其中一个设备不会消耗另一个设备的事件。
+
+链接了旧版 NDL 的应用程序需要重新编译。原先直接打开合并事件文件的程序应改用对应的
+设备文件，也可以调用 `NDL_PollEvent()` 同时接收两种输入。
 
 1. 设备文件
- * `/dev/events`: 只读的设备, 应用程序能从中读出按键事件(事件之间以`'\n'`分隔), 按键名称全部大写, 名字同SDL扫描码名(参考nwm/native中的实现). 如`kd RETURN`表示按下回车键, `ku A`表示松开`A`键.
- * `/dev/fb`: 只写的设备, 看起来是一个W * H * 4字节的数组, 按行优先存储所有像素的颜色值(32位). 每个像素是`00rrggbb`的形式, 8位颜色. 该设备支持lseek. 屏幕大小从`/proc/dispinfo`文件中获得.
- * `/dev/sbctl`(可选): 可读可写的设备.
-   * 写入时, 应用程序需要一次写入3个`int`整数共12字节, 3个整数会被依次解释成`freq`, `channels`, `samples`, 来对系统的声卡设备进行初始化.
-   * 读出时, 应用程序可读出一个`int`整数, 表示当前声卡设备流缓冲区的空闲字节数.
- * `/dev/sb`(可选): 只写设备, 应用程序可以直接写入解码后的声音数据, 注意该设备不支持lseek, 此外写操作在声音数据完全写入到流缓冲区之后才会返回.
+ * `/dev/keyboard` 提供键盘事件，键名使用大写字母。例如，`kd RETURN` 表示按下回车键，`ku A` 表示松开 A 键。
+ * `/dev/mouse` 依次用以下四种格式表示移动、按下、松开和滚动。
+
+   ```text
+   mm X Y BUTTONS
+   md BUTTON X Y BUTTONS
+   mu BUTTON X Y BUTTONS
+   mw DX DY X Y BUTTONS
+   ```
+
+   `X Y` 是帧缓冲区坐标。`BUTTON` 为 `LEFT`、`MIDDLE` 或 `RIGHT`，分别对应左键、中键和右键。
+   `BUTTONS` 是当前按下的按键位掩码（左键 1、中键 2、右键 4）。`DX DY` 表示滚轮的水平和垂直滚动量。
+ * `/dev/serial` 是只写设备。用 `O_WRONLY | O_CLOEXEC` 打开后即可调用 `write()`，
+   无需调用 `ioctl()` 配置。Nanos-lite 默认也将标准输出和标准错误输出连接到串口。
+   本地运行的 Navy 将串口输出写到宿主机的标准错误流。关闭串口描述符不会关闭标准输出或标准错误输出。
+ * 在 Nanos-lite 和本地运行的 Navy 中，`/dev/framebuffer` 是只写设备。
+   引入 `<sys/framebuffer.h>` 和 `<sys/ioctl.h>`，用 `O_WRONLY | O_CLOEXEC` 打开设备。
+   * `ioctl(fd, FRAMEBUFFER_GET_INFO, &info)` 成功时返回 0，将屏幕宽度和高度写入
+     `FramebufferInfo` 的两个 `uint32_t` 字段 `width` 和 `height`，不会清空屏幕。
+   * `ioctl(fd, FRAMEBUFFER_SET_CURSOR, &shape)` 用 `uint32_t` 类型的 `FRAMEBUFFER_CURSOR_*`
+     值设置宿主鼠标指针，传入 `FRAMEBUFFER_CURSOR_DEFAULT` 可恢复默认指针。
+     NDL 应用应使用 `NDL_SetCursor(shape)`，以便 NWM 根据窗口焦点切换指针。
+   * 可见帧缓冲区占 `width * height * 4` 字节，按行存储 `0x00RRGGBB` 格式的像素。
+     每次 `write()` 前，先用 `lseek(fd, ((off_t)y * info.width + x) * 4, SEEK_SET)`
+     定位到起始像素。矩形宽度小于屏幕宽度时，逐行定位并写入。
+     查询和写入都不会改变当前偏移量。写入非空数据时，若偏移量或长度不是 4 字节的整数倍，
+     或写入范围超出可见区域，`write()` 将失败并设置 `errno` 为 `EINVAL`。
+ * 在 Nanos-lite 和本地运行的 Navy 中，`/dev/audio` 取代了原先独立的音频播放和控制文件。
+   引入 `<sys/audio.h>` 和 `<sys/ioctl.h>`，用 `O_RDWR | O_CLOEXEC` 打开设备，
+   在同一个文件描述符上完成以下三种操作。
+   * `ioctl(fd, AUDIO_SET_CONFIG, &cfg)` 配置播放参数，成功时返回 0。
+     `AudioConfig` 的三个 `uint32_t` 字段分别是采样率 `freq`（Hz）、声道数 `channels`
+     （1 到 8）和每次回调的采样帧数 `samples`（1 到 65535）。
+     配置成功后，将更新共享设备的播放格式并清空播放队列。
+   * `read(fd, &free_bytes, sizeof(free_bytes))` 读取一个二进制 `int32_t`，表示缓冲区的空闲字节数。
+   * 配置完成后，`write(fd, pcm, len)` 会阻塞，直到全部数据进入队列。
+     每次写入的数据都按本机字节序的 16 位有符号 PCM（`AUDIO_S16SYS`）处理，写入 12 字节时也一样。
+ * 只有运行在 NEMU 上的 Nanos-lite 提供 `/dev/sc55`，本地运行的 Navy 不模拟 SC-55。
+   引入 `<sys/sc55.h>` 和 `<sys/ioctl.h>`，用 `O_RDWR | O_CLOEXEC` 打开设备。
+   同一时间只能打开一个独立会话，再次打开会返回 `EBUSY` 错误。
+   * 将采样率（单位为 Hz）存入 `uint32_t rate`，每个会话调用一次
+     `ioctl(fd, SC55_SET_SAMPLE_RATE, &rate)`。确认返回值为 0 后再传输数据。
+     采样率低于 8000 Hz 或高于 `INT32_MAX` Hz 时会返回 `EINVAL` 错误。
+     如果遇到 `EIO` 错误，说明 NEMU 无法启动合成器，请检查可选的合成器后端及其 ROM。
+   * `write()` 只接收 MIDI 字节。使用 `read()` 按整帧读取 16 位有符号立体声 PCM 数据，
+     每次请求的字节数必须是 4 的整数倍。
+   * `ioctl(fd, SC55_GET_PENDING, &count)` 将等待固件接收的 MIDI 字节数写入
+     `uint32_t count`。读取 PCM 时接收器才会继续运行。旧版设备查询时可能返回 `ENOTTY`。
+   * 通过 `dup()` 复制或 `fork()` 继承的描述符共享同一会话。关闭最后一个描述符后，合成器才会释放。
+     更改采样率时需要新建会话。
+   * 请重新编译 Doom 并更新客户机镜像。旧版程序在第一次写入时发送采样率，新接口已不再用写入操作配置设备。
  * `/dev/null`, `/dev/zero`(可选): 永远返回空, 和永远返回0的虚拟设备.
  * `/dev/tty`(可选): 调试用的控制台.
 
 2. procfs文件系统: 所有的文件都是key-value pair, 格式为` [key] : [value]`, 冒号左右可以有任意多(0个或多个)的空白字符(whitespace).
- * `/proc/dispinfo`: 屏幕信息, 包含的keys: `WIDTH`表示宽度, `HEIGHT`表示高度.
  * `/proc/cpuinfo`(可选): CPU信息.
  * `/proc/meminfo`(可选): 内存信息.
-
-例如一个合法的 `/proc/dispinfo`文件例子如下:
-```
-WIDTH : 640
-HEIGHT:480
-```
 
 ### 运行库
 
@@ -306,9 +404,16 @@ HEIGHT:480
 * `libos`: 系统调用接口
 * `compiler-rt`: 移植自llvm, 主要用于在32位ISA上提供64位除法的支持
 * `libfixedptc`: 提供定点数计算的支持, 包含`sin`, `pow`, `log`等初等函数功能, 可以替代范围不大的浮点数
-* `libndl`: NDL(NJU DirectMedia Layer), 提供时钟, 按键, 绘图, 声音的底层抽象
+* `libndl`（NJU DirectMedia Layer）提供时钟、键盘、鼠标、绘图和音频接口。
+  独立运行的应用程序可调用 `NDL_PollKeyboard(buf, len)` 和 `NDL_PollMouse(buf, len)` 分别读取键盘和鼠标事件。
+  `NDL_PollEvent(buf, len)` 交替优先检查键盘和鼠标，第一个设备没有事件时会检查另一个设备。
+  这三个函数都返回读取的字节数，没有事件时返回 0。
+  `NDL_GetDisplaySize(&w, &h)` 查询屏幕尺寸，不会清空屏幕，成功时返回 0。
+  在 NWM 下，该函数从窗口管理器设置的 `NWM_DISPLAY_SIZE` 中获取尺寸上限。
+  应用程序通过 `NDL_OpenCanvas(&w, &h)` 与窗口管理器协商实际画布大小。
 * `libbmp`: 支持32位BMP格式文件的读取
 * `libbdf`: 支持BDF字体格式的读取
+* `libscore` 为 Doom 和 NMidi 解析 MUS 和标准 MIDI 文件。
 * `libminiSDL`: 基于NDL的多媒体库, 提供部分兼容SDL库的API
 * `libvorbis`: OGG音频解码器, 仅支持解码成`s16le`格式的PCM编码, 移植自[stb项目][stb]
 * `libam`: 通过Navy的运行时环境实现的AM API, 可以运行AM程序, 目前仅支持TRM和IOE
@@ -330,6 +435,7 @@ Navy目前收录的应用程序位于`apps/`目录下, 包括
 * `fceux`: 可在libam的支持下运行的红白机模拟器
 * `oslab0`: 学生编写的游戏集合, 可在libam的支持下运行
 * `nplayer`: NJU音频播放器, 支持音量调节和可视化效果, 目前仅支持OGG格式
+* [`nmidi`](apps/nmidi/README.zh-CN.md) 可浏览文件系统，在 NEMU 上通过 SC-55 播放 MIDI 文件。
 * `lua`: LUA脚本解释器
 * `busybox`: BusyBox套件(版本1.32.0), 系统调用较少时只能运行少量工具
 * `onscripter`: NScripter脚本解释器, 在Navy环境中可支持Planetarian, Clannad等游戏的运行
@@ -366,6 +472,8 @@ NTerm-specific:
 #### NWM图形程序
 
 通过NWM创建的应用程序可以通过以下文件描述符与NWM通信:
-* `3`号文件是事件管道, 应用程序读取该文件会得到与`/dev/events`格式一致的事件(即发送给这个进程的按键事件)
+* 文件描述符 `3` 是事件管道，用于接收画布创建确认和与 `/dev/keyboard` 格式相同的按键事件。
+  目前仅 NMidi 设置了 `NDL_INIT_NWM_MOUSE`，还可收到以画布为坐标原点的 `/dev/mouse` 格式事件。
+  NWM 自行处理应用启动器中的鼠标点击。
 * `4`号文件是图形控制管道, 应用程序在绘图前向该文件写入两个整数, 表示应用程序期望创建的窗口宽度和高度, 整数之间由空格分隔, 写入后, 需要轮询`3`号文件, 等待NWM的应答. NWM收到上述两个整数后, 创建相应大小的窗口和画布canvas, 创建成功后往`3`号文件写入`mmap ok`(暂定), 通知应用程序窗口创建成功.
 * `5`号文件是画布共享内存, 在应用程序收到窗口创建成功的消息后可以访问, 其大小与窗口大小一致. NWM可以从中直接读出应用程序绘制的内容.

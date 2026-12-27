@@ -11,7 +11,10 @@
 #define FAT32_ATTR_DIRECTORY 0x10u
 #define FAT32_ATTR_ARCHIVE 0x20u
 #define FAT32_ATTR_LONG_NAME (FAT32_ATTR_READ_ONLY | FAT32_ATTR_HIDDEN | FAT32_ATTR_SYSTEM | FAT32_ATTR_VOLUME_ID)
+/* The public name limit is in UTF-8 bytes, excluding the trailing NUL.
+ * Each of the 20 on-disk LFN slots instead holds 13 UTF-16 code units. */
 #define FAT32_MAX_NAME 260u
+#define FAT32_MAX_LFN_PIECES 20u
 #define FAT32_FAT_CACHE_SIZE (128u * 1024u)
 
 /*
@@ -200,7 +203,7 @@ typedef struct
 
 /*
  * One visible directory entry returned by Fat32Dir.  name contains either a
- * validated long filename or the short 8.3 alias rendered in the same
+ * validated UTF-8 long filename or the short 8.3 alias rendered in the same
  * lower-case ASCII form accepted by fat32_lookup_path().
  */
 typedef struct
@@ -210,7 +213,9 @@ typedef struct
 } Fat32Dirent;
 
 uint8_t fat32_lfn_checksum(const uint8_t short_name[11]);
-int fat32_lfn_entry_to_ascii(const Fat32LfnEntry *entry, char *out, size_t out_size);
+/* Decode complete slots in logical name order after sequence/checksum checks.
+ * Return the UTF-8 byte count, or -1 on invalid input or insufficient space. */
+int fat32_lfn_to_utf8(const Fat32LfnEntry *pieces, size_t count, char *out, size_t out_size);
 int fat32_parse_bpb(const uint8_t sector[512], uint32_t disk_block_size, Fat32Volume *out);
 int fat32_mount_from_disk(uint32_t disk_block_size, Fat32Volume *out);
 int fat32_first_sector_of_cluster(const Fat32Volume *vol, uint32_t cluster, uint32_t *out_sector);

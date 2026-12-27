@@ -250,12 +250,13 @@ override `ARCH` or select the RV64 NEMU defconfig explicitly.
 
 | Device | Status | Notes |
 |--------|--------|-------|
-| Serial | Supported | Guest output is written through NEMU's serial device. |
+| Serial | Supported | `/dev/serial`, stdout and stderr send bytes to the serial port. |
 | Clock / RTC | Supported | 64-bit microsecond timer and AM uptime support. |
-| Keyboard | Supported | SDL scancode queue mapped to AM key events. |
-| Mouse | Supported | SDL motion, left/middle/right buttons, and wheel events exposed through AM and `/dev/events`. |
-| VGA / framebuffer | Supported | ARGB8888 framebuffer with SDL display output. |
-| Audio | Supported | SDL audio backend, optional dummy backend for headless runs. |
+| Keyboard | Supported | `/dev/keyboard` reports key presses and releases. |
+| Mouse | Supported | `/dev/mouse` reports motion, button presses and releases, and wheel movement. |
+| VGA / framebuffer | Supported | `/dev/framebuffer` provides display dimensions and accepts pixel writes. |
+| Audio | Supported | `/dev/audio` provides PCM playback through SDL or the optional dummy backend. |
+| SC-55 synthesiser | Optional | `/dev/sc55` accepts MIDI and returns stereo PCM when the NEMU backend and ROMs are available. |
 | Disk | Supported | Disk-backed Navy ramdisk image with embedded ramdisk fallback in Nanos-lite. |
 | SD card | Experimental / disabled by default | Source exists, but normal workflow uses the disk device. |
 
@@ -274,6 +275,7 @@ header defines the guest-visible addresses in
 | Mouse | `0xa0000070` |
 | VGA control | `0xa0000100` |
 | Audio control | `0xa0000200` |
+| SC-55 control | `0xa0000240` |
 | Disk control | `0xa0000300` |
 | Framebuffer | `0xa1000000` |
 | Audio stream buffer | `0xa1400000` |
@@ -283,10 +285,11 @@ normal `riscv32-nemu` and `riscv64-nemu` paths use MMIO.
 
 ### Serial
 
-The guest writes bytes to `SERIAL_PORT`. AM exposes this through `putch()`, and
-Nanos-lite maps it to `/dev/serial`. In native NEMU runs the byte is printed to
-the host standard error stream, so logs and guest console output remain visible
-without a separate UART window.
+Open `/dev/serial` with `O_WRONLY | O_CLOEXEC` and use `write()` to send bytes.
+Nanos-lite routes this output and the initial stdout and stderr streams through
+AM's `putch()` to `SERIAL_PORT`. NEMU prints the bytes to host stderr. Native
+Navy sends `/dev/serial` writes directly to host stderr. The device supports
+output only and requires no `ioctl()` setup.
 
 ### Timer and RTC
 
@@ -307,26 +310,28 @@ NEMU also installs an alarm callback for device interrupts when running in
 system mode. The CPU loop batches device update checks for performance, but the
 batch is bounded so timer and input processing are not starved.
 
-### Keyboard and Events
+### Keyboard
 
 NEMU translates SDL scancodes into AM key codes and stores them in a small FIFO.
-AM reads `KBD_ADDR` and returns a key code with `0x8000` set for key-down events.
-Nanos-lite exposes this as `/dev/events`, returning strings such as:
+AM reads `KBD_ADDR` and decodes the `0x8000` key-down flag into
+`AM_INPUT_KEYBRD`. Pressing and releasing A produces two records on
+`/dev/keyboard`.
 
 ```text
 kd A
 ku A
 ```
 
-F1, F2, and F3 are intercepted by Nanos-lite for foreground application
-switching. Those hotkeys do not pass through to user applications.
+In games mode, Nanos-lite handles F1–F5 during keyboard reads to switch the
+foreground application. Keep polling the keyboard or use `NDL_PollEvent()`
+to process these hotkeys even in a mouse-driven game.
 
 ### Mouse
 
 The mouse device is an MMIO event FIFO at `MOUSE_ADDR`. Host SDL motion,
 button, and wheel events are latched into one event record per AM read. AM
-exposes the record through `AM_INPUT_MOUSE`, and Nanos-lite emits `/dev/events`
-records:
+exposes the record through `AM_INPUT_MOUSE`, and Nanos-lite formats it as a
+line on `/dev/mouse`.
 
 ```text
 mm X Y BUTTONS
@@ -335,33 +340,49 @@ mu BUTTON X Y BUTTONS
 mw DX DY X Y BUTTONS
 ```
 
-`NEMU_MOUSE_SCRIPT` can inject deterministic mouse events for dummy-driver test
-runs when no real host pointer is available.
+Each input device returns up to one record per read or zero bytes when idle. Reading
+one leaves the other device's queue untouched. Navy applications can poll them
+separately with `NDL_PollKeyboard()` and `NDL_PollMouse()`, or use
+`NDL_PollEvent()` to alternate which device is checked first.
+
+Run `bash tools/check-input-devices.sh` from the repository root to test
+device routing, NDL, NWM clients and native SDL input. For guest tests,
+`NEMU_MOUSE_SCRIPT` can inject deterministic events such as
+`move:42,17;down:left;wheel:-1,2;up:left` without a host pointer.
 
 ### VGA and Framebuffer
 
-The VGA control register reports the configured screen size, either `400x300` or
-`800x600` depending on `nemu/menuconfig`. The framebuffer is a linear ARGB8888
-MMIO region at `FB_ADDR`. The AM/NEMU address map reserves enough framebuffer
-space for a `1024x768` ARGB8888 image, so `/dev/fb` and `AM_GPU_CONFIG.vmemsz`
-can cover larger guest-side buffers without overlapping the audio stream buffer.
-AM implements `AM_GPU_FBDRAW` by copying pixels into that framebuffer and then
-writing the sync register when a flush is requested.
+Nanos-lite and native Navy expose the display through `/dev/framebuffer`.
+Open it with `O_WRONLY | O_CLOEXEC`. On the same descriptor, use
+`ioctl(fd, FRAMEBUFFER_GET_INFO, &info)` to query the dimensions and `lseek()`
+before each `write()` to position the pixels. The visible framebuffer occupies
+`width * height * 4` bytes. The [Navy device file reference](navy-apps/README.md#special-files)
+describes the pixel layout and byte offsets.
 
-`AM_GPU_MEMCPY` and the Nanos-lite framebuffer restore path are software-backed
-bulk copies into that mapped framebuffer. They are useful because they avoid
-extra guest-side drawing loops, but they are not a separate hardware GPU
-accelerator.
+The NEMU VGA control register reports the configured resolution, either
+`400x300` or `800x600`. The linear ARGB8888 framebuffer starts at `FB_ADDR`.
+The address map reserves room for up to `1024x768` pixels, and
+`AM_GPU_CONFIG.vmemsz` reports that capacity for AM's graphics operations.
+`AM_GPU_MEMCPY` populates AM's graphics memory. `AM_GPU_FBDRAW` uses NEMU's
+rectangle-copy command to update the visible framebuffer in one operation
+and writes the sync register when a flush is requested.
 
-Nanos-lite exposes:
-
-- `/proc/dispinfo` for width and height;
-- `/dev/fb` for framebuffer writes.
+When the SDL window is resized, restored or exposed, NEMU centres and scales
+the last submitted frame, even when the guest is idle. Black bars preserve
+the guest aspect ratio. Run `bash tools/check-nemu-mouse-resize-axis.sh` from
+the repository root to check redraws and mouse mapping at both resolutions.
 
 For foreground switching, Nanos-lite keeps a full-screen shadow buffer for each
 foreground process. When switching back to an application, it restores that
 application's last framebuffer state so old pixels from another program do not
 remain on screen.
+
+Run the native framebuffer and NDL checks from the repository root.
+
+```bash
+NAVY_HOME="$PWD/navy-apps" SDL_VIDEODRIVER=dummy \
+  make -s -C navy-apps/tests/framebuffer-test ISA=native run
+```
 
 ### Audio
 
@@ -369,22 +390,46 @@ The audio device has control registers for frequency, channel count, callback
 sample count, stream-buffer size, init, and used-byte count. The sample buffer is
 a ring buffer mapped at `AUDIO_SBUF_ADDR`.
 
-AM writes sample bytes into the ring buffer and then writes a delta to the count
-register. NEMU keeps the real occupancy internally and serialises updates with
-the SDL audio callback, which avoids stale count races when the host consumes
-audio while the guest is producing more.
+AM submits the source address and byte count in a bulk append command. NEMU
+copies the samples into the ring buffer and tracks its occupancy under the
+same lock as the SDL audio callback.
 
-Nanos-lite exposes:
-
-- `/dev/sb` for sample bytes;
-- `/dev/sbctl` for audio format and free-buffer queries.
+Nanos-lite and native Navy use one `/dev/audio` descriptor opened with
+`O_RDWR | O_CLOEXEC`. Use `ioctl(fd, AUDIO_SET_CONFIG, &cfg)` to configure
+playback, `read()` to query the free space in bytes and `write()` to queue
+signed 16-bit PCM. The [Navy device file reference](navy-apps/README.md#special-files)
+describes the binary interface. Applications using NDL only need a rebuild.
 
 Because NEMU has only one host SDL audio device, Nanos-lite remembers the audio
 format for each foreground application. When switching back to an app such as
 PAL, it restores that app's audio configuration before scheduling it again.
+Restoring the configuration discards queued samples.
+
+To check the device and NDL together without a display or speakers, run this
+from the repository root.
+
+```bash
+NAVY_HOME="$PWD/navy-apps" SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+  make -s -C navy-apps/tests/audio-test ISA=native run
+```
 
 `CONFIG_AUDIO_DUMMY` keeps the guest audio MMIO interface visible but discards
 queued samples immediately. This is useful for headless benchmark runs.
+
+### SC-55 synthesiser
+
+Nanos-lite on NEMU exposes `/dev/sc55` for one synthesiser session at a time.
+Native Navy has no SC-55 emulation. On NEMU, check the result of
+`ioctl(fd, SC55_SET_SAMPLE_RATE, &rate)` even after a successful open. Starting
+the synthesiser requires the optional backend and its ROMs.
+
+The [NMidi player](navy-apps/apps/nmidi/README.md) opens MIDI files from the
+guest filesystem. Boot with `NANOS_INIT=nmidi` or select **SC55 MIDI** in NWM.
+
+Rebuild Doom and update the guest image when migrating from the old first-write
+protocol. The [Navy device file reference](navy-apps/README.md#special-files)
+describes how to configure the rate, send MIDI and read the resulting PCM.
+Doom mixes the PCM with sound effects before playback through `/dev/audio`.
 
 ### Headless SDL, Dummy VGA, and Dummy Audio
 

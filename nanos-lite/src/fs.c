@@ -4,31 +4,24 @@
 
 #include <stddef.h>
 
-/*
- * Device-file read callback.  The offset is the descriptor's current special
- * file offset, not a backend regular-file offset.  Poll-like devices can ignore
- * it, while synthetic files such as /proc/dispinfo may use it if they later
- * grow seek-style behaviour.
- */
+/* Special devices receive the current byte offset. Stream devices ignore it. */
 typedef size_t (*ReadFn)(void *buf, size_t offset, size_t len);
-
-/*
- * Device-file write callback.  Stream devices may ignore offset; /dev/fb uses
- * it as a byte position inside the linear framebuffer.
- */
 typedef size_t (*WriteFn)(const void *buf, size_t offset, size_t len);
 
 // device.c
 size_t serial_write(const void *buf, size_t offset, size_t len);
-size_t events_read(void *buf, size_t offset, size_t len);
-size_t dispinfo_read(void *buf, size_t offset, size_t len);
-size_t fb_write(const void *buf, size_t offset, size_t len);
-size_t sb_write(const void *buf, size_t offset, size_t len);
-size_t sbctl_write(const void *buf, size_t offset, size_t len);
-size_t sbctl_read(void *buf, size_t offset, size_t len);
+size_t keyboard_read(void *buf, size_t offset, size_t len);
+size_t mouse_read(void *buf, size_t offset, size_t len);
+size_t framebuffer_size(void);
+int framebuffer_ioctl(unsigned long request, void *argument);
+size_t framebuffer_write(const void *buf, size_t offset, size_t len);
+size_t audio_write(const void *buf, size_t offset, size_t len);
+size_t audio_read(void *buf, size_t offset, size_t len);
+int audio_ioctl(unsigned long request, void *argument);
 #if defined(__PLATFORM_NEMU)
 int sc55_acquire(int flags);
 void sc55_release(void);
+int sc55_ioctl(unsigned long request, void *argument);
 size_t sc55_read(void *buf, size_t offset, size_t len);
 size_t sc55_write(const void *buf, size_t offset, size_t len);
 #endif
@@ -49,6 +42,9 @@ typedef struct
     ReadFn read;
     /* Callback used by fs_write() for this special descriptor. */
     WriteFn write;
+    int (*ioctl)(unsigned long request, void *argument);
+    /* Use the same access permissions for open(), stat() and fstat(). */
+    unsigned permissions;
     /* Called once per open description, including final release on exit. */
     int (*acquire)(int flags);
     void (*release)(void);
@@ -59,27 +55,35 @@ enum
     FD_STDIN,
     FD_STDOUT,
     FD_STDERR,
-    FD_FB,
-    FD_EVENTS,
-    FD_DISPINFO,
-    FD_SB,
-    FD_SBCTL,
+    FD_FRAMEBUFFER,
+    FD_KEYBOARD,
+    FD_RESERVED_DISPLAY, /* Preserve later inode numbers after retiring display info. */
+    FD_AUDIO,
+    FD_RESERVED, /* Keep the retired control inode free so later devices retain theirs. */
 #if defined(__PLATFORM_NEMU)
     FD_SC55,
 #endif
+    /* Append new slots to preserve the inode numbers of existing devices. */
+    FD_MOUSE,
+    FD_SERIAL,
 };
 
+static int require_read_write(int flags)
+{
+    return (flags & FS_O_ACCMODE) == FS_O_RDWR ? 0 : -FS_EINVAL;
+}
+
 static SpecialFile special_files[] = {
-    [FD_STDIN] = {.name = "stdin"},
-    [FD_STDOUT] = {.name = "stdout", .write = serial_write},
-    [FD_STDERR] = {.name = "stderr", .write = serial_write},
-    [FD_FB] = {.name = "/dev/fb", .write = fb_write},
-    [FD_EVENTS] = {.name = "/dev/events", .read = events_read},
-    [FD_DISPINFO] = {.name = "/proc/dispinfo", .read = dispinfo_read},
-    [FD_SB] = {.name = "/dev/sb", .write = sb_write},
-    [FD_SBCTL] = {.name = "/dev/sbctl", .read = sbctl_read, .write = sbctl_write},
+    [FD_STDIN] = {.name = "stdin", .permissions = 0666u},
+    [FD_STDOUT] = {.name = "stdout", .permissions = 0666u, .write = serial_write},
+    [FD_STDERR] = {.name = "stderr", .permissions = 0666u, .write = serial_write},
+    [FD_FRAMEBUFFER] = {.name = "/dev/framebuffer", .permissions = 0222u, .write = framebuffer_write, .ioctl = framebuffer_ioctl},
+    [FD_KEYBOARD] = {.name = "/dev/keyboard", .permissions = 0444u, .read = keyboard_read},
+    [FD_MOUSE] = {.name = "/dev/mouse", .permissions = 0444u, .read = mouse_read},
+    [FD_SERIAL] = {.name = "/dev/serial", .permissions = 0222u, .write = serial_write},
+    [FD_AUDIO] = {.name = "/dev/audio", .permissions = 0666u, .read = audio_read, .write = audio_write, .ioctl = audio_ioctl, .acquire = require_read_write},
 #if defined(__PLATFORM_NEMU)
-    [FD_SC55] = {.name = "/dev/sc55", .read = sc55_read, .write = sc55_write, .acquire = sc55_acquire, .release = sc55_release},
+    [FD_SC55] = {.name = "/dev/sc55", .permissions = 0666u, .read = sc55_read, .write = sc55_write, .ioctl = sc55_ioctl, .acquire = sc55_acquire, .release = sc55_release},
 #endif
 };
 
@@ -100,7 +104,7 @@ static int find_special_file(const char *pathname)
 {
     for (int i = 0; i < NR_SPECIAL_FILES; i++)
     {
-        if (strcmp(pathname, special_files[i].name) == 0)
+        if (special_files[i].name != NULL && strcmp(pathname, special_files[i].name) == 0)
         {
             return i;
         }
@@ -143,7 +147,7 @@ static void fill_stat_from_special(NanosStat *buf, int fd)
 {
     memset(buf, 0, sizeof(*buf));
     buf->ino = (uint64_t)(fd + 1);
-    buf->mode = NANOS_S_IFCHR | 0666u;
+    buf->mode = NANOS_S_IFCHR | special_files[fd].permissions;
     buf->nlink = 1;
     buf->size = (int64_t)special_files[fd].size;
     buf->blksize = 512;
@@ -310,9 +314,8 @@ void fs_process_exec(FsProcess *process)
 
 void init_fs(void)
 {
-    const AM_GPU_CONFIG_T gpu_config = io_read(AM_GPU_CONFIG);
-    assert(gpu_config.present && gpu_config.vmemsz > 0);
-    special_files[FD_FB].size = (size_t)gpu_config.vmemsz;
+    /* Only visible pixels are addressable, even if the GPU reserves more RAM. */
+    special_files[FD_FRAMEBUFFER].size = framebuffer_size();
     assert(regular_fs_backend.init() == 0);
     assert(fs_process_init(&boot_files) == 0);
 }
@@ -351,6 +354,14 @@ int fs_open(const char *pathname, int flags, int mode)
         }
 
         SpecialFile *device = &special_files[special];
+        const int access = flags & FS_O_ACCMODE;
+
+        if ((access != FS_O_WRONLY && !(device->permissions & 0444u)) ||
+            (access != FS_O_RDONLY && !(device->permissions & 0222u)))
+        {
+            return -FS_EACCES;
+        }
+
         if (device->acquire != NULL)
         {
             int error = device->acquire(flags);
@@ -696,6 +707,18 @@ int fs_dup2(int fd, int destination)
     return destination;
 }
 
+int fs_ioctl(int fd, unsigned long request, void *argument)
+{
+    OpenFile *open = open_file(fd);
+    if (open == NULL)
+        return -FS_EBADF;
+
+    if (open->kind != OPEN_SPECIAL || special_files[open->special].ioctl == NULL)
+        return -FS_ENOTTY;
+
+    return special_files[open->special].ioctl(request, argument);
+}
+
 int fs_fcntl(int fd, int command, uintptr_t argument)
 {
     OpenFile *open = open_file(fd);
@@ -894,7 +917,7 @@ int fs_stat(const char *pathname, NanosStat *buf)
     }
 
     /*
-     * Also accept app-relative special paths such as "proc/dispinfo" by
+     * Also accept app-relative special paths such as "dev/framebuffer" by
      * matching the rooted form against the special-file table.
      */
     fd = find_special_file(path);

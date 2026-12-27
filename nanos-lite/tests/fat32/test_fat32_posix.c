@@ -80,9 +80,10 @@ static void write_sparse_file(const char *path, size_t size)
  */
 static void build_posix_image(void)
 {
-    assert(system("rm -rf fat32-posix-work && mkdir -p fat32-posix-work/fsimg/DIR fat32-posix-work/fsimg/EMPTYDIR") == 0);
+    assert(system("rm -rf fat32-posix-work && mkdir -p fat32-posix-work/fsimg/DIR/音楽 fat32-posix-work/fsimg/EMPTYDIR") == 0);
     write_text_file("fat32-posix-work/fsimg/DIR/ALPHA.TXT", "alpha");
     write_text_file("fat32-posix-work/fsimg/DIR/Long File.txt", "long");
+    write_text_file("fat32-posix-work/fsimg/DIR/音楽/1234567890AB🎵日本語.mid", "test");
     write_pattern_file("fat32-posix-work/fsimg/DIR/BIG.BIN", 900);
     assert(system("python3 ../../../navy-apps/scripts/mkfat32.py fat32-posix-work/fsimg " POSIX_IMAGE) == 0);
 }
@@ -188,6 +189,37 @@ static void test_readdir_returns_short_and_long_names(void)
 
     assert(saw_alpha);
     assert(saw_long);
+    fat32_test_disk_close();
+}
+
+/* The supplementary character starts at UTF-16 unit 13. Its two halves
+ * therefore occupy different LFN slots in the real mkfat32.py image. */
+static void test_utf8_filename_round_trip(void)
+{
+    Fat32Dir dir;
+    Fat32DirEntry entry, alias;
+    Fat32File file;
+    uint8_t buf[4];
+    char names[3][FAT32_MAX_NAME + 1u];
+
+    build_posix_image();
+    reopen_backend_image();
+
+    assert(fat32_backend_opendir("/dir/音楽", &dir) == 0);
+    assert(collect_directory_names(&dir, names, 3) == 3);
+    assert(strcmp(names[2], "1234567890AB🎵日本語.mid") == 0);
+
+    assert(fat32_backend_lookup("/DIR/音楽/1234567890ab🎵日本語.MID", &entry) == 0);
+    assert(fat32_backend_lookup("/dir/__/123456~1.mid", &alias) == 0);
+    assert(entry.dir_entry_offset == alias.dir_entry_offset && entry.size == sizeof(buf));
+
+    assert(fat32_backend_open("/DIR/音楽/1234567890AB🎵日本語.mid", &file) == 0);
+    assert(fat32_backend_read(&file, 0, buf, sizeof(buf)) == sizeof(buf));
+    assert(memcmp(buf, "test", sizeof(buf)) == 0);
+    assert(fat32_backend_close(&file) == 0);
+
+    /* The existing writer still accepts only printable ASCII components. */
+    assert(fat32_backend_create("/DIR/新曲.mid", &file) == -1);
     fat32_test_disk_close();
 }
 
@@ -413,6 +445,7 @@ static void test_rename_replaces_existing_regular_file(void)
 int main(void)
 {
     test_readdir_returns_short_and_long_names();
+    test_utf8_filename_round_trip();
     test_create_file_with_lfn_then_write_and_read();
     test_large_image_keeps_runtime_save_space();
     test_mkdir_and_rmdir_follow_directory_rules();

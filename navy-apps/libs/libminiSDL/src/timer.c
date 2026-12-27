@@ -130,7 +130,7 @@ void SDL_Delay(uint32_t ms)
         SDL_CheckTimers();
         /*
          * SDL_Delay() is a common idle loop in these apps.  Pump audio here so a
-         * game that is waiting for time rather than events still feeds /dev/sb.
+         * game waiting for a timer still feeds /dev/audio.
          */
         SDL_PumpAudio();
         // A very short host sleep would be nice on native OS, but is not required.

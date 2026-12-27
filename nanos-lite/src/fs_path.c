@@ -36,7 +36,7 @@ const char *fs_normalise_path(const char *pathname, char *buf, size_t buf_size)
     /*
      * The regular backends already require absolute Navy paths.  If the caller
      * supplied one, do not copy it: returning the original pointer keeps normal
-     * absolute paths cheap and also preserves exact special names like /dev/fb.
+     * absolute paths cheap and also preserves exact special names like /dev/framebuffer.
      */
     if (pathname[0] == '/')
     {

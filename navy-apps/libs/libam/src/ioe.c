@@ -2,6 +2,7 @@
 #include <NDL.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/audio.h>
 
 bool ioe_init()
 {
@@ -78,7 +79,7 @@ static void __am_gpu_status(AM_GPU_STATUS_T *status)
 static void __am_gpu_fbdraw(AM_GPU_FBDRAW_T *draw)
 {
     /*
-     * AM uses a separate sync flag, while NDL flushes through /dev/fb writes.
+     * AM uses a separate sync flag, while NDL flushes through /dev/framebuffer writes.
      * A sync-only request therefore has no extra work here.
      */
 
@@ -131,7 +132,7 @@ static int lookup_mouse_button(const char *name)
 static void __am_input_keybrd(AM_INPUT_KEYBRD_T *kbd)
 {
     char event[64];
-    const int n = NDL_PollEvent(event, sizeof(event) - 1);
+    const int n = NDL_PollKeyboard(event, sizeof(event) - 1);
 
     if (n <= 0)
     {
@@ -162,10 +163,6 @@ static void __am_input_keybrd(AM_INPUT_KEYBRD_T *kbd)
     }
     else
     {
-        /*
-         * Mouse records are valid NDL events, but AM_INPUT_KEYBRD reports only one
-         * keyboard event per read.  Mouse-aware AM apps should poll AM_INPUT_MOUSE.
-         */
         kbd->keydown = false;
         kbd->keycode = AM_KEY_NONE;
         return;
@@ -177,7 +174,7 @@ static void __am_input_keybrd(AM_INPUT_KEYBRD_T *kbd)
 static void __am_input_mouse(AM_INPUT_MOUSE_T *mouse)
 {
     char event[64];
-    const int n = NDL_PollEvent(event, sizeof(event) - 1);
+    const int n = NDL_PollMouse(event, sizeof(event) - 1);
 
     if (n <= 0)
     {
@@ -241,17 +238,12 @@ static void __am_input_mouse(AM_INPUT_MOUSE_T *mouse)
     mouse->type = AM_MOUSE_NONE;
 }
 
-enum
-{
-    NAVY_AM_AUDIO_BUFSIZE = 0x10000,
-};
-
 static bool audio_opened = false;
 
 static void __am_audio_config(AM_AUDIO_CONFIG_T *cfg)
 {
     cfg->present = true;
-    cfg->bufsize = NAVY_AM_AUDIO_BUFSIZE;
+    cfg->bufsize = NAVY_AUDIO_BUFSIZE;
 }
 
 static void __am_audio_ctrl(AM_AUDIO_CTRL_T *ctrl)
@@ -269,13 +261,13 @@ static void __am_audio_status(AM_AUDIO_STATUS_T *status)
     }
 
     const int free_bytes = NDL_QueryAudio();
-    status->count = NAVY_AM_AUDIO_BUFSIZE - free_bytes;
+    status->count = NAVY_AUDIO_BUFSIZE - free_bytes;
 
     if (status->count < 0)
         status->count = 0;
 
-    if (status->count > NAVY_AM_AUDIO_BUFSIZE)
-        status->count = NAVY_AM_AUDIO_BUFSIZE;
+    if (status->count > NAVY_AUDIO_BUFSIZE)
+        status->count = NAVY_AUDIO_BUFSIZE;
 }
 
 static void __am_audio_play(AM_AUDIO_PLAY_T *play)

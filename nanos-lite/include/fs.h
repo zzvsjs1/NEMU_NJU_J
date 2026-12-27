@@ -43,6 +43,7 @@ void fs_process_switch(FsProcess *process);
 int fs_dup(int fd);
 int fs_dup2(int fd, int destination);
 int fs_fcntl(int fd, int command, uintptr_t argument);
+int fs_ioctl(int fd, unsigned long request, void *argument);
 int fs_pipe2(int descriptors[2], int flags);
 int fs_memfd_create(const char *name, unsigned flags);
 
@@ -75,7 +76,8 @@ int fs_open(const char *pathname, int flags, int mode);
 /* Read from the descriptor's current offset and advance that offset on success. */
 size_t fs_read(int fd, void *buf, size_t len);
 
-/* Write at the descriptor's current offset and advance it by the accepted count. */
+/* Regular and memory files advance by the accepted count. Special devices
+ * such as /dev/framebuffer retain the offset set by fs_lseek(). */
 size_t fs_write(int fd, const void *buf, size_t len);
 
 /*

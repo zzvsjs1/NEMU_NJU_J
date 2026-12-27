@@ -11,51 +11,17 @@ size_t disk_write(const void *buf, size_t offset, size_t len);
 #define FAT32_SECTOR_SIZE 512u
 #define FAT32_DIR_ENTRY_SIZE 32u
 #define FAT32_DIR_ENTRIES_PER_SECTOR (FAT32_SECTOR_SIZE / FAT32_DIR_ENTRY_SIZE)
-#define FAT32_MAX_LFN_PIECES (FAT32_MAX_NAME / 13u)
 #define FAT32_MAX_PATH 1024u
 #define FAT32_EOC_VALUE 0x0fffffffu
 
 typedef struct
 {
-    /*
-     * True after seeing the LFN slot with LAST_LONG_ENTRY set.  FAT stores that
-     * final logical name piece first on disk, so a valid LFN chain must start
-     * from this marker before lower sequence numbers are accepted.
-     */
-    bool saw_last;
-    /*
-     * Set when the current LFN run violates the FAT ordering/checksum rules.
-     * The following short entry then falls back to its 8.3 alias instead of
-     * using possibly stale long-name text.
-     */
-    bool malformed;
-    /*
-     * LDIR_Chksum value that every LFN slot must share.  It must also match
-     * the checksum recomputed from the following short DIR_Name field.
-     */
-    uint8_t checksum;
-    /*
-     * Number of 13-character LFN pieces advertised by the LAST_LONG_ENTRY
-     * slot.  Sequence numbers are one-based, so valid pieces occupy
-     * pieces[1..count].
-     */
+    /* Slots arrive in descending order. A nonzero count and an expected
+     * sequence of zero mean every piece has been filled exactly once. */
     unsigned count;
-    /*
-     * Next sequence number expected while scanning forwards on disk.  For a
-     * three-piece name, the on-disk order is 3|LAST, 2, 1, short entry.
-     */
     unsigned expected_sequence;
-    /*
-     * Per-sequence presence bits.  They prevent duplicate or missing pieces
-     * from being silently joined into a wrong pathname.
-     */
-    bool present[FAT32_MAX_LFN_PIECES + 1u];
-    /*
-     * ASCII form of each decoded 13-code-unit LFN piece.  This driver accepts
-     * only characters that fat32_lfn_entry_to_ascii() can represent, matching
-     * the rest of the small Navy pathname layer.
-     */
-    char pieces[FAT32_MAX_LFN_PIECES + 1u][14];
+    uint8_t checksum;
+    Fat32LfnEntry pieces[FAT32_MAX_LFN_PIECES];
 } Fat32LfnState;
 
 typedef struct
@@ -117,7 +83,8 @@ static char ascii_lower(char ch)
 }
 
 /*
- * Compare two ASCII path components using FAT-style case-insensitive matching.
+ * Fold ASCII letters and compare all other bytes exactly. This preserves
+ * UTF-8 names without depending on a Unicode case table in the kernel.
  */
 static int ascii_case_equal(const char *a, const char *b)
 {
@@ -177,89 +144,48 @@ static const char *find_last_dot(const char *name)
  */
 static void lfn_reset(Fat32LfnState *state)
 {
-    memset(state, 0, sizeof(*state));
+    /* Only a complete new sequence can make any stored slot visible. */
+    state->count = 0;
 }
 
-/*
- * Add one raw LFN slot to the current long-filename chain, checking sequence
- * numbers and checksums before accepting the decoded ASCII fragment.
- */
 static void lfn_add(Fat32LfnState *state, const uint8_t raw_entry[FAT32_DIR_ENTRY_SIZE])
 {
     const Fat32LfnEntry *entry = (const Fat32LfnEntry *)raw_entry;
     const unsigned sequence = entry->order & 0x1fu;
-    const bool is_last = (entry->order & 0x40u) != 0;
 
-    if (sequence == 0 || sequence > FAT32_MAX_LFN_PIECES)
+    if ((entry->order & 0xa0u) || sequence == 0 || sequence > FAT32_MAX_LFN_PIECES)
     {
         lfn_reset(state);
-        state->malformed = true;
         return;
     }
 
-    if (is_last)
+    if (entry->order & 0x40u)
     {
-        lfn_reset(state);
-        state->saw_last = true;
         state->count = sequence;
-        state->expected_sequence = sequence - 1u;
+        state->expected_sequence = sequence;
         state->checksum = entry->checksum;
     }
-    else if (!state->saw_last || sequence != state->expected_sequence || entry->checksum != state->checksum || state->present[sequence])
-    {
-        lfn_reset(state);
-        state->malformed = true;
-        return;
-    }
-    else
-    {
-        state->expected_sequence--;
-    }
 
-    if (fat32_lfn_entry_to_ascii(entry, state->pieces[sequence], sizeof(state->pieces[sequence])) < 0)
+    if (!state->count || sequence != state->expected_sequence || entry->checksum != state->checksum)
     {
         lfn_reset(state);
-        state->malformed = true;
         return;
     }
 
-    state->present[sequence] = true;
+    /* Keep UTF-16 intact until the entire name is available. A surrogate
+     * pair can straddle any two adjacent 13-unit slots. */
+    memcpy(&state->pieces[sequence - 1u], raw_entry, sizeof(*entry));
+    --state->expected_sequence;
 }
 
-/*
- * Join the validated LFN fragments into one ASCII pathname component.
- */
 static int lfn_build_name(const Fat32LfnState *state, const uint8_t short_name[11], char *out, size_t out_size)
 {
-    size_t pos = 0;
-
-    if (out_size == 0 || state->malformed || !state->saw_last || state->count == 0 || state->count > FAT32_MAX_LFN_PIECES ||
-        state->expected_sequence != 0 || state->checksum != fat32_lfn_checksum(short_name))
+    if (!state->count || state->expected_sequence || state->checksum != fat32_lfn_checksum(short_name))
     {
         return -1;
     }
 
-    for (unsigned sequence = 1; sequence <= state->count; sequence++)
-    {
-        const char *piece = state->pieces[sequence];
-
-        if (!state->present[sequence])
-        {
-            return -1;
-        }
-
-        while (*piece != '\0')
-        {
-            if (pos + 1 >= out_size)
-            {
-                return -1;
-            }
-            out[pos++] = *piece++;
-        }
-    }
-
-    out[pos] = '\0';
-    return 0;
+    return fat32_lfn_to_utf8(state->pieces, state->count, out, out_size) < 0 ? -1 : 0;
 }
 
 /*

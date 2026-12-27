@@ -25,8 +25,11 @@ The NEMU configuration must select the corresponding ISA, 128 MiB of memory
 and the display/input devices. Headless configurations disable the visible
 window; enable the VGA screen in `make -C nemu menuconfig` for interaction.
 
-The default NWM image includes Terminal and FCEUX. Click an icon to launch it,
-or use Left/Right and Return. In FCEUX, use Up/Down and Return to start a ROM.
+The default NWM image includes Terminal, FCEUX and the
+[SC-55 MIDI player](../navy-apps/apps/nmidi/README.md). Click an icon to launch
+it, or use Left/Right and Return. For SC-55 playback, configure the NEMU backend
+and copy your MIDI files into `navy-apps/fsimg/share/music/` before `update`.
+In FCEUX, use Up/Down and Return to start a ROM.
 Copy `.nes` files to `fceux-am/nes/rom/` before running `update`.
 Alt+R opens the finder again. Alt+Grave changes focus and Alt+Arrow moves a
 window. The finder shows installed applications from NWM's catalogue; additional

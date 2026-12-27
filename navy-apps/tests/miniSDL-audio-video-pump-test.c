@@ -1,4 +1,4 @@
-#include <NDL.h>
+#include "miniSDL-canvas-stub.h"
 #include <sdl-audio.h>
 #include <sdl-video.h>
 
@@ -56,12 +56,6 @@ int NDL_PlayAudio(void *buf, int len)
 int NDL_QueryAudio(void)
 {
     return fake_audio_free;
-}
-
-void NDL_OpenCanvas(int *w, int *h)
-{
-    (void)w;
-    (void)h;
 }
 
 void NDL_DrawRect(uint32_t *pixels, int x, int y, int w, int h)

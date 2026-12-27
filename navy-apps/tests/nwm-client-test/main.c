@@ -11,6 +11,9 @@ int main(void)
     assert(getenv("NWM_APP") != NULL);
     assert(NDL_Init(0) == 0);
     int width = 96, height = 64;
+    int display_width, display_height;
+    assert(NDL_GetDisplaySize(&display_width, &display_height) == 0);
+    assert(display_width >= width && display_height >= height);
     NDL_OpenCanvas(&width, &height);
     uint32_t pixels[96 * 64];
     const uint32_t colour = (getpid() & 1) ? 0x00cc6633 : 0x003399cc;

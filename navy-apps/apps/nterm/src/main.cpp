@@ -176,9 +176,8 @@ char handle_key(const char *buf)
     static int shift = 0;
     sscanf(buf + 2, "%s", key);
 
-    // The /dev/events text protocol reports key names, so this path translates
-    // Navy's window-manager events into the same characters used by the SDL
-    // event path below.
+    // NWM forwards key names in /dev/keyboard format. Translate them into
+    // the same characters used by the SDL event path below.
 
     if (strcmp(key, "LSHIFT") == 0 || strcmp(key, "RSHIFT") == 0)
     {

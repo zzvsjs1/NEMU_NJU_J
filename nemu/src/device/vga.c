@@ -8,6 +8,11 @@
 #include <memory/paddr.h>
 #include <utils.h>
 
+#if defined(CONFIG_VGA_SHOW_SCREEN) && !defined(CONFIG_TARGET_AM)
+#include <SDL2/SDL.h>
+#include "../../../navy-apps/libs/libos/src/host_cursor.h"
+#endif
+
 #define NEMU_PLATFORM_CONSTANTS_ONLY
 #include "../../../abstract-machine/am/src/platform/nemu/include/nemu.h"
 #undef NEMU_PLATFORM_CONSTANTS_ONLY
@@ -389,12 +394,23 @@ static void vga_capture_to_guest(vaddr_t dst)
 static void vgactl_io_handler(uint32_t offset, int len, bool is_write)
 {
     if (!is_write || len != sizeof(uint32_t))
+    {
         return;
+    }
 
     const uint32_t reg = offset / sizeof(uint32_t);
 
     if (reg == NEMU_VGACTL_BLIT_CMD)
     {
+        if (vgactl_port_base[reg] == NEMU_VGACTL_BLIT_CMD_CURSOR)
+        {
+#if defined(CONFIG_VGA_SHOW_SCREEN) && !defined(CONFIG_TARGET_AM)
+            host_set_cursor(vgactl_port_base[NEMU_VGACTL_BLIT_SRC]);
+#endif
+            vgactl_port_base[reg] = 0;
+            return;
+        }
+
         if (vgactl_port_base[NEMU_VGACTL_BLIT_CMD] != NEMU_VGACTL_BLIT_CMD_COPY)
         {
             return;
@@ -508,11 +524,36 @@ static void vmem_io_handler(uint32_t offset, int len, bool is_write)
 
 #ifdef CONFIG_VGA_SHOW_SCREEN
 #ifndef CONFIG_TARGET_AM
-#include <SDL2/SDL.h>
 
 static SDL_Window *window = NULL;
 static SDL_Renderer *renderer = NULL;
 static SDL_Texture *texture = NULL;
+static bool redraw_pending;
+
+void vga_handle_window_event(const SDL_WindowEvent *event)
+{
+    if (event->windowID != SDL_GetWindowID(window))
+    {
+        return;
+    }
+
+    /* The host can lose its back buffer even when an idle guest has made
+     * no framebuffer writes. Coalesce these notifications until the next
+     * presentation, using the final renderer size rather than event sizes. */
+    switch (event->event)
+    {
+    case SDL_WINDOWEVENT_SIZE_CHANGED:
+    case SDL_WINDOWEVENT_RESIZED:
+    case SDL_WINDOWEVENT_EXPOSED:
+    case SDL_WINDOWEVENT_SHOWN:
+    case SDL_WINDOWEVENT_MAXIMIZED:
+    case SDL_WINDOWEVENT_RESTORED:
+    {
+        redraw_pending = true;
+        break;
+    }
+    }
+}
 
 static void init_screen()
 {
@@ -532,7 +573,9 @@ static void init_screen()
 static void upload_dirty_texture()
 {
     if (!vmem_dirty)
+    {
         return;
+    }
 
     SDL_Rect rect = {
         .x = dirty_x0,
@@ -554,7 +597,9 @@ static SDL_Rect screen_dst_rect()
     SDL_Rect dst = {.x = 0, .y = 0, .w = out_w, .h = out_h};
 
     if (out_w <= 0 || out_h <= 0)
+    {
         return dst;
+    }
 
     int64_t w_from_height = (int64_t)out_h * SCREEN_W / SCREEN_H;
     int64_t h_from_width = (int64_t)out_w * SCREEN_H / SCREEN_W;
@@ -610,28 +655,42 @@ void vga_translate_mouse_position(int *x, int *y)
     int64_t guest_y = (int64_t)(*y - dst.y) * (int64_t)height / (int64_t)dst.h;
 
     if (guest_x < 0)
+    {
         guest_x = 0;
+    }
 
     if (guest_y < 0)
+    {
         guest_y = 0;
+    }
 
     if (guest_x >= width)
+    {
         guest_x = width - 1;
+    }
 
     if (guest_y >= height)
+    {
         guest_y = height - 1;
+    }
 
     *x = (int)guest_x;
     *y = (int)guest_y;
 }
 
-static inline void update_screen()
+static void present_texture(void)
 {
-    upload_dirty_texture();
     SDL_RenderClear(renderer);
     SDL_Rect dst = screen_dst_rect();
     SDL_RenderCopy(renderer, texture, NULL, &dst);
     SDL_RenderPresent(renderer);
+    redraw_pending = false;
+}
+
+static inline void update_screen()
+{
+    upload_dirty_texture();
+    present_texture();
 }
 #else
 static void init_screen()
@@ -688,6 +747,14 @@ void vga_update_screen()
         vga_fps_count_frame(had_dirty, dirty_area);
         vgactl_port_base[NEMU_VGACTL_SYNC] = 0;
     }
+#if defined(CONFIG_VGA_SHOW_SCREEN) && !defined(CONFIG_TARGET_AM)
+    else if (redraw_pending)
+    {
+        /* Only a guest sync publishes dirty pixels. Reuse the last complete
+         * texture without changing the guest's pending writes or FPS count. */
+        present_texture();
+    }
+#endif
 }
 
 void init_vga()
@@ -714,8 +781,8 @@ void init_vga()
      * The blitter consumes SRC, POS and SIZE only when BLIT_CMD is written.
      * Register their contiguous staging words for aligned word stores.
      */
-    static_assert(NEMU_VGACTL_BLIT_POS == NEMU_VGACTL_BLIT_SRC + 1u && NEMU_VGACTL_BLIT_SIZE == NEMU_VGACTL_BLIT_SRC + 2u,
-                  "VGA blit staging registers must be contiguous");
+    _Static_assert(NEMU_VGACTL_BLIT_POS == NEMU_VGACTL_BLIT_SRC + 1u && NEMU_VGACTL_BLIT_SIZE == NEMU_VGACTL_BLIT_SRC + 2u,
+                   "VGA blit staging registers must be contiguous");
     add_mmio_direct_write_region(CONFIG_VGA_CTL_MMIO + NEMU_VGACTL_BLIT_SRC * (uint32_t)sizeof(uint32_t), 3u * sizeof(uint32_t), IO_MAP_DIRECT_WRITE_4);
 #endif
 

@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/audio.h>
 #include <unistd.h>
 
 #ifndef O_CLOEXEC
@@ -167,8 +168,9 @@ int SDL_OpenAudio(SDL_AudioSpec *desired, SDL_AudioSpec *obtained)
         return -1;
 
     const int bytes_per_sample = bytesPerSampleFromFormat(desired->format);
+    const AudioConfig config = {.freq = desired->freq, .channels = desired->channels, .samples = desired->samples};
 
-    if (bytes_per_sample == 0 || desired->freq <= 0 || desired->channels == 0 || desired->samples == 0)
+    if (bytes_per_sample == 0 || !audio_config_valid(&config))
     {
         return -1;
     }

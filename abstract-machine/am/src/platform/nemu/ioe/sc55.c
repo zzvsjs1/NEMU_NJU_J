@@ -26,6 +26,12 @@ void __am_sc55_ctrl(AM_SC55_CTRL_T *ctrl)
     ctrl->ok = sc55_command(ctrl->sample_rate ? NEMU_SC55_OPEN : NEMU_SC55_CLOSE, ctrl->sample_rate);
 }
 
+void __am_sc55_status(AM_SC55_STATUS_T *status)
+{
+    status->ok = sc55_command(NEMU_SC55_STATUS, 0);
+    status->pending = status->ok ? SC55_REG(NEMU_SC55_ARG) : 0;
+}
+
 static size_t sc55_transfer(const uint8_t *midi, uint8_t *pcm, size_t length)
 {
     if (length == 0 || (midi == NULL && pcm == NULL))

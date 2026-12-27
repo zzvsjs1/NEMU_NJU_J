@@ -25,31 +25,32 @@ void send_mouse_button(uint8_t, bool, int, int);
 void send_mouse_wheel(int, int);
 void vga_update_screen();
 
-void device_update()
-{
-    static uint64_t last = 0;
-    uint64_t now = get_time();
-    /*
-     * The CPU loop may execute a small batch of guest instructions before asking
-     * devices to poll host state.  This time gate keeps SDL and timer work close
-     * to TIMER_HZ while still allowing the interpreter/JIT loop to avoid a host
-     * syscall after every single guest instruction.
-     */
-
-    if (now - last < 1000000 / TIMER_HZ)
-    {
-        return;
-    }
-
-    last = now;
-
-    IFDEF(CONFIG_HAS_VGA, vga_update_screen());
-
 #ifndef CONFIG_TARGET_AM
+#if defined(CONFIG_HAS_VGA) && defined(CONFIG_VGA_SHOW_SCREEN)
+void vga_handle_window_event(const SDL_WindowEvent *event);
+#endif
+
+static void poll_sdl_events(bool discard_input)
+{
     SDL_Event event;
 
     while (SDL_PollEvent(&event))
     {
+#if defined(CONFIG_HAS_VGA) && defined(CONFIG_VGA_SHOW_SCREEN)
+        /* The debugger discards queued input before resuming. A resize while
+         * stopped still invalidates the window and must survive that drain. */
+        if (event.type == SDL_WINDOWEVENT)
+        {
+            vga_handle_window_event(&event.window);
+            continue;
+        }
+#endif
+
+        if (discard_input)
+        {
+            continue;
+        }
+
         switch (event.type)
         {
         case SDL_QUIT:
@@ -92,7 +93,7 @@ void device_update()
             /*
              * Button events carry the pointer position at the time of the click.
              * Translate the position with the same rule as motion events so Navy's
-             * /dev/events stream never mixes host-window and guest-screen axes.
+             * /dev/mouse stream never mixes host-window and guest-screen axes.
              */
             vga_translate_mouse_position(&x, &y);
 #endif
@@ -103,7 +104,7 @@ void device_update()
             /*
              * SDL2 wheel events do not carry a reliable cursor position.  The mouse
              * device therefore reuses the last translated motion/button position so
-             * the downstream /dev/events record still has coordinates in guest space.
+             * the downstream /dev/mouse record still has coordinates in guest space.
              */
             send_mouse_wheel(event.wheel.x, event.wheel.y);
             break;
@@ -112,17 +113,36 @@ void device_update()
             break;
         }
     }
+}
 #endif
+
+void device_update()
+{
+    static uint64_t last = 0;
+    uint64_t now = get_time();
+    /*
+     * The CPU loop may execute a small batch of guest instructions before asking
+     * devices to poll host state.  This time gate keeps SDL and timer work close
+     * to TIMER_HZ while still allowing the interpreter/JIT loop to avoid a host
+     * syscall after every single guest instruction.
+     */
+
+    if (now - last < 1000000 / TIMER_HZ)
+    {
+        return;
+    }
+
+    last = now;
+
+    /* One presentation covers a burst of window events and any guest sync
+     * that was already pending when the host changed size. */
+    IFNDEF(CONFIG_TARGET_AM, poll_sdl_events(false));
+    IFDEF(CONFIG_HAS_VGA, vga_update_screen());
 }
 
 void sdl_clear_event_queue()
 {
-#ifndef CONFIG_TARGET_AM
-    SDL_Event event;
-
-    while (SDL_PollEvent(&event))
-        ;
-#endif
+    IFNDEF(CONFIG_TARGET_AM, poll_sdl_events(true));
 }
 
 void init_device()
