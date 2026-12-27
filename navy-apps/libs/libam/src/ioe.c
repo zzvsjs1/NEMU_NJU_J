@@ -1,8 +1,11 @@
 #include <am.h>
 #include <NDL.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/audio.h>
+#include <sys/time.h>
+#include <time.h>
 
 bool ioe_init()
 {
@@ -27,19 +30,42 @@ void __am_audio_init()
 {
 }
 
+/* Both wall-clock registers use Unix time. Uptime remains relative to
+ * NDL initialisation and follows the monotonic clock. */
+static struct timeval wall_time(void)
+{
+    struct timeval now;
+    if (gettimeofday(&now, NULL) < 0)
+    {
+        perror("libam gettimeofday");
+        abort();
+    }
+
+    return now;
+}
+
 void __am_timer_rtc(AM_TIMER_RTC_T *rtc)
 {
-    /*
-     * Nanos-lite provides a monotonic timer through gettimeofday/NDL, but not a
-     * real wall clock.  Return a stable placeholder so callers do not read
-     * uninitialised fields.
-     */
-    rtc->year = 1900;
-    rtc->month = 1;
-    rtc->day = 1;
-    rtc->hour = 0;
-    rtc->minute = 0;
-    rtc->second = 0;
+    const time_t seconds = wall_time().tv_sec;
+    struct tm utc;
+    if (gmtime_r(&seconds, &utc) == NULL)
+    {
+        perror("libam gmtime_r");
+        abort();
+    }
+
+    rtc->year = utc.tm_year + 1900;
+    rtc->month = utc.tm_mon + 1;
+    rtc->day = utc.tm_mday;
+    rtc->hour = utc.tm_hour;
+    rtc->minute = utc.tm_min;
+    rtc->second = utc.tm_sec;
+}
+
+static void __am_timer_realtime(AM_TIMER_REALTIME_T *realtime)
+{
+    const struct timeval now = wall_time();
+    realtime->us = (uint64_t)now.tv_sec * 1000000 + now.tv_usec;
 }
 
 void __am_timer_uptime(AM_TIMER_UPTIME_T *uptime)
@@ -332,7 +358,8 @@ typedef void (*handler_t)(void *buf);
  * services that are meaningful above nanos-lite.
  */
 static void *lut[128] = {
-    [AM_TIMER_CONFIG] = __am_timer_config, [AM_TIMER_RTC] = __am_timer_rtc,       [AM_TIMER_UPTIME] = __am_timer_uptime,
+    [AM_TIMER_CONFIG] = __am_timer_config, [AM_TIMER_RTC] = __am_timer_rtc,
+    [AM_TIMER_UPTIME] = __am_timer_uptime, [AM_TIMER_REALTIME] = __am_timer_realtime,
     [AM_INPUT_CONFIG] = __am_input_config, [AM_INPUT_KEYBRD] = __am_input_keybrd, [AM_INPUT_MOUSE] = __am_input_mouse,
     [AM_GPU_CONFIG] = __am_gpu_config,     [AM_GPU_FBDRAW] = __am_gpu_fbdraw,     [AM_GPU_STATUS] = __am_gpu_status,
     [AM_UART_CONFIG] = __am_uart_config,   [AM_AUDIO_CONFIG] = __am_audio_config, [AM_AUDIO_CTRL] = __am_audio_ctrl,
