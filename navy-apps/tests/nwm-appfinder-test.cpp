@@ -26,7 +26,9 @@ static bool directory_entry[catalogue_size];
 static bool open_entries[catalogue_size];
 static int installed_count;
 static int outstanding_descriptors;
-static int drawn_characters;
+static size_t icon_text_length;
+static int previous_y;
+static char icon_text[32];
 
 static int appfinder_open(const char *path, int flags, ...)
 {
@@ -66,7 +68,7 @@ static int appfinder_close(int fd)
 }
 
 /* Drawing stubs keep this test independent of SDL, child processes and fonts. */
-BDF_Font::BDF_Font(const char *) : w(7), h(10) {}
+BDF_Font::BDF_Font(const char *) : w(7), h(13) {}
 BDF_Font::~BDF_Font() {}
 
 WindowManager::WindowManager(int width, int height) : w(width), h(height)
@@ -104,16 +106,26 @@ void Window::move(int new_x, int new_y)
 
 void Window::draw_px(int, int, uint32_t) {}
 
-void Window::draw_ch(BDF_Font *, int, int, char, uint32_t)
+void Window::draw_ch(BDF_Font *font, int x, int y, char ch, uint32_t)
 {
-    drawn_characters++;
+    assert(x >= 0 && x + font->w <= w && y >= 0 && y + font->h <= h);
+
+    if (icon_text_length + 2 < sizeof(icon_text))
+    {
+        if (icon_text_length && y != previous_y)
+            icon_text[icon_text_length++] = '\n';
+
+        icon_text[icon_text_length++] = ch;
+        previous_y = y;
+    }
 }
 
 static void reset_catalogue()
 {
     assert(outstanding_descriptors == 0);
     installed_count = 0;
-    drawn_characters = 0;
+    icon_text_length = 0;
+    memset(icon_text, 0, sizeof(icon_text));
     memset(directory_entry, 0, sizeof(directory_entry));
 }
 
@@ -123,6 +135,7 @@ static void test_default_image(WindowManager &manager)
     installed_paths[installed_count++] = "/bin/nterm";
     AppFinder finder(&manager);
     assert(outstanding_descriptors == 0);
+    assert(strcmp(icon_text, "Term\ninal") == 0);
     assert(strcmp(finder.getcmd(), "/bin/nterm") == 0);
     assert(strcmp(finder.getargv()[0], "/bin/nterm") == 0);
 
@@ -172,7 +185,7 @@ static void test_empty_catalogue(WindowManager &manager)
     reset_catalogue();
     AppFinder finder(&manager);
     assert(outstanding_descriptors == 0);
-    assert(drawn_characters > 0);
+    assert(icon_text_length > 0);
     assert(finder.getcmd() == nullptr);
     assert(finder.getargv() == nullptr);
     finder.next();
@@ -181,16 +194,17 @@ static void test_empty_catalogue(WindowManager &manager)
     assert(!finder.select_at(finder.x + 6, finder.y + 6));
 }
 
-static void test_midi_player(WindowManager &manager)
+static void test_music_player(WindowManager &manager)
 {
     reset_catalogue();
-    installed_paths[installed_count++] = "/bin/nmidi";
+    installed_paths[installed_count++] = "/bin/NavyMusicPlayer";
 
     AppFinder finder(&manager);
     assert(outstanding_descriptors == 0);
+    assert(strcmp(icon_text, "Navy\nMusic\nPlayer") == 0);
     assert(finder.select_at(finder.x + 6, finder.y + 6));
-    assert(strcmp(finder.getcmd(), "/bin/nmidi") == 0);
-    assert(strcmp(finder.getargv()[0], "/bin/nmidi") == 0 && !finder.getargv()[1]);
+    assert(strcmp(finder.getcmd(), "/bin/NavyMusicPlayer") == 0);
+    assert(strcmp(finder.getargv()[0], "/bin/NavyMusicPlayer") == 0 && !finder.getargv()[1]);
 }
 
 int main()
@@ -198,7 +212,7 @@ int main()
     WindowManager manager(800, 600);
     test_default_image(manager);
     test_sparse_catalogue(manager);
-    test_midi_player(manager);
+    test_music_player(manager);
     test_empty_catalogue(manager);
     puts("nwm_appfinder test passed");
     return 0;

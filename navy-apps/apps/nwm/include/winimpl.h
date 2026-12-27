@@ -12,7 +12,7 @@ static const char *nslider_argv[] = {"/bin/nslider", NULL};
 static const char *fceux_argv[] = {"/bin/fceux", NULL};
 static const char *pal_argv[] = {"/bin/pal", NULL};
 static const char *nplayer_argv[] = {"/bin/nplayer", NULL};
-static const char *nmidi_argv[] = {"/bin/nmidi", NULL};
+static const char *music_player_argv[] = {"/bin/NavyMusicPlayer", NULL};
 static const char *typing_argv[] = {"/bin/typing-game", NULL};
 static const char *onscripter_argv[] = {"/bin/onscripter", "-r", "/share/games/onscripter/clannad", NULL};
 
@@ -29,7 +29,7 @@ static const struct
     {"NPlayer", nplayer_argv[0], nplayer_argv},
     {"Pal", pal_argv[0], pal_argv},
     {"ONScripter", onscripter_argv[0], onscripter_argv},
-    {"SC55MIDI", nmidi_argv[0], nmidi_argv}, // Two four-character rows in the finder.
+    {"Navy\nMusic\nPlayer", music_player_argv[0], music_player_argv},
 };
 
 class BgImage : public Window
@@ -256,18 +256,51 @@ class AppFinder : public Window
                 }
         }
 
-        int icon_dx = (item_size - icon_size) / 2;
-        int icon_dy = icon_dx;
+        const char *name = default_apps[available_indices[idx]].name;
+        const bool multiline = strchr(name, '\n') != nullptr;
+        const int icon_width = multiline ? item_size - 2 : icon_size;
+        const int icon_dx = (item_size - icon_width) / 2;
+        const int icon_dy = (item_size - icon_size) / 2;
 
-        for (int i = 0; i < icon_size; i++)
+        for (int i = 0; i < icon_width; i++)
             for (int j = 0; j < icon_size; j++)
             {
                 draw_px(x + icon_dx + i, y + icon_dy + j, 0xf0f0f0);
             }
 
+        if (multiline)
+        {
+            // Courier-7 uses at most nine ink rows for these letters. Reuse the
+            // blank margins to fit three centred lines in the existing slot.
+            const int line_height = 10;
+
+            for (int dy = 0; *name && icon_dy + dy + font->h <= item_size; dy += line_height)
+            {
+                const int length = strcspn(name, "\n");
+                const int width = length * font->w;
+                const int left = (item_size - width) / 2;
+
+                for (int i = 0; i < length; i++)
+                {
+                    // On a wide line, distribute glyphs between the slot edges.
+                    // The extra pixel keeps the last two letters separate.
+                    const int dx = width <= icon_width || length == 1
+                        ? left + i * font->w
+                        : i * (item_size - font->w) / (length - 1);
+                    draw_ch(font, x + dx, y + icon_dy + dy, name[i], 0x0);
+                }
+
+                name += length;
+                if (*name)
+                    name++;
+            }
+
+            return;
+        }
+
         int dx = 0, dy = 0;
 
-        for (const char *p = default_apps[available_indices[idx]].name; *p; p++)
+        for (const char *p = name; *p; p++)
         {
             if (dx + font->w >= icon_size)
             {

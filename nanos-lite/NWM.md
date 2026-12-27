@@ -6,18 +6,23 @@ pipes and share the physical pages containing each window's canvas.
 
 ## Build and run
 
-From the repository root, initialise the build environment:
+From the repository root, initialise the build environment and create the
+directory used by FCEUX. It can be empty.
 
 ```bash
 source scripts/setup-env.sh
+mkdir -p fceux-am/nes/rom
 ```
 
-Select a NEMU configuration matching the guest ISA, then build and start NWM.
-For example, an RV64 session with a visible display uses:
+Before building the image, put any `.nes` files in `fceux-am/nes/rom/` and music in
+`navy-apps/fsimg/share/music/`. Only MIDI needs the [SC-55 setup](../navy-apps/apps/NavyMusicPlayer/README.md#run-on-nemu).
+
+The RV64 preset below replaces `nemu/.config`. [Back up guest data](../navy-apps/README.md#file-system-image)
+before running `update`. Use `-j1` so the image is ready before NWM starts.
 
 ```bash
 make -C nemu riscv64-am-sdl_defconfig
-make -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm FS_MODE=fat32 NEMUFLAGS=-b update run
+make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm FS_MODE=fat32 NEMUFLAGS=-b update run
 ```
 
 Use `riscv32-nemu`, `riscv64-nemu`, `x86-nemu` or `mips32-nemu` for `ARCH`.
@@ -25,23 +30,20 @@ The NEMU configuration must select the corresponding ISA, 128 MiB of memory
 and the display/input devices. Headless configurations disable the visible
 window; enable the VGA screen in `make -C nemu menuconfig` for interaction.
 
-The default NWM image includes Terminal, FCEUX and the
-[SC-55 MIDI player](../navy-apps/apps/nmidi/README.md). Click an icon to launch
-it, or use Left/Right and Return. For SC-55 playback, configure the NEMU backend
-and copy your MIDI files into `navy-apps/fsimg/share/music/` before `update`.
-In FCEUX, use Up/Down and Return to start a ROM.
-Copy `.nes` files to `fceux-am/nes/rom/` before running `update`.
-Alt+R opens the finder again. Alt+Grave changes focus and Alt+Arrow moves a
-window. The finder shows installed applications from NWM's catalogue; additional
-applications still need their own matching-ISA executable and data. For example:
+The default NWM image includes Terminal, FCEUX and
+[NavyMusicPlayer](../navy-apps/apps/NavyMusicPlayer/README.md). Click an icon or
+use Left/Right and Return. In FCEUX, use Up/Down and Return to start a ROM.
+Alt+R reopens the launcher. Alt+Grave changes focus and Alt+Arrow moves a window.
+
+The launcher shows installed applications from [NWM's catalogue](../navy-apps/apps/nwm/include/winimpl.h).
+To build a smaller image with just the terminal and the music player, use
 
 ```bash
-make -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm \
-  NAVY_APPS="nwm nterm nslider" NAVY_TESTS="" FS_MODE=fat32 NEMUFLAGS=-b update run
+make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm \
+  NAVY_APPS="nwm nterm NavyMusicPlayer" NAVY_TESTS="" FS_MODE=fat32 NEMUFLAGS=-b update run
 ```
 
-`update` replaces the installed Navy filesystem image with the selected apps.
-Use `NANOS_INIT=games` to select the games boot workload again.
+Use `NANOS_INIT=games` to return to the games image.
 
 ## Supported services and limits
 
@@ -103,5 +105,5 @@ make -C nanos-lite/tests/fs-ipc test
 make -C nanos-lite/tests/mm test
 ```
 
-See the Navy NWM README for the client descriptor protocol and the NDL routing
-regression.
+See the [Navy NWM guide](../navy-apps/apps/nwm/README.md#client-communication)
+for the client protocol.
