@@ -41,9 +41,11 @@ class View : private Canvas
         }
     };
 
-    /* Scroll position is in layout pixels. Pull is a temporary displacement
-     * beyond either end and never changes selection or the playing track. */
+    /* Keep the pointer travel beyond the edge separate from the clamped
+     * scroll position. Only the visible offset applies elastic resistance. */
     int scroll_y = 0, pull = 0, active_row = -1;
+    int initial_pull = 0;
+    uint32_t rebound_ms = 0;
     int press_y = 0, press_scroll = 0, thumb_grab = 0;
     bool reveal = true;
     int mouse_x = -1, mouse_y = -1;
@@ -70,14 +72,17 @@ class View : private Canvas
         return rows() * row_h;
     }
 
+    int list_offset() const;
+
     int row_y(int index) const
     {
-        return list_y + index * row_h - scroll_y + pull;
+        return list_y + index * row_h - list_offset();
     }
 
     int first_visible() const
     {
-        return scroll_y > pull ? (scroll_y - pull) / row_h : 0;
+        int offset = list_offset();
+        return offset > 0 ? offset / row_h : 0;
     }
 
     int scroll_limit(const Session &s) const;

@@ -33,6 +33,7 @@ static int run(SDL_Surface *screen, const char *path)
          * coalesced by miniSDL, and only the final preview needs painting. */
         SDL_Event events[event_capacity];
         int count = SDL_PeepEvents(events, event_capacity, SDL_GETEVENT, ~0u);
+        bool button_event = false;
 
         for (int i = 0; i < count; ++i)
         {
@@ -40,6 +41,8 @@ static int run(SDL_Surface *screen, const char *path)
             {
                 return 0;
             }
+
+            button_event |= events[i].type == SDL_MOUSEBUTTONDOWN || events[i].type == SDL_MOUSEBUTTONUP;
         }
 
         bool changed = count > 0;
@@ -52,7 +55,13 @@ static int run(SDL_Surface *screen, const char *path)
 
         uint32_t now = SDL_GetTicks();
 
-        if (now - last >= animation_interval_ms)
+        /* Give a release or wheel tick its own frame. Time spent before
+         * the event must not shorten the return, even for a batched drag. */
+        if (button_event)
+        {
+            last = now;
+        }
+        else if (now - last >= animation_interval_ms)
         {
             changed |= view.animate(now - last) || session.player.state == PLAYING;
             last = now;

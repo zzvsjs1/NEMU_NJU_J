@@ -500,8 +500,6 @@ void View::entry(const Session &s, int index)
     bool active = !item.directory && s.browsing_song_folder() && !strcmp(s.title(), item.name);
     bool parent = item.directory && !strcmp(item.name, "..");
 
-    rect(10, y, w - 22, row_h, bg);
-
     uint32_t colour = row_colour(s, index);
 
     if (colour != bg)
@@ -556,11 +554,9 @@ void View::listing(const Session &s)
     rect(6, list_y, w - 10, list_height(), bg);
 
     active_row = -1;
-    int visible = 0;
-
     int height = list_height();
 
-    for (int i = first_visible(); i < files.count && row_y(i) < list_y + height; ++i, ++visible)
+    for (int i = first_visible(); i < files.count && row_y(i) < list_y + height; ++i)
     {
         entry(s, i);
     }
@@ -576,9 +572,16 @@ void View::listing(const Session &s)
         rect(w - 10, list_y, 5, height, well, 2);
         rect(w - 10, bar.y, 5, bar.height, hot ? held() ? mint : accent : muted, 2);
     }
-    else if (!pull && (!files.count || files.entries[files.count - 1].directory) && visible < rows())
+    else if (files.count < rows() && (!files.count || files.entries[files.count - 1].directory))
     {
-        text(10, list_y + (visible + rows()) * row_h / 2, "No MIDI, WAV or FLAC files in this folder", muted, normal, w - 20, true);
+        /* The caption scrolls with the last directory. Skip it entirely
+         * once its line leaves the clip, just like a regular file row. */
+        int cy = row_y(files.count) + (rows() - files.count) * row_h / 2;
+
+        if (cy + row_h / 2 > list_y && cy - row_h / 2 < list_y + height)
+        {
+            text(10, cy, "No MIDI, WAV or FLAC files in this folder", muted, normal, w - 20, true);
+        }
     }
 }
 
@@ -604,6 +607,8 @@ void View::update_rows(const Session &s, const Frame &f)
 
         if ((selection_changed && (i == last.selected || i == f.selected)) || (hover_changed && (row == last.hover || row == f.hover)))
         {
+            /* A full listing already cleared its background in one pass. */
+            rect(10, y, w - 22, row_h, bg);
             entry(s, i);
             int first = y < list_y ? list_y : y;
             int end = y + row_h > bottom ? bottom : y + row_h;
@@ -734,7 +739,7 @@ void View::draw(const Session &s, bool repaint)
     f.state = p.state;
     f.mode = s.mode;
     f.selected = s.selected;
-    f.offset = scroll_y - pull;
+    f.offset = list_offset();
     f.volume = p.volume;
     f.speed = p.speed;
     f.muted = p.muted_channels;

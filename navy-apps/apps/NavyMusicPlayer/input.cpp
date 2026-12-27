@@ -46,15 +46,18 @@ View::Target View::hit(const Session &s) const
         return {ScrollBar};
     }
 
-    if (in_list(x, y))
+    if (s.files.count && in_list(x, y))
     {
-        int offset = y - list_y + scroll_y - pull;
-        int index = offset / row_h;
+        /* Keep a moving row from flashing under the pointer or opening
+         * on a second press. The gap and unused rows are draggable too. */
+        int index = (y - list_y + scroll_y) / row_h;
 
-        if (offset >= 0 && index < s.files.count)
+        if (list_offset() != scroll_y || index >= s.files.count)
         {
-            return {ListRow, index};
+            return {ListDrag};
         }
+
+        return {ListRow, index};
     }
 
     return {};
@@ -83,6 +86,19 @@ int View::scroll_limit(const Session &s) const
     return s.files.count > rows() ? (s.files.count - rows()) * row_h : 0;
 }
 
+int View::list_offset() const
+{
+    if (!pull)
+    {
+        return scroll_y;
+    }
+
+    /* Follow about half the initial travel. Resistance increases with
+     * distance and keeps the gap smaller than the viewport. */
+    int height = list_height();
+    return scroll_y - (int64_t)height * pull / (2 * height + abs(pull));
+}
+
 View::Thumb View::thumb(const Session &s) const
 {
     int limit = scroll_limit(s);
@@ -109,10 +125,8 @@ void View::scroll_to(const Session &s, int position, bool elastic)
     int limit = scroll_limit(s);
     scroll_y = position < 0 ? 0 : position > limit ? limit : position;
 
-    /* Increasing resistance limits the gap to just over one row, even
-     * when the pointer leaves the list. Only a direct pull stretches it. */
-    int excess = elastic ? scroll_y - position : 0;
-    pull = 24 * excess / (48 + abs(excess));
+    initial_pull = pull = elastic ? scroll_y - position : 0;
+    rebound_ms = 0;
 }
 
 void View::drag_list(const Session &s)
@@ -153,15 +167,29 @@ void View::drag_list(const Session &s)
 
 bool View::animate(uint32_t elapsed_ms)
 {
-    if (!pull || held_button || !elapsed_ms)
+    if (!pull || pressed.area == ListDrag || !elapsed_ms)
     {
         return false;
     }
 
-    /* An integer decay converges to zero in a handful of frames. Stop
-     * requesting redraws once settled, including when audio is paused. */
-    pull = elapsed_ms >= 250 ? 0 : pull * 50 / (50 + (int)elapsed_ms);
-    return true;
+    /* Evaluate smoothstep from the original pull, not the rounded previous
+     * frame. A slow renderer skips intermediate positions without making
+     * the return take longer or queuing work for the audio loop. */
+    constexpr int duration = 240;
+    int previous = list_offset();
+
+    if (elapsed_ms >= duration - rebound_ms)
+    {
+        pull = 0;
+    }
+    else
+    {
+        rebound_ms += elapsed_ms;
+        int t = duration - rebound_ms;
+        pull = (int64_t)initial_pull * t * t * (3 * duration - 2 * t) / (duration * duration * duration);
+    }
+
+    return previous != list_offset();
 }
 
 void View::cancel_press()
@@ -177,7 +205,7 @@ uint32_t View::cursor() const
         return FRAMEBUFFER_CURSOR_GRABBING;
     }
 
-    if (hover.area == SeekBar || hover.area == ScrollBar)
+    if (hover.area == SeekBar || hover.area == ScrollBar || hover.area == ListDrag)
     {
         return FRAMEBUFFER_CURSOR_GRAB;
     }
@@ -328,7 +356,20 @@ bool View::input(Session &s, const SDL_Event &e)
 
         if (!s.help && !held_button && y >= list_y && y < h - footer_h)
         {
-            scroll_to(s, scroll_y + (button == SDL_BUTTON_WHEELUP ? -3 : 3) * row_h);
+            int direction = button == SDL_BUTTON_WHEELUP ? -1 : 1;
+            bool at_edge = s.files.count && scroll_y == (direction < 0 ? 0 : scroll_limit(s));
+
+            /* Repeated wheel ticks reinforce the stretch with diminishing
+             * travel. Reversing direction resumes ordinary scrolling. */
+            int travel = 3 * row_h;
+
+            if (at_edge)
+            {
+                int previous = -direction * pull;
+                travel = row_h + (previous > 0 ? previous / 2 : 0);
+            }
+
+            scroll_to(s, scroll_y + direction * travel, at_edge);
         }
 
         return true;
@@ -347,7 +388,8 @@ bool View::input(Session &s, const SDL_Event &e)
         held_button = action.area == Empty ? 0 : button;
         press_revision = s.revision;
         press_y = mouse_y / unit;
-        press_scroll = scroll_y;
+        /* Re-grabbing a rebound continues from the original pointer travel. */
+        press_scroll = action.area == ListDrag ? scroll_y - pull : scroll_y;
 
         if (action.area == ScrollBar)
         {

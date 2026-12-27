@@ -2,6 +2,7 @@
 #include "wav_fixture.h"
 #include "flac_fixture.h"
 #include <NDL.h>
+#include <algorithm>
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -325,8 +326,28 @@ static void check_display(int w, int h, int scale)
     move(0, 0);
     draw();
 
-    /* Pull past each end and compare the settled image to the resting
-     * image. Rebound must repaint only the list and stop by itself. */
+    /* A rebound may skip identical integer positions. Only changed frames
+     * should reach the display, and they must stay inside the list. */
+    auto settle = [&]()
+    {
+        int steps = 0;
+
+        for (int i = 0; i < 10; ++i)
+        {
+            if (view.animate(33))
+            {
+                size_t changed = draw();
+                assert(changed > 0 && changed <= (size_t)(w * scale * view.rows() * 20));
+                ++steps;
+            }
+        }
+
+        assert(!view.animate(33) && !draw());
+        return steps;
+    };
+
+    /* Both directions must return to exactly the same viewport without
+     * changing the selection or activating the pressed file. */
     for (int edge : {SDLK_HOME, SDLK_END})
     {
         key(edge);
@@ -344,25 +365,75 @@ static void check_display(int w, int h, int scale)
         draw();
         assert(display != resting && s.selected == selected);
 
-        int steps = 0;
+        assert(settle() > 1 && display == resting);
 
-        while (view.animate(33))
-        {
-            size_t changed = draw();
-            assert(changed > 0 && changed <= (size_t)(w * scale * view.rows() * 20));
-            assert(++steps < 10);
-        }
-
-        assert(steps > 1 && !draw() && display == resting);
+        int wheel = edge == SDLK_HOME ? SDL_BUTTON_WHEELUP : SDL_BUTTON_WHEELDOWN;
+        assert(click(80, from, wheel));
+        move(0, 0);
+        assert(draw() && display != resting);
+        auto single_tick = display;
+        assert(click(80, from, wheel));
+        move(0, 0);
+        assert(draw() && display != single_tick && display != resting);
+        assert(settle() > 1 && display == resting);
         assert(s.selected == selected && s.revision == before_drag);
     }
 
-    /* Rail clicks and drags must not alter selection. Escape restores
-     * the pre-drag viewport. Missing button-up must release capture. */
     key(SDLK_HOME);
     move(0, 0);
     draw();
     auto top_page = display;
+
+    /* Catch a moving list in the exposed gap, then on a file. Neither
+     * grab should snap back to the edge or activate the file on release. */
+    auto quick_pull = [&]()
+    {
+        assert(button(SDL_MOUSEBUTTONDOWN, 80, 164));
+        assert(button(SDL_MOUSEBUTTONUP, 80, 214));
+        move(0, 0);
+        assert(draw() && display != top_page);
+    };
+
+    quick_pull();
+    assert(view.animate(66) && draw());
+    auto returning = display;
+    move(80, 207);
+    assert(!draw() && view.cursor() == FRAMEBUFFER_CURSOR_GRAB);
+    assert(button(SDL_MOUSEBUTTONDOWN, 80, 159));
+    draw();
+    assert(view.cursor() == FRAMEBUFFER_CURSOR_GRABBING && !view.animate(66));
+    assert(button(SDL_MOUSEBUTTONUP, 80, 159));
+    move(0, 0);
+    draw();
+    assert(display == returning);
+    assert(click(80, 207) && s.selected == 0 && s.revision == before_drag);
+    move(0, 0);
+    draw();
+    assert(view.animate(500) && draw() && display == top_page);
+    assert(!view.animate(33) && !draw());
+
+    /* A missed frame must leave the same position at the same time. */
+    quick_pull();
+    view.animate(33);
+    draw();
+    view.animate(33);
+    draw();
+    assert(display == returning);
+    assert(settle() > 1 && display == top_page);
+
+    /* Once even a tiny pull is visually at rest, a click is a click. */
+    assert(button(SDL_MOUSEBUTTONDOWN, 80, 164));
+    assert(button(SDL_MOUSEBUTTONUP, 80, 168));
+    move(0, 0);
+    assert(draw() && display != top_page);
+    assert(view.animate(120) && draw() && display == top_page);
+    move(80, 187);
+    assert(draw() && view.cursor() == FRAMEBUFFER_CURSOR_HAND);
+    move(0, 0);
+    draw();
+
+    /* Rail clicks and drags must not alter selection. Escape restores
+     * the pre-drag viewport. Missing button-up must release capture. */
     assert(button(SDL_MOUSEBUTTONDOWN, right - 8, bottom - 1));
     assert(draw() && s.selected == 0);
     assert(key(SDLK_ESCAPE) && button(SDL_MOUSEBUTTONUP, right - 8, bottom - 1));
@@ -410,7 +481,9 @@ static void check_display(int w, int h, int scale)
     }
 
     assert(s.selected == 0 && draw() > 0 && !draw());
-    assert(click(160, 200, SDL_BUTTON_WHEELDOWN) && !draw());
+    assert(click(160, 200, SDL_BUTTON_WHEELDOWN));
+    draw();
+    assert(settle() > 1);
     assert(click(100, 164) && s.selected == s.files.count - view.rows());
     draw();
     assert(key(SDLK_HOME) && s.selected == 0);
@@ -443,10 +516,32 @@ static void check_display(int w, int h, int scale)
     key(SDLK_UP);
     draw();
 
-    /* Real folder membership determines which icon animates. This small
-     * score has no note events, so no channel meter can cause a redraw. */
     char dir[] = "/tmp/NavyMusicPlayer-view-XXXXXX";
     assert(mkdtemp(dir));
+
+    /* A folder with only ".." keeps its empty-folder caption during a
+     * short pull. There are no other pixels below the first row. */
+    s.start(dir);
+    move(0, 0);
+    draw();
+    assert(s.files.count == 1 && s.files.entries[0].directory);
+    auto has_caption = [&]()
+    {
+        auto first = display.begin() + 188 * scale * w;
+        auto end = display.begin() + bottom * scale * w;
+        return std::any_of(first, end, [](uint32_t pixel) { return pixel != display[0]; });
+    };
+
+    assert(has_caption() && button(SDL_MOUSEBUTTONDOWN, 80, 180));
+    move(80, 200, true);
+    assert(draw() && has_caption());
+    assert(button(SDL_MOUSEBUTTONUP, 80, 200));
+    move(0, 0);
+    draw();
+    assert(settle() > 1 && has_caption());
+
+    /* Real folder membership determines which icon animates. This small
+     * score has no note events, so no channel meter can cause a redraw. */
     char path[MUSIC_PATH_MAX];
     assert(music_path(path, dir, "Silent.mid"));
     FILE *file = fopen(path, "wb");
@@ -460,6 +555,16 @@ static void check_display(int w, int h, int scale)
     s.player.state = PLAYING;
     draw();
     std::vector<uint32_t> previous = display;
+
+    /* The empty space below a short playlist is draggable too. Losing
+     * capture must release the stretch without changing playback. */
+    assert(s.files.count == 2 && button(SDL_MOUSEBUTTONDOWN, 80, 201));
+    move(80, 217, true);
+    assert(draw() && display != previous && view.cursor() == FRAMEBUFFER_CURSOR_GRABBING);
+    move(0, 0);
+    draw();
+    assert(settle() > 1 && display == previous && s.selected == 1 && s.player.state == PLAYING);
+
     s.player.position = MIDI_SECOND / 4;
     assert(draw() == (size_t)(w * scale * 12) && previous != display);
     assert(!draw());
