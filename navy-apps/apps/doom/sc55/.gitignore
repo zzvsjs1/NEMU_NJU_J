@@ -1,4 +1,5 @@
 /upstream/
+/upstream.0.7.0/
 /generated/
 /.setup.*/
 !/SHA256SUMS

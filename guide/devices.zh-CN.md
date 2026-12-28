@@ -62,16 +62,28 @@ AM 把采样数据写入与 SDL 音频回调共享的环形缓冲区。
 
 ### MIDI 合成
 
-只有运行在 NEMU 上的 Nanos-lite 提供 `/dev/sc55`。
-参见 [SC-55 配置](../navy-apps/apps/NavyMusicPlayer/README.zh-CN.md#在-nemu-上播放)和 [sc55.h](../navy-apps/libs/libos/include/sys/sc55.h)。
+NEMU 上的 Nanos-lite 为每台音源提供独立设备。参见[音源配置](../navy-apps/apps/NavyMusicPlayer/README.zh-CN.md#在-nemu-上播放)
+和 [synth.h](../navy-apps/libs/libos/include/sys/synth.h)。已有 SC-55 程序仍可使用 [sc55.h](../navy-apps/libs/libos/include/sys/sc55.h)。
 
-1. 用 `O_RDWR | O_CLOEXEC` 打开设备。同时只能有一个独立会话，再次打开会返回 `EBUSY`。
-2. 每个会话调用一次 `ioctl(fd, SC55_SET_SAMPLE_RATE, &rate)`。`rate` 为 `uint32_t`，范围是 8,000 到 `INT32_MAX` Hz。
-   确认返回值为 0 后再传输数据。若遇到 `EIO`，请检查主机上的合成器后端和 ROM。
-3. 写入 MIDI 字节，读取 16 位有符号立体声 PCM，每次读取的长度应是 4 字节的整数倍。
-   `ioctl(fd, SC55_GET_PENDING, &count)` 将待接收的 MIDI 字节数写入 `uint32_t count`。
-   只有生成 PCM 时才会推进接收过程。旧版设备遇到该查询可能返回 `ENOTTY`。
-4. `fork()` 继承或 `dup()` 复制的描述符共享一个会话。关闭最后一个描述符即可释放设备。更改采样率需要重新打开。
+| 设备路径 | 型号 | 采样率 | MIDI 输入 |
+| --- | --- | --- | --- |
+| `/dev/sc55` | SC-55 | 默认 32,000 Hz，支持 8,000 到 `INT32_MAX` Hz | A |
+| `/dev/sc88pro` | SC-88Pro | 32,000 Hz | A、B |
+| `/dev/sd90` | SD-90 | 44,100 Hz | A、B |
+
+1. 用 `O_RDWR | O_CLOEXEC` 打开对应路径。不同型号可以同时使用，重复独立打开同一设备返回 `EBUSY`。
+2. 每个会话调用一次 `ioctl(fd, SYNTH_SET_SAMPLE_RATE, &rate)` 设置采样率。可用 `synth_model_path(model)`
+   和 `synth_model_rate(model)` 获取设备路径和建议采样率。确认返回值为 0 后再传输数据。若遇到 `EIO`，请检查主机后端和对应型号的 ROM。
+3. MIDI 默认写入 A 端口。双端口机型可用 `ioctl(fd, SYNTH_SET_PORT, &port)` 将后续写入切换到 A（0）或 B（1）。
+   读取 16 位有符号立体声 PCM，每次读取的长度应是 4 字节的整数倍。
+4. 各设备时钟独立。读取一台设备的 PCM 只会推进该设备的时钟，包括它的两个输入端口。读到下一事件边界再发送对应消息。
+   `ioctl(fd, SYNTH_GET_PENDING, &count)` 返回本设备待接收的 MIDI 字节总数。旧版 SC-55 驱动对该查询可能返回 `ENOTTY`。
+5. 三个 ioctl 的参数都指向 `uint32_t` 值。`fork()` 继承或 `dup()` 复制的描述符共享会话和端口选择。
+   关闭最后一个描述符只会释放对应音源。更改采样率需要重新打开。
+
+两种新音源都会模拟 MIDI 字节的串行传输。在第 *N* 帧入队的事件最早从该帧开始传输，还要等同一端口先前的字节发完。实际起音也取决于音色和包络。
+发送较长的 SysEx 时要检查实际写入的字节数，读取 PCM 腾出队列空间后再继续。待接收字节数为零表示输入队列已清空，
+此时固件仍可能在处理模式切换。
 
 旧版 Doom 在首次写入时发送采样率，升级后请重新编译并更新镜像。
 Doom 会把合成的音乐和音效混合后送到 `/dev/audio`。
@@ -125,6 +137,8 @@ x86 上的部分设备使用端口 I/O。
 | VGA 控制 | `0xa0000100` |
 | 音频控制 | `0xa0000200` |
 | SC-55 | `0xa0000240` |
+| SC-88Pro | `0xa0000250` |
+| SD-90 | `0xa0000260` |
 | 磁盘 | `0xa0000300` |
 | 串口 | `0xa00003f8` |
 | 帧缓冲区 | `0xa1000000` |

@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include <sys/audio.h>
 #include <sys/framebuffer.h>
-#include <sys/sc55.h>
+#include <sys/synth.h>
 #include "fs_internal.h"
 #include "pagewalk.h"
 
@@ -663,38 +663,54 @@ size_t audio_write(const void *buf, size_t offset, size_t len)
 }
 
 #if defined(__PLATFORM_NEMU)
-/* A duplicated or inherited descriptor shares the original session. Only its
- * last close releases the synth, including when the owner process exits. */
-static enum { SC55_FREE, SC55_AWAITING_RATE, SC55_READY } sc55_state;
+/* The filesystem binds each node to a fixed model ID, which is passed
+ * unchanged through AM to the NEMU controller. */
+_Static_assert((uint32_t)SYNTH_MODEL_SC55 == NEMU_SYNTH_SC55 &&
+               (uint32_t)SYNTH_MODEL_SC88PRO == NEMU_SYNTH_SC88PRO &&
+               (uint32_t)SYNTH_MODEL_SD90 == NEMU_SYNTH_SD90 &&
+               (uint32_t)SYNTH_MODEL_COUNT == NEMU_SYNTH_COUNT, "Synth model IDs must match NEMU");
 
-int sc55_acquire(int flags)
+typedef struct
+{
+    enum { SYNTH_FREE, SYNTH_AWAITING_RATE, SYNTH_READY } state;
+    bool port_b;
+} SynthSession;
+
+/* Each model has one exclusive open description. Duplicated and inherited
+ * descriptors share its port and release the hardware on the last close. */
+static SynthSession synth_sessions[SYNTH_MODEL_COUNT];
+
+int synth_acquire(uint32_t model, int flags)
 {
     if ((flags & FS_O_ACCMODE) != FS_O_RDWR)
         return -FS_EINVAL;
 
-    if (sc55_state != SC55_FREE)
+    SynthSession *session = &synth_sessions[model];
+    if (session->state != SYNTH_FREE)
         return -FS_EBUSY;
 
-    sc55_state = SC55_AWAITING_RATE;
+    *session = (SynthSession){.state = SYNTH_AWAITING_RATE};
     return 0;
 }
 
-void sc55_release(void)
+void synth_release(uint32_t model)
 {
-    if (sc55_state == SC55_READY)
+    SynthSession *session = &synth_sessions[model];
+    if (session->state == SYNTH_READY)
     {
-        AM_SC55_CTRL_T ctrl = {.sample_rate = 0};
-        ioe_write(AM_SC55_CTRL, &ctrl);
+        AM_SYNTH_CTRL_T ctrl = {.sample_rate = 0, .model = model};
+        ioe_write(AM_SYNTH_CTRL, &ctrl);
         if (!ctrl.ok)
-            Log("SC-55 close failed");
+            Log("%s close failed", synth_model_path(model));
     }
 
-    sc55_state = SC55_FREE;
+    session->state = SYNTH_FREE;
 }
 
-int sc55_ioctl(unsigned long request, void *argument)
+int synth_ioctl(uint32_t model, unsigned long request, void *argument)
 {
-    if (request != SC55_SET_SAMPLE_RATE && request != SC55_GET_PENDING)
+    SynthSession *session = &synth_sessions[model];
+    if (request != SYNTH_SET_SAMPLE_RATE && request != SYNTH_SET_PORT && request != SYNTH_GET_PENDING)
     {
         return -FS_ENOTTY;
     }
@@ -704,14 +720,29 @@ int sc55_ioctl(unsigned long request, void *argument)
         return -FS_EFAULT;
     }
 
-    if (request == SC55_GET_PENDING)
+    if ((request == SYNTH_SET_PORT || request == SYNTH_GET_PENDING) && session->state != SYNTH_READY)
     {
-        if (sc55_state != SC55_READY)
+        return -FS_EINVAL;
+    }
+
+    if (request == SYNTH_SET_PORT)
+    {
+        uint32_t port;
+        memcpy(&port, argument, sizeof(port));
+
+        if (port > 1 || (port == 1 && model == SYNTH_MODEL_SC55))
         {
             return -FS_EINVAL;
         }
 
-        AM_SC55_STATUS_T status = io_read(AM_SC55_STATUS);
+        session->port_b = port == 1;
+        return 0;
+    }
+
+    if (request == SYNTH_GET_PENDING)
+    {
+        AM_SYNTH_STATUS_T status = {.model = model};
+        ioe_write(AM_SYNTH_STATUS, &status);
 
         if (!status.ok)
         {
@@ -724,7 +755,7 @@ int sc55_ioctl(unsigned long request, void *argument)
 
     /* Opening the hardware resets the synthesiser. A duplicate descriptor
      * must not reset an active session underneath another user of it. */
-    if (sc55_state != SC55_AWAITING_RATE)
+    if (session->state != SYNTH_AWAITING_RATE)
     {
         return -FS_EBUSY;
     }
@@ -732,48 +763,48 @@ int sc55_ioctl(unsigned long request, void *argument)
     uint32_t rate;
     memcpy(&rate, argument, sizeof(rate));
 
-    if (rate < NEMU_SC55_MIN_RATE || rate > INT32_MAX)
+    if (rate < NEMU_SYNTH_MIN_RATE || rate > INT32_MAX ||
+        (model != SYNTH_MODEL_SC55 && rate != synth_model_rate(model)))
     {
         return -FS_EINVAL;
     }
 
-    AM_SC55_CTRL_T ctrl = {.sample_rate = rate};
-    ioe_write(AM_SC55_CTRL, &ctrl);
+    AM_SYNTH_CTRL_T ctrl = {.sample_rate = rate, .model = model};
+    ioe_write(AM_SYNTH_CTRL, &ctrl);
 
     if (!ctrl.ok)
     {
         return -FS_EIO;
     }
 
-    sc55_state = SC55_READY;
+    session->state = SYNTH_READY;
     return 0;
 }
 
-size_t sc55_write(const void *buf, size_t offset, size_t len)
+size_t synth_write(uint32_t model, const void *buf, size_t len)
 {
-    (void)offset;
+    const SynthSession *session = &synth_sessions[model];
     if (len == 0)
         return 0;
 
-    if (sc55_state != SC55_READY)
+    if (session->state != SYNTH_READY)
         return (size_t)-FS_EINVAL;
 
-    AM_SC55_MIDI_T midi = {.data = buf, .bytes = len};
-    ioe_write(AM_SC55_MIDI, &midi);
+    AM_SYNTH_MIDI_T midi = {.data = buf, .bytes = len, .port_b = session->port_b, .model = model};
+    ioe_write(AM_SYNTH_MIDI, &midi);
     return midi.bytes ? midi.bytes : (size_t)-FS_EIO;
 }
 
-size_t sc55_read(void *buf, size_t offset, size_t len)
+size_t synth_read(uint32_t model, void *buf, size_t len)
 {
-    (void)offset;
     if (len == 0)
         return 0;
 
-    if (sc55_state != SC55_READY || len % sizeof(int16_t[2]) != 0)
+    if (synth_sessions[model].state != SYNTH_READY || len % NEMU_SYNTH_FRAME_BYTES != 0)
         return (size_t)-FS_EINVAL;
 
-    AM_SC55_RENDER_T render = {.data = buf, .bytes = len};
-    ioe_write(AM_SC55_RENDER, &render);
+    AM_SYNTH_RENDER_T render = {.data = buf, .bytes = len, .model = model};
+    ioe_write(AM_SYNTH_RENDER, &render);
     return render.bytes ? render.bytes : (size_t)-FS_EIO;
 }
 #endif

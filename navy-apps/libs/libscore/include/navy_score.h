@@ -48,20 +48,27 @@ extern "C"
     /* Random access leaves the streaming renderer's cursor untouched. The score
      * owns the returned bytes. SysEx packets include the leading F0, whereas F7
      * continuation/escape packets contain only their payload, as sent on the wire.
-     * Both frame and duration use the caller's rate in units per second. */
+     * An escape carrying a single, complete channel message is reported as
+     * that message (sysex == 0). All other packets retain their raw bytes.
+     * The MIDI Port meta event selects the subsequent messages' output within
+     * its track. All tracks and MUS scores default to port zero.
+     * Both frame and duration round up to the first unit at or after the
+     * exact score time, using the caller's rate in units per second. */
     typedef struct
     {
         uint64_t frame;
         const unsigned char *data;
         int length;
         int sysex;
+        uint8_t port;
     } NavyScoreEvent;
 
     uint64_t navy_score_duration(const NavyScore *score, int rate);
     int navy_score_event(const NavyScore *score, size_t index, int rate, NavyScoreEvent *event);
 
-    /* Use one sample rate between rewinds. The callbacks receive MIDI channel
-     * messages and spans of interleaved stereo frames up to the next event.
+    /* Use one sample rate between rewinds. This legacy streaming API rounds
+     * down to whole frames. The callbacks receive MIDI channel messages
+     * and spans of interleaved stereo frames up to the next event.
      * A short return means the score ended; unwritten frames are untouched. */
     int navy_score_render(NavyScore *score, int rate, short *stereo, int frames, void (*midi)(const unsigned char *, int),
                           void (*render)(short *, int));

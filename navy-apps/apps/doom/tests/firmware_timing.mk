@@ -1,4 +1,4 @@
-# From apps/doom after preparing the pinned SC-55 sources. No firmware ROMs required.
+# From apps/doom after preparing the SC-55 sources. No firmware ROMs required.
 .DEFAULT_GOAL := check
 OUT ?= /tmp/navy-doom-firmware-timing
 

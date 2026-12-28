@@ -102,7 +102,7 @@ void View::target(Area area, int key, int x, int y, int width, int height)
     }
 }
 
-void View::header(bool help)
+void View::header(const Frame &f)
 {
     rect(0, 0, w, 28, bg);
     const int heights[] = {6, 12, 18, 10, 14, 6};
@@ -112,7 +112,18 @@ void View::header(bool help)
         rect(13 + i * 3, 14 - heights[i] / 2, 2, heights[i], accent, 1);
     }
 
-    text(36, 14, "NavyMusicPlayer", ink, unit == 2 ? Bold : Label, w - 142);
+    const int device = w - 213;
+    text(36, 14, "NavyMusicPlayer", ink, unit == 2 ? Bold : Label, device - 44);
+
+    if (!f.help)
+    {
+        rect(device + 1, 5, 108, 18, well, 6);
+        target(Device, SDLK_D, device, 4, 110, 20);
+        text(device + 7, 14, "MIDI", subtle, small, 25);
+        text(device + 32, 14, player_model_name(f.model), accent, normal, 60, true);
+        line(device + 98, 11, device + 101, 14, accent);
+        line(device + 98, 17, device + 101, 14, accent);
+    }
 
     target(TitleBar, SDLK_H, w - 99, 4, 64, 20);
     int x = w - 93;
@@ -125,7 +136,7 @@ void View::header(bool help)
     }
 
     rect(x + 3, 15, 7, 1, subtle);
-    text(x + 18, 14, help ? "Back" : unit == 2 ? "Shortcuts" : "H  Help", help ? accent : subtle, small, 46);
+    text(x + 18, 14, f.help ? "Back" : unit == 2 ? "Shortcuts" : "H  Help", f.help ? accent : subtle, small, 46);
 
     target(TitleBar, SDLK_Q, w - 29, 4, 20, 20);
     line(w - 23, 10, w - 16, 17, subtle);
@@ -183,12 +194,33 @@ void View::meters(const Frame &f, bool all)
     if (all)
     {
         rect(start - 2, 34, MIDI_CHANNEL_COUNT * meter_step + 4, 48, panel);
+
+        /* Register both hit boxes once. On a single-port device the reset
+         * action still owns the whole heading, including the label. */
+        bool dual = f.channels > MIDI_CHANNEL_COUNT;
+
+        if (dual)
+        {
+            rect(start + 1, 34, 60, 13, well, 6);
+        }
+
+        target(ChannelHeading, SDLK_B, start, 33, 62, 15);
         target(ChannelHeading, SDLK_C, start, 33, MIDI_CHANNEL_COUNT * meter_step, 15);
-        text(start, 41, "Channels", subtle, small, 65);
+
+        if (dual)
+        {
+            text(start + 5, 41, f.meter_base ? "Port B" : "Port A", accent, small, 40, true);
+            line(start + 49, 38, start + 52, 41, accent);
+            line(start + 49, 44, start + 52, 41, accent);
+        }
+        else
+        {
+            text(start, 41, "Channels", subtle, small, 65);
+        }
 
         int enabled = 0;
 
-        for (int ch = 0; ch < MIDI_CHANNEL_COUNT; ++ch)
+        for (int ch = 0; ch < f.channels; ++ch)
         {
             if (!(f.muted & (1u << ch)))
             {
@@ -197,11 +229,11 @@ void View::meters(const Frame &f, bool all)
         }
 
         char label[20];
-        snprintf(label, sizeof(label), "%d / %d", enabled, MIDI_CHANNEL_COUNT);
+        snprintf(label, sizeof(label), "%d / %d", enabled, f.channels);
         text(w - 34 - width(label, small), 41, label, f.muted ? accent : muted, small, 39);
         refresh(w - 24, 41, f.muted ? accent : muted);
 
-        for (int ch = 0; ch < MIDI_CHANNEL_COUNT; ++ch)
+        for (uint8_t ch = 0; ch < MIDI_CHANNEL_COUNT; ++ch)
         {
             if (unit == 1 && ch != 0 && ch % 4 != 3)
             {
@@ -216,7 +248,7 @@ void View::meters(const Frame &f, bool all)
 
     for (int ch = 0; ch < MIDI_CHANNEL_COUNT; ++ch)
     {
-        Target channel = {Meter, ch};
+        Target channel = {Meter, f.meter_base + ch};
         bool hot = hover == channel;
 
         if (!all && f.bars[ch] == last.bars[ch] && !(f.changed(last, Meter) && (hot || last.hover == channel)))
@@ -228,7 +260,7 @@ void View::meters(const Frame &f, bool all)
         uint32_t track = hot ? held() ? accent : pushed : rail;
         rect(x, meter_y, 6, meter_height, hot ? track : panel);
 
-        if (f.muted & (1u << ch))
+        if (f.muted & (1u << channel.value))
         {
             rect(x + 2, meter_y + 1, 2, meter_height - 2, rail, 1);
             line(x + 1, 57, x + 5, 61, alert);
@@ -646,20 +678,20 @@ void View::shortcuts()
         {"[ / ] / 0", "Speed down / up / reset"},
         {"R", "Order / loop one / loop all"},
         {"F6", "Refresh folder"},
+        {"1 / 2 / 3  or  D", "SC-55 / SC-88Pro / SD-90  or cycle"},
+        {"B / C", "View port A or B / unmute channels"},
         {"MIDI channel", "Left click to mute, right click to solo"},
-        {"C", "Enable all MIDI channels"},
         {"Q", "Quit player"},
     };
 
-    int step = (h - 54) / (int)(sizeof(help) / sizeof(help[0]));
+    constexpr int lines = sizeof(help) / sizeof(help[0]);
     rect(10, 28, w - 20, h - 51, panel, 9);
-    int y = 30 + step / 2;
 
-    for (const auto &item : help)
+    for (int i = 0; i < lines; ++i)
     {
-        text(26, y, item[0], accent, normal, w / 3);
-        text(26 + w / 3, y, item[1], ink, normal, w - w / 3 - 53);
-        y += step;
+        int y = 30 + (2 * i + 1) * (h - 54) / (2 * lines);
+        text(26, y, help[i][0], accent, normal, w / 3);
+        text(26 + w / 3, y, help[i][1], ink, normal, w - w / 3 - 53);
     }
 }
 
@@ -742,7 +774,10 @@ void View::draw(const Session &s, bool repaint)
     f.offset = list_offset();
     f.volume = p.volume;
     f.speed = p.speed;
-    f.muted = p.muted_channels;
+    f.model = p.model;
+    f.muted = p.pcm ? 0 : p.muted_channels & s.channel_mask();
+    f.channels = p.pcm ? 2 : player_channels(&p);
+    f.meter_base = p.pcm ? 0 : s.meter_base;
     f.help = s.help;
     f.pcm = p.pcm != nullptr;
     f.error = s.error;
@@ -768,7 +803,7 @@ void View::draw(const Session &s, bool repaint)
 
     for (int i = 0; i < (p.pcm ? 2 : MIDI_CHANNEL_COUNT); ++i)
     {
-        f.bars[i] = (p.level[i] * span + MIDI_DATA_MASK - 1) / MIDI_DATA_MASK;
+        f.bars[i] = (p.level[f.meter_base + i] * span + MIDI_DATA_MASK - 1) / MIDI_DATA_MASK;
     }
 
     bool full = repaint || !ready || last.help != s.help || f.pcm != last.pcm;
@@ -786,9 +821,9 @@ void View::draw(const Session &s, bool repaint)
         rect(0, 0, w, h, bg);
     }
 
-    if (full || f.changed(last, TitleBar))
+    if (full || f.model != last.model || f.changed(last, TitleBar) || f.changed(last, Device))
     {
-        header(s.help);
+        header(f);
 
         if (!full)
         {
@@ -819,7 +854,7 @@ void View::draw(const Session &s, bool repaint)
             track(s);
         }
 
-        bool channels = content || f.muted != last.muted || f.changed(last, ChannelHeading);
+        bool channels = content || f.channels != last.channels || f.meter_base != last.meter_base || f.muted != last.muted || f.changed(last, ChannelHeading);
         bool levels = channels || f.changed(last, Meter) || memcmp(f.bars, last.bars, sizeof(f.bars));
 
         if (levels && p.pcm)

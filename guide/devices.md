@@ -67,17 +67,36 @@ For dropouts, set `NEMU_AUDIO_STATS=1` and inspect `underruns` during continuous
 
 ### MIDI synthesis
 
-Only Nanos-lite on NEMU provides `/dev/sc55`. See [SC-55 setup](../navy-apps/apps/NavyMusicPlayer/README.md#run-on-nemu)
-and [sc55.h](../navy-apps/libs/libos/include/sys/sc55.h).
+Nanos-lite on NEMU exposes one device per synthesiser. See [setup](../navy-apps/apps/NavyMusicPlayer/README.md#run-on-nemu)
+and [synth.h](../navy-apps/libs/libos/include/sys/synth.h). Existing SC-55 applications
+can continue to use [sc55.h](../navy-apps/libs/libos/include/sys/sc55.h).
 
-1. Open the device with `O_RDWR | O_CLOEXEC`. A second independent open fails with `EBUSY`.
-2. Once per session, call `ioctl(fd, SC55_SET_SAMPLE_RATE, &rate)` with a `uint32_t` value
-   from 8,000 to `INT32_MAX` Hz. Check for a zero return value. If you get `EIO`, check the backend and host ROMs.
-3. Write MIDI bytes. Read signed 16-bit stereo PCM in multiples of four bytes.
-   `ioctl(fd, SC55_GET_PENDING, &count)` reports pending MIDI bytes in a `uint32_t`.
-   Only rendering PCM advances the receiver. Older devices may return `ENOTTY` for this query.
-4. Descriptors inherited through `fork()` or duplicated with `dup()` share the session.
-   Close the last descriptor to release it. Reopen to change the sample rate.
+| Device | Model | Sample rate | MIDI inputs |
+| --- | --- | --- | --- |
+| `/dev/sc55` | SC-55 | 32,000 Hz by default, accepts 8,000 to `INT32_MAX` Hz | A |
+| `/dev/sc88pro` | SC-88Pro | 32,000 Hz | A and B |
+| `/dev/sd90` | SD-90 | 44,100 Hz | A and B |
+
+1. Open the chosen path with `O_RDWR | O_CLOEXEC`. Different models can run concurrently.
+   A second independent open of the same path fails with `EBUSY`.
+2. Set the rate once with `ioctl(fd, SYNTH_SET_SAMPLE_RATE, &rate)`. The helpers
+   `synth_model_path(model)` and `synth_model_rate(model)` return the path and preferred rate.
+   Check for a zero return value. For `EIO`, check the backend and the model's ROMs.
+3. Write MIDI bytes to A by default. On dual-input models, `ioctl(fd, SYNTH_SET_PORT, &port)`
+   selects A (0) or B (1) for subsequent writes. Read signed 16-bit stereo PCM in multiples of four bytes.
+4. Each device has its own clock. Reading PCM advances only that device, including both
+   of its inputs. Render up to each event boundary before writing the next messages.
+   `ioctl(fd, SYNTH_GET_PENDING, &count)` returns the pending byte count for that device.
+   Older SC-55 drivers may return `ENOTTY` for this query.
+5. All three ioctl arguments point to `uint32_t` values. Descriptors inherited through `fork()`
+   or duplicated with `dup()` share a session and its selected port. Closing its last descriptor
+   releases just that synthesiser. Reopen it to change the rate.
+
+Both new models emulate the serial arrival of MIDI bytes. An event queued at frame
+*N* starts transmission at that frame if the port is free. The first audible sample
+also depends on the instrument and its attack. For long SysEx transfers, check the write count and make room by
+rendering PCM before sending more data. A zero pending count means that the input
+queues have drained. Firmware can still be processing a mode change.
 
 Rebuild older Doom binaries that sent the sample rate in their first write, then refresh the image.
 Doom mixes synthesised PCM with sound effects before sending it to `/dev/audio`.
@@ -134,6 +153,8 @@ the guest addresses. On x86, some devices use port I/O instead.
 | VGA control | `0xa0000100` |
 | Audio control | `0xa0000200` |
 | SC-55 | `0xa0000240` |
+| SC-88Pro | `0xa0000250` |
+| SD-90 | `0xa0000260` |
 | Disk | `0xa0000300` |
 | Serial | `0xa00003f8` |
 | Framebuffer | `0xa1000000` |

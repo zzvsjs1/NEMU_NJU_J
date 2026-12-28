@@ -8,7 +8,6 @@
 #include <string.h>
 #include <sys/audio.h>
 #include <sys/ioctl.h>
-#include <sys/sc55.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -17,7 +16,10 @@ enum
     BLOCK = 512, // Stereo frames per callback, 16 ms at 32 kHz.
     PCM_CHANNELS = 2,
     FRAME_BYTES = PCM_CHANNELS * sizeof(int16_t),
-    QUEUE_MS = 48, // Three callbacks at the MIDI rate.
+    QUEUE_MS = 48, // Three callbacks at 32 kHz.
+    /* Each empty input accepts at least 65,440 bytes. Half a queue leaves
+     * room for saved controls (<6 KiB) or sustained notes (<=12 KiB) per port. */
+    SEEK_BATCH_BYTES = 32 * 1024,
     MAX_MIDI_FILE = 2 * 1024 * 1024
 };
 
@@ -40,25 +42,44 @@ enum
     CC_STATE_COUNT = CC_ALL_SOUND_OFF // Exclude channel mode commands from the saved controller array.
 };
 
-void player_init(Player *p)
+const char *player_model_name(uint32_t model)
 {
-    *p = (Player){.volume = 80, .speed = 100, .synth = -1, .audio = -1};
+    static const char *const names[] = {
+        [SYNTH_MODEL_SC55] = "SC-55",
+        [SYNTH_MODEL_SC88PRO] = "SC-88Pro",
+        [SYNTH_MODEL_SD90] = "SD-90",
+    };
+    return model < SYNTH_MODEL_COUNT ? names[model] : "Unknown";
 }
 
-static void close_devices(Player *p)
+void player_init(Player *p)
+{
+    *p = (Player){.volume = 100, .speed = 100, .synth = -1, .audio = -1};
+}
+
+static void close_synth(Player *p)
 {
     if (p->synth >= 0)
     {
         close(p->synth);
     }
 
+    p->synth = -1;
+    p->deferred_mutes = 0;
+    memset(p->sysex_open, 0, sizeof(p->sysex_open));
+    memset(p->level, 0, sizeof(p->level));
+}
+
+static void close_devices(Player *p)
+{
+    close_synth(p);
+
     if (p->audio >= 0)
     {
         close(p->audio);
     }
 
-    p->synth = p->audio = -1;
-    memset(p->level, 0, sizeof(p->level));
+    p->audio = -1;
 }
 
 void player_stop(Player *p)
@@ -82,12 +103,20 @@ void player_destroy(Player *p)
 
 void player_pause(Player *p)
 {
-    /* The SC-55's clock advances only on reads. Keep the device open so
+    /* The synth clock advances only on reads. Keep the device open so
      * sustained notes and the effects engine resume exactly where they left off. */
     if (p->state == PLAYING)
     {
         p->state = PAUSED;
     }
+}
+
+static uint64_t midi_duration(const NavyScore *score, uint32_t model)
+{
+    /* A previous PCM stream may still own the player clock during a load. */
+    uint32_t second = synth_model_rate(model) * 100;
+    uint64_t duration = navy_score_duration(score, second);
+    return duration && duration / second <= UINT32_MAX ? duration : 0;
 }
 
 const char *player_load(Player *p, const char *path)
@@ -162,9 +191,9 @@ const char *player_load(Player *p, const char *path)
         score = navy_score_load(data, (int)length);
     }
 
-    uint64_t duration = navy_score_duration(score, MIDI_SECOND);
+    uint64_t duration = midi_duration(score, p->model);
 
-    if (!duration || duration / MIDI_SECOND > UINT32_MAX)
+    if (!duration)
     {
         free(data);
         navy_score_free(score);
@@ -189,7 +218,18 @@ const char *player_load(Player *p, const char *path)
 
 static const char *fail(Player *p, const char *reason)
 {
-    player_stop(p);
+    /* A paused model change defers opening the device until Play. Keep
+     * the saved point through failed attempts so another model can resume. */
+    if (p->score && p->state == PAUSED && p->position)
+    {
+        close_devices(p);
+        p->next = 0;
+    }
+    else
+    {
+        player_stop(p);
+    }
+
     return reason;
 }
 
@@ -199,20 +239,57 @@ static int available(const Player *p)
     return read(p->audio, &bytes, sizeof(bytes)) == sizeof(bytes) ? bytes : -1;
 }
 
-static bool send_midi(Player *p, const uint8_t *bytes, int n)
+static bool next_event(const Player *p, size_t *index, NavyScoreEvent *event)
+{
+    while (navy_score_event(p->score, *index, player_second(p), event))
+    {
+        /* Preserve the original single-input merge. With two inputs, skip
+         * messages for other destinations without changing the score clock. */
+        if (p->model == SYNTH_MODEL_SC55)
+        {
+            event->port = 0;
+        }
+
+        if (event->port < 2)
+        {
+            return true;
+        }
+
+        ++(*index);
+    }
+
+    return false;
+}
+
+static bool write_midi(Player *p, uint32_t port, const uint8_t *bytes, int n)
+{
+    if (p->port != port)
+    {
+        if (ioctl(p->synth, SYNTH_SET_PORT, &port) < 0)
+        {
+            return false;
+        }
+
+        p->port = port;
+    }
+
+    /* Retrying a partially accepted message could corrupt the UART stream. */
+    return write(p->synth, bytes, (size_t)n) == n;
+}
+
+static bool send_midi(Player *p, uint32_t port, const uint8_t *bytes, int n)
 {
     /* Velocity zero turns Note On into a release. Muted channels must still
      * receive those releases, program changes and controllers to stay in sync. */
     bool note = n == 3 && (bytes[0] & MIDI_TYPE_MASK) == MIDI_NOTE_ON && bytes[2];
-    int channel = bytes[0] & MIDI_CHANNEL_MASK;
+    int channel = port * MIDI_CHANNEL_COUNT + (bytes[0] & MIDI_CHANNEL_MASK);
 
     if (note && (p->muted_channels & (1u << channel)))
     {
         return true;
     }
 
-    /* Retrying a partially accepted message could corrupt the UART stream. */
-    if (write(p->synth, bytes, (size_t)n) != n)
+    if (!write_midi(p, port, bytes, n))
     {
         return false;
     }
@@ -225,31 +302,46 @@ static bool send_midi(Player *p, const uint8_t *bytes, int n)
     return true;
 }
 
-const char *player_set_muted(Player *p, uint16_t channels)
+static bool flush_mutes(Player *p)
 {
-    uint16_t disabled = channels & ~p->muted_channels;
-    p->muted_channels = channels;
-
-    for (int ch = 0; ch < MIDI_CHANNEL_COUNT; ++ch)
+    for (int ch = 0; ch < player_channels(p); ++ch)
     {
-        if (!(disabled & (1u << ch)))
+        if (!(p->deferred_mutes & (1u << ch)))
         {
             continue;
         }
 
         p->level[ch] = 0;
 
-        /* All Sound Off also cuts notes latched by a sustain pedal. */
-        if (p->synth >= 0 && !send_midi(p, (uint8_t[]){MIDI_CONTROL_CHANGE | ch, CC_ALL_SOUND_OFF, 0}, 3))
+        if (p->sysex_open[ch / MIDI_CHANNEL_COUNT])
         {
-            return fail(p, "SC-55 channel mute failed");
+            continue;
         }
+
+        /* All Sound Off also cuts notes latched by a sustain pedal. */
+        uint8_t msg[] = {MIDI_CONTROL_CHANGE | (ch & MIDI_CHANNEL_MASK), CC_ALL_SOUND_OFF, 0};
+
+        if (p->synth >= 0 && !send_midi(p, ch / MIDI_CHANNEL_COUNT, msg, sizeof(msg)))
+        {
+            return false;
+        }
+
+        p->deferred_mutes &= ~(1u << ch);
     }
 
-    return NULL;
+    return true;
 }
 
-/* A seek starts a fresh SC-55 session. Keep only the most recent values so a
+const char *player_set_muted(Player *p, uint32_t channels)
+{
+    /* Unmuting before the final SysEx fragment cancels a pending cut. */
+    p->deferred_mutes &= channels;
+    p->deferred_mutes |= channels & ~p->muted_channels;
+    p->muted_channels = channels;
+    return flush_mutes(p) ? NULL : fail(p, "MIDI channel mute failed");
+}
+
+/* A seek starts a fresh synth session. Keep only the most recent values so a
  * long song does not flood the UART with past notes and controller sweeps.
  * For controls, zero means unseen and 1..128 encode MIDI values 0..127.
  * A note's high bit marks a released key still held by the sustain pedal. */
@@ -346,8 +438,11 @@ static void remember(Channel *c, const uint8_t *m)
     }
 }
 
-static bool restore_controls(Player *p, int ch, const Channel *c)
+static bool restore_controls(Player *p, int channel, const Channel *c)
 {
+    uint32_t port = channel / MIDI_CHANNEL_COUNT;
+    int ch = channel & MIDI_CHANNEL_MASK;
+
     /* Bank select takes effect on program change. Its current value may
      * already be preparing the next patch, so send that afterwards. */
     if (c->program)
@@ -356,13 +451,13 @@ static bool restore_controls(Player *p, int ch, const Channel *c)
         {
             int controller = i == 0 ? CC_BANK_MSB : CC_BANK_LSB;
 
-            if (c->bank[i] && !send_midi(p, (uint8_t[]){MIDI_CONTROL_CHANGE | ch, controller, c->bank[i] - 1}, 3))
+            if (c->bank[i] && !send_midi(p, port, (uint8_t[]){MIDI_CONTROL_CHANGE | ch, controller, c->bank[i] - 1}, 3))
             {
                 return false;
             }
         }
 
-        if (!send_midi(p, (uint8_t[]){MIDI_PROGRAM_CHANGE | ch, c->program - 1}, 2))
+        if (!send_midi(p, port, (uint8_t[]){MIDI_PROGRAM_CHANGE | ch, c->program - 1}, 2))
         {
             return false;
         }
@@ -370,18 +465,18 @@ static bool restore_controls(Player *p, int ch, const Channel *c)
 
     for (int i = 0; i < CC_STATE_COUNT; ++i)
     {
-        if (c->cc[i] && !send_midi(p, (uint8_t[]){MIDI_CONTROL_CHANGE | ch, i, c->cc[i] - 1}, 3))
+        if (c->cc[i] && !send_midi(p, port, (uint8_t[]){MIDI_CONTROL_CHANGE | ch, i, c->cc[i] - 1}, 3))
         {
             return false;
         }
     }
 
-    if (c->bend[1] && !send_midi(p, (uint8_t[]){MIDI_PITCH_BEND | ch, c->bend[0], c->bend[1] - 1}, 3))
+    if (c->bend[1] && !send_midi(p, port, (uint8_t[]){MIDI_PITCH_BEND | ch, c->bend[0], c->bend[1] - 1}, 3))
     {
         return false;
     }
 
-    if (c->pressure && !send_midi(p, (uint8_t[]){MIDI_CHANNEL_PRESSURE | ch, c->pressure - 1}, 2))
+    if (c->pressure && !send_midi(p, port, (uint8_t[]){MIDI_CHANNEL_PRESSURE | ch, c->pressure - 1}, 2))
     {
         return false;
     }
@@ -389,18 +484,21 @@ static bool restore_controls(Player *p, int ch, const Channel *c)
     return true;
 }
 
-static bool restore_notes(Player *p, int ch, const Channel *c)
+static bool restore_notes(Player *p, int channel, const Channel *c)
 {
+    uint32_t port = channel / MIDI_CHANNEL_COUNT;
+    int ch = channel & MIDI_CHANNEL_MASK;
+
     for (int i = 0; i < MIDI_KEY_COUNT; ++i)
     {
-        if (c->notes[i] && !send_midi(p, (uint8_t[]){MIDI_NOTE_ON | ch, i, c->notes[i] & MIDI_DATA_MASK}, 3))
+        if (c->notes[i] && !send_midi(p, port, (uint8_t[]){MIDI_NOTE_ON | ch, i, c->notes[i] & MIDI_DATA_MASK}, 3))
         {
             return false;
         }
 
         /* Releasing a pedal-held key now lets the restored sustain controller
          * release the sound on the next pedal-up event. */
-        if ((c->notes[i] & PEDAL_HELD) && !send_midi(p, (uint8_t[]){MIDI_NOTE_OFF | ch, i, 0}, 3))
+        if ((c->notes[i] & PEDAL_HELD) && !send_midi(p, port, (uint8_t[]){MIDI_NOTE_OFF | ch, i, 0}, 3))
         {
             return false;
         }
@@ -412,24 +510,25 @@ static bool restore_notes(Player *p, int ch, const Channel *c)
 /* The firmware consumes MIDI through a serial port, even on a seek. Let
  * it process the settings before re-triggering held notes. Discard these
  * samples without advancing the score or queueing silence for playback. */
-static bool drain_controls(Player *p)
+static bool drain_controls(Player *p, int *history_bytes, int settle_frames)
 {
     uint32_t previous = UINT32_MAX;
     int16_t scratch[BLOCK * PCM_CHANNELS];
+    *history_bytes = 0;
 
     for (;;)
     {
         uint32_t pending;
 
-        if (ioctl(p->synth, SC55_GET_PENDING, &pending) < 0)
+        if (ioctl(p->synth, SYNTH_GET_PENDING, &pending) < 0)
         {
-            /* Older devices still consume their queue during playback. */
-            return errno == ENOTTY;
+            /* Older SC-55 devices still consume their queue during playback. */
+            return p->model == SYNTH_MODEL_SC55 && errno == ENOTTY;
         }
 
         if (!pending)
         {
-            return true;
+            break;
         }
 
         /* No producer runs during this loop. An unresponsive receiver
@@ -441,6 +540,91 @@ static bool drain_controls(Player *p)
 
         previous = pending;
     }
+
+    /* Mode changes continue in firmware after the last byte leaves the
+     * receiver. Advance its clock only, without moving the playback cursor. */
+    while (settle_frames > 0)
+    {
+        int count = settle_frames < BLOCK ? settle_frames : BLOCK;
+        int bytes = count * FRAME_BYTES;
+
+        if (read(p->synth, scratch, (size_t)bytes) != bytes)
+        {
+            return false;
+        }
+
+        settle_frames -= count;
+    }
+
+    return true;
+}
+
+static bool end_sysex(Player *p, uint8_t port)
+{
+    p->sysex_open[port] = 0;
+    return !p->deferred_mutes || flush_mutes(p);
+}
+
+static bool send_event(Player *p, const NavyScoreEvent *event, int *history_bytes)
+{
+    const uint8_t *bytes = event->data;
+    int remaining = event->length;
+    uint8_t port = event->port;
+
+    while (remaining)
+    {
+        int count = remaining;
+
+        /* Only a seek may consume discarded PCM. Drain before the next
+         * whole message, splitting only SysEx larger than a batch. */
+        if (history_bytes)
+        {
+            if (*history_bytes && count > SEEK_BATCH_BYTES - *history_bytes && !drain_controls(p, history_bytes, 0))
+            {
+                return false;
+            }
+
+            if (count > SEEK_BATCH_BYTES)
+            {
+                count = SEEK_BATCH_BYTES;
+            }
+
+            *history_bytes += count;
+        }
+
+        if (!event->sysex)
+        {
+            /* A new status also terminates a malformed, unterminated packet. */
+            if (p->sysex_open[port] && !end_sysex(p, port))
+            {
+                return false;
+            }
+
+            return send_midi(p, port, bytes, count);
+        }
+
+        /* libscore has already recognised complete channel messages.
+         * A chunk of the remaining raw data must stay intact. */
+        if (!write_midi(p, port, bytes, count))
+        {
+            return false;
+        }
+
+        bytes += count;
+        remaining -= count;
+    }
+
+    if (event->data[event->length - 1] == MIDI_SYSEX_END)
+    {
+        return end_sysex(p, port);
+    }
+
+    if (event->data[0] == MIDI_SYSEX_START)
+    {
+        p->sysex_open[port] = 1;
+    }
+
+    return true;
 }
 
 static bool parameter_controller(int cc)
@@ -450,52 +634,238 @@ static bool parameter_controller(int cc)
     return cc == CC_DATA_ENTRY_MSB || cc == CC_DATA_ENTRY_LSB || (cc >= CC_DATA_INCREMENT && cc <= CC_RPN_MSB);
 }
 
-static bool restore_position(Player *p)
+typedef enum
 {
-    /* Match complete reset packets. A reset invalidates the accumulated
-     * channel state, including notes held across the reset point.
-     * GM System On uses the universal non-real-time ID 7E, all devices 7F,
-     * and the General MIDI sub-IDs 09 01. */
-    static const uint8_t gm_reset[] = {MIDI_SYSEX_START, 0x7e, 0x7f, 0x09, 0x01, MIDI_SYSEX_END};
+    NO_RESET,
+    SYSTEM_RESET,
+    SINGLE_MODULE,
+    DOUBLE_MODULE
+} Reset;
 
-    /* Roland GS Reset. In hex, 41 10 42 12 selects Roland, device 10, GS, Data Set 1.
-     * Write 00 to address 40 00 7F, followed by the Roland checksum 41. */
-    static const uint8_t gs_reset[] = {MIDI_SYSEX_START, 0x41, 0x10, 0x42, 0x12, 0x40, 0x00, 0x7f, 0x00, 0x41, MIDI_SYSEX_END};
+static Reset reset_type(uint32_t model, const uint8_t *m, size_t length)
+{
+    /* Universal broadcast GM1 On. SD-90 also handles GM Off and GM2 On. */
+    static const uint8_t gm[] = {MIDI_SYSEX_START, 0x7e, 0x7f, 0x09};
 
-    Channel state[MIDI_CHANNEL_COUNT] = {0};
-    NavyScoreEvent event;
-
-    /* Leave events exactly at the target for queue_block() to send once. */
-    while (navy_score_event(p->score, p->next, MIDI_SECOND, &event) && event.frame < p->position)
+    if (length == 6 && !memcmp(m, gm, sizeof(gm)) && m[5] == MIDI_SYSEX_END)
     {
-        const uint8_t *m = event.data;
+        return m[4] == 1 || (model == SYNTH_MODEL_SD90 && (m[4] == 2 || m[4] == 3)) ? SYSTEM_RESET : NO_RESET;
+    }
 
-        /* RPN/NRPN select, data entry and increment/decrement are a sequence.
-         * Sorting them by controller number would write the wrong parameter. */
-        bool parameter = !event.sysex && (m[0] & MIDI_TYPE_MASK) == MIDI_CONTROL_CHANGE && parameter_controller(m[1]);
+    /* Roland GS Data Set 1 for the default device ID 10H. Check the
+     * address, data and checksum before discarding any channel history. */
+    static const uint8_t gs[] = {MIDI_SYSEX_START, 0x41, 0x10, 0x42, 0x12};
 
-        if (event.sysex || parameter)
+    if (length != 11 || memcmp(m, gs, sizeof(gs)) || m[6] || m[7] != 0x7f || m[10] != MIDI_SYSEX_END)
+    {
+        return NO_RESET;
+    }
+
+    if (m[5] == 0x40 && !m[8] && m[9] == 0x41)
+    {
+        return SYSTEM_RESET;
+    }
+
+    /* SC-88Pro System Mode Set resets both banks and changes how a
+     * subsequent GS Reset addresses the two groups of 16 parts. */
+    if (model == SYNTH_MODEL_SC88PRO && !m[5] && m[8] <= 1 && m[9] == 1 - m[8])
+    {
+        return m[8] ? DOUBLE_MODULE : SINGLE_MODULE;
+    }
+
+    return NO_RESET;
+}
+
+typedef struct
+{
+    Reset type;
+    size_t first, last; // One-based indices of the F0 and final fragment.
+} ResetPacket;
+
+static ResetPacket reset_packet(const Player *p, size_t index, const NavyScoreEvent *event, ResetPacket packets[2])
+{
+    /* A split reset must be kept or skipped as a whole. Look ahead only
+     * within this input, up to the longest supported packet (Roland GS).
+     * The main cursor still visits every fragment in its original order. */
+    ResetPacket *packet = &packets[event->port];
+
+    if (index <= packet->last)
+    {
+        return *packet;
+    }
+
+    if (!event->sysex || event->data[0] != MIDI_SYSEX_START)
+    {
+        return (ResetPacket){0};
+    }
+
+    uint8_t message[11];
+    size_t length = 0, next = index;
+    NavyScoreEvent fragment = *event;
+
+    for (;;)
+    {
+        if (fragment.port == event->port)
         {
-            if ((event.length == sizeof(gm_reset) && !memcmp(m, gm_reset, sizeof(gm_reset))) ||
-                (event.length == sizeof(gs_reset) && !memcmp(m, gs_reset, sizeof(gs_reset))))
+            if (!fragment.sysex || (length && fragment.data[0] == MIDI_SYSEX_START) || (size_t)fragment.length > sizeof(message) - length)
             {
-                memset(state, 0, sizeof(state));
+                return (ResetPacket){0};
             }
 
-            if (!send_midi(p, m, event.length))
+            memcpy(message + length, fragment.data, fragment.length);
+            length += fragment.length;
+
+            if (message[length - 1] == MIDI_SYSEX_END)
+            {
+                *packet = (ResetPacket){reset_type(p->model, message, length), index, next};
+                return *packet;
+            }
+        }
+
+        if (length == sizeof(message) || !next_event(p, &next, &fragment) || fragment.frame >= p->position)
+        {
+            return (ResetPacket){0};
+        }
+
+        ++next;
+    }
+}
+
+typedef struct
+{
+    size_t mode, bank[2]; // One past each reset's event index. Zero means no reset.
+    size_t open[2];       // First fragment of unfinished SysEx, or SIZE_MAX.
+} SeekHistory;
+
+static SeekHistory seek_history(const Player *p)
+{
+    /* A seek needs at most one mode setting and one reset per port.
+     * Replaying every earlier reset could require minutes of discarded
+     * synthesis. Other SysEx and parameter sequences retain wire order. */
+    SeekHistory last = {.open = {SIZE_MAX, SIZE_MAX}};
+    ResetPacket packets[2] = {0};
+    size_t index = 0;
+    bool split = false;
+    NavyScoreEvent event;
+
+    while (next_event(p, &index, &event) && event.frame < p->position)
+    {
+        ++index;
+
+        if (!event.sysex || event.data[event.length - 1] == MIDI_SYSEX_END)
+        {
+            last.open[event.port] = SIZE_MAX;
+        }
+        else if (event.data[0] == MIDI_SYSEX_START)
+        {
+            last.open[event.port] = index;
+        }
+
+        if (!event.sysex || p->model == SYNTH_MODEL_SC55)
+        {
+            continue;
+        }
+
+        ResetPacket packet = reset_packet(p, index, &event, packets);
+
+        if (packet.type == NO_RESET || index != packet.last)
+        {
+            continue;
+        }
+
+        if (packet.type == SINGLE_MODULE || packet.type == DOUBLE_MODULE)
+        {
+            split = packet.type == DOUBLE_MODULE;
+            last.mode = index;
+        }
+
+        if (split && packet.type == SYSTEM_RESET)
+        {
+            last.bank[event.port] = index;
+        }
+        else
+        {
+            last.bank[0] = last.bank[1] = index;
+        }
+    }
+
+    return last;
+}
+
+static bool restore_position(Player *p, Channel *state)
+{
+    SeekHistory last = seek_history(p);
+    ResetPacket packets[2] = {0};
+    NavyScoreEvent event;
+    int history_bytes = 0;
+
+    /* Leave events exactly at the target for render_midi() to send once. */
+    while (next_event(p, &p->next, &event) && event.frame < p->position)
+    {
+        size_t index = ++p->next;
+        const uint8_t *m = event.data;
+        Channel *bank = state + event.port * MIDI_CHANNEL_COUNT;
+
+        if (index >= last.open[event.port])
+        {
+            continue;
+        }
+
+        if (!event.sysex)
+        {
+            if (index <= last.bank[event.port])
+            {
+                continue;
+            }
+
+            /* RPN/NRPN select, data entry and increment/decrement must be
+             * sent in order. Other controls can be reduced to their last value. */
+            if ((m[0] & MIDI_TYPE_MASK) != MIDI_CONTROL_CHANGE || !parameter_controller(m[1]))
+            {
+                remember(&bank[m[0] & MIDI_CHANNEL_MASK], m);
+                continue;
+            }
+        }
+
+        ResetPacket packet = reset_packet(p, index, &event, packets);
+        bool reset = packet.type != NO_RESET;
+
+        if (reset && p->model != SYNTH_MODEL_SC55)
+        {
+            if (packet.last != last.mode && packet.last != last.bank[0] && packet.last != last.bank[1])
+            {
+                continue;
+            }
+
+            /* An earlier burst on the other input must finish before
+             * the reset can take effect across both banks. */
+            if (index == packet.first && !drain_controls(p, &history_bytes, 0))
             {
                 return false;
             }
         }
-        else
+
+        if (!send_event(p, &event, &history_bytes))
         {
-            remember(&state[m[0] & MIDI_CHANNEL_MASK], m);
+            return false;
         }
 
-        ++p->next;
+        /* Allow 50 ms after a mode change before sending the next
+         * settings. Normal playback follows the file's timing instead. */
+        if (reset && index == packet.last)
+        {
+            if (p->model == SYNTH_MODEL_SC55)
+            {
+                memset(bank, 0, MIDI_CHANNEL_COUNT * sizeof(*bank));
+            }
+            else if (!drain_controls(p, &history_bytes, player_rate(p) / 20))
+            {
+                return false;
+            }
+        }
     }
 
-    for (int ch = 0; ch < MIDI_CHANNEL_COUNT; ++ch)
+    for (int ch = 0; ch < player_channels(p); ++ch)
     {
         if (!restore_controls(p, ch, &state[ch]))
         {
@@ -503,14 +873,30 @@ static bool restore_position(Player *p)
         }
     }
 
-    if (!drain_controls(p))
+    if (!drain_controls(p, &history_bytes, 0))
     {
         return false;
     }
 
-    for (int ch = 0; ch < MIDI_CHANNEL_COUNT; ++ch)
+    for (int ch = 0; ch < player_channels(p); ++ch)
     {
         if (!restore_notes(p, ch, &state[ch]))
+        {
+            return false;
+        }
+    }
+
+    /* If the seek lands inside a SysEx, finish restoring channels before
+     * replaying its prefix. Otherwise a channel status would cancel it.
+     * Reuse the original fragments without allocating a packet-sized buffer. */
+    size_t first = last.open[0] < last.open[1] ? last.open[0] : last.open[1];
+    size_t cursor = first - 1;
+
+    while (cursor < p->next && next_event(p, &cursor, &event) && event.frame < p->position)
+    {
+        ++cursor;
+
+        if (cursor >= last.open[event.port] && !send_event(p, &event, &history_bytes))
         {
             return false;
         }
@@ -521,28 +907,70 @@ static bool restore_position(Player *p)
 
 static const char *open_synth(Player *p)
 {
-    p->synth = open("/dev/sc55", O_RDWR | O_CLOEXEC);
+    const char *path = synth_model_path(p->model);
+
+    if (!path)
+    {
+        return fail(p, "Unknown MIDI synthesiser");
+    }
+
+    p->synth = open(path, O_RDWR | O_CLOEXEC);
 
     if (p->synth < 0)
     {
-        return fail(p, errno == EBUSY ? "SC-55 busy" : "No /dev/sc55 - run on NEMU");
+        /* The view detects status changes by comparing message pointers. */
+        static const char *const unavailable[] = {
+            [SYNTH_MODEL_SC55] = "Cannot open " SYNTH_PATH_SC55 " - run on NEMU",
+            [SYNTH_MODEL_SC88PRO] = "Cannot open " SYNTH_PATH_SC88PRO " - run on NEMU",
+            [SYNTH_MODEL_SD90] = "Cannot open " SYNTH_PATH_SD90 " - run on NEMU",
+        };
+        return fail(p, errno == EBUSY ? "MIDI synthesiser busy" : unavailable[p->model]);
     }
 
-    uint32_t rate = MIDI_RATE;
+    uint32_t rate = player_rate(p);
 
-    if (ioctl(p->synth, SC55_SET_SAMPLE_RATE, &rate) < 0)
+    if (ioctl(p->synth, SYNTH_SET_SAMPLE_RATE, &rate) < 0)
     {
-        return fail(p, "Check SC-55 backend and ROMs");
+        return fail(p, "Check MIDI backend and ROMs");
     }
 
+    p->port = 0;
     p->next = 0;
 
-    if (p->position && !restore_position(p))
+    if (p->position)
     {
-        return fail(p, "SC-55 seek failed");
+        /* The two banks of note and controller history need nearly 8 KiB.
+         * Allocate them only during a seek and keep them off the guest stack. */
+        Channel *state = calloc(player_channels(p), sizeof(*state));
+
+        if (!state)
+        {
+            return fail(p, "Not enough memory for MIDI seek");
+        }
+
+        bool restored = restore_position(p, state);
+        free(state);
+
+        if (!restored)
+        {
+            return fail(p, "MIDI seek failed");
+        }
     }
 
     return NULL;
+}
+
+static bool configure_audio(Player *p)
+{
+    AudioConfig config = {player_rate(p), PCM_CHANNELS, BLOCK};
+
+    if (ioctl(p->audio, AUDIO_SET_CONFIG, &config) < 0 || (p->capacity = available(p)) < BLOCK * FRAME_BYTES)
+    {
+        return false;
+    }
+
+    p->audio_rate = config.freq;
+    return true;
 }
 
 const char *player_play(Player *p)
@@ -573,10 +1001,9 @@ const char *player_play(Player *p)
         }
     }
 
-    AudioConfig config = {player_rate(p), PCM_CHANNELS, BLOCK};
     p->audio = open("/dev/audio", O_RDWR | O_CLOEXEC);
 
-    if (p->audio < 0 || ioctl(p->audio, AUDIO_SET_CONFIG, &config) < 0 || (p->capacity = available(p)) < BLOCK * FRAME_BYTES)
+    if (p->audio < 0 || !configure_audio(p))
     {
         return fail(p, "Cannot start /dev/audio");
     }
@@ -611,14 +1038,73 @@ const char *player_seek(Player *p, uint64_t position)
     return NULL;
 }
 
+const char *player_set_model(Player *p, uint32_t model)
+{
+    uint32_t rate = synth_model_rate(model);
+
+    if (!rate)
+    {
+        return "Unknown MIDI synthesiser";
+    }
+
+    if (model == p->model || !p->score)
+    {
+        p->model = model;
+        return NULL;
+    }
+
+    uint64_t duration = midi_duration(p->score, model);
+
+    if (!duration)
+    {
+        return "MIDI duration out of range";
+    }
+
+    /* Convert hundredths of a frame without multiplying the entire timeline
+     * by the new rate. Round once and preserve the exact end sentinel. */
+    uint32_t old_rate = player_rate(p);
+    uint64_t position = p->position == p->duration ? duration
+                                                  : p->position / old_rate * rate + (p->position % old_rate * rate + old_rate / 2) / old_rate;
+
+    p->model = model;
+    p->duration = duration;
+    p->position = position;
+
+    if (p->state == PLAYING && position < duration)
+    {
+        /* The rendered position includes all samples in the audio queue.
+         * Keep them playing while the new synthesiser starts at that point. */
+        close_synth(p);
+        const char *error = open_synth(p);
+
+        /* A failed open closes both devices. Keep the converted position
+         * for a retry or a switch back to an available model. */
+        if (error)
+        {
+            p->state = PAUSED;
+            p->position = position;
+        }
+
+        return error;
+    }
+
+    if (p->state == PLAYING || p->state == PAUSED)
+    {
+        return player_seek(p, position);
+    }
+
+    return NULL;
+}
+
 static bool release_notes(Player *p)
 {
     /* Clear the pedal first so All Notes Off can start each envelope's release. */
-    for (int ch = 0; ch < MIDI_CHANNEL_COUNT; ++ch)
+    for (int ch = 0; ch < player_channels(p); ++ch)
     {
-        uint8_t msg[] = {MIDI_CONTROL_CHANGE | ch, CC_SUSTAIN, 0, MIDI_CONTROL_CHANGE | ch, CC_ALL_NOTES_OFF, 0};
+        uint8_t status = MIDI_CONTROL_CHANGE | (ch & MIDI_CHANNEL_MASK);
+        uint8_t msg[] = {status, CC_SUSTAIN, 0, status, CC_ALL_NOTES_OFF, 0};
 
-        if (!send_midi(p, msg, sizeof(msg)))
+        if (!send_midi(p, ch / MIDI_CHANNEL_COUNT, msg, sizeof(msg)))
         {
             return false;
         }
@@ -629,9 +1115,9 @@ static bool release_notes(Player *p)
 
 static const char *render_midi(Player *p, int16_t *pcm, int *produced)
 {
-    /* Tie peak decay to the 16 ms audio blocks. Extra UI events and
+    /* Tie peak decay to the audio blocks. Extra UI events and
      * time spent on the help page must not change the meter response. */
-    for (int ch = 0; ch < MIDI_CHANNEL_COUNT; ++ch)
+    for (int ch = 0; ch < player_channels(p); ++ch)
     {
         p->level[ch] = p->level[ch] > 3 ? p->level[ch] - 3 : 0;
     }
@@ -641,13 +1127,13 @@ static const char *render_midi(Player *p, int16_t *pcm, int *produced)
     while (frames < BLOCK)
     {
         NavyScoreEvent event;
-        bool found = navy_score_event(p->score, p->next, MIDI_SECOND, &event);
+        bool found = next_event(p, &p->next, &event);
 
         if (found && event.frame <= p->position)
         {
-            if (!send_midi(p, event.data, event.length))
+            if (!send_event(p, &event, NULL))
             {
-                return fail(p, "SC-55 MIDI write failed");
+                return fail(p, "MIDI write failed");
             }
 
             ++p->next;
@@ -662,12 +1148,12 @@ static const char *render_midi(Player *p, int16_t *pcm, int *produced)
             {
                 if (!release_notes(p))
                 {
-                    return fail(p, "SC-55 note release failed");
+                    return fail(p, "MIDI note release failed");
                 }
 
                 /* Let envelopes and reverb decay for half a second of real
                  * audio, independent of playback speed and score duration. */
-                p->tail = MIDI_RATE / 2;
+                p->tail = player_rate(p) / 2;
             }
 
             if (count > p->tail)
@@ -701,7 +1187,7 @@ static const char *render_midi(Player *p, int16_t *pcm, int *produced)
 
         if (read(p->synth, pcm + PCM_CHANNELS * frames, (size_t)bytes) != bytes)
         {
-            return fail(p, "SC-55 PCM read failed");
+            return fail(p, "Synthesiser PCM read failed");
         }
 
         frames += count;
@@ -719,7 +1205,7 @@ static const char *render_midi(Player *p, int16_t *pcm, int *produced)
 static const char *queue_block(Player *p)
 {
     int16_t pcm[BLOCK * PCM_CHANNELS];
-    int frames;
+    int frames = 0;
 
     if (p->pcm)
     {
@@ -797,6 +1283,22 @@ const char *player_pump(Player *p)
     }
 
     int queued = p->capacity - space;
+
+    /* AUDIO_SET_CONFIG clears the device queue. Defer a rate change until
+     * the old stream has drained, without blocking input or rendering ahead. */
+    if (p->audio_rate != player_rate(p))
+    {
+        if (queued)
+        {
+            return NULL;
+        }
+
+        if (!configure_audio(p))
+        {
+            p->state = PAUSED;
+            return fail(p, "Cannot change audio sample rate");
+        }
+    }
 
     if (!p->tail && !queued)
     {

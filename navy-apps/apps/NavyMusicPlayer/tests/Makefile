@@ -39,7 +39,7 @@ build/pcm.o: ../pcm.c ../pcm.h ../browser.h | build
 build/wav.o: ../wav.c ../pcm.h ../browser.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-build/player.o: ../player.c ../player.h ../pcm.h ../browser.h $(SCORE)/include/navy_score.h | build
+build/player.o: ../player.c ../player.h ../pcm.h ../browser.h $(SCORE)/include/navy_score.h $(LIBS_DIR)/libos/include/sys/synth.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -D__ISA_NATIVE__ -c $< -o $@
 
 build/browser: browser_test.c build/browser.o

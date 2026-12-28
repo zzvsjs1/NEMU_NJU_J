@@ -51,6 +51,42 @@ static void save_file(const char *name, bool valid)
     assert(!fclose(fp));
 }
 
+static void check_model_switch_during_release(const char *dir)
+{
+    Session s;
+    s.start(dir);
+    s.key(SDLK_RETURN, 3);
+    assert(!strcmp(s.title(), "A.MID"));
+
+    auto release = [&]()
+    {
+        s.player.state = PLAYING;
+        s.player.position = s.player.duration;
+        s.player.tail = 512;
+    };
+
+    release();
+    unsigned revision = s.revision;
+    assert(s.key(SDLK_1, 3) && s.player.state == PLAYING && s.revision == revision);
+    assert(s.key(SDLK_D, 3) && s.player.model == SYNTH_MODEL_SC88PRO && !strcmp(s.title(), "B.mid"));
+    assert(!s.pump() && s.revision == revision + 1);
+
+    /* Ordered playback stops at the last file. A later device change
+     * must not restart an already finished playlist, even in loop mode. */
+    release();
+    assert(s.key(SDLK_3, 3) && s.player.state == FINISHED && !s.error);
+    s.mode = REPEAT_ALL;
+    assert(s.key(SDLK_1, 3) && s.player.state == FINISHED && !strcmp(s.title(), "B.mid"));
+
+    release();
+    assert(s.key(SDLK_3, 3) && !strcmp(s.title(), "A.MID") && s.player.duration == 2205000);
+    s.mode = REPEAT_ONE;
+    release();
+    /* Replaying the same file reaches the offline device without a reload. */
+    revision = s.revision;
+    assert(s.key(SDLK_D, 3) && s.error && s.revision == revision && !strcmp(s.title(), "A.MID"));
+}
+
 int main()
 {
     char dir[] = "/tmp/NavyMusicPlayer-session-XXXXXX";
@@ -59,13 +95,31 @@ int main()
     save_file("A.MID", true);
     save_file("B.mid", true);
     save_file("set/Broken.mid", false);
+    check_model_switch_during_release(dir);
 
     Session s;
     s.start(dir);
     assert(!s.error && s.files.count == 4 && s.selected == 2);
+    assert(s.player.volume == 100);
+    assert(s.key(SDLK_M, 3) && !s.player.volume);
+    assert(s.key(SDLK_M, 3) && s.player.volume == 100);
+    assert(s.key(SDLK_MINUS, 3) && s.player.volume == 95);
 
+    /* A model can be chosen before the first song. Switching a paused
+     * score between 32 kHz and 44.1 kHz must keep its musical position. */
+    assert(s.player.model == SYNTH_MODEL_SC55);
+    assert(s.key(SDLK_D, 3) && !s.error && s.player.model == SYNTH_MODEL_SC88PRO);
     s.key(SDLK_RETURN, 3);
     assert(!strcmp(s.title(), "A.MID") && s.player.duration == MIDI_SECOND / 2);
+    assert(s.player.model == SYNTH_MODEL_SC88PRO && !player_seek(&s.player, MIDI_SECOND / 4));
+    assert(s.key(SDLK_D, 3) && !s.error && s.player.model == SYNTH_MODEL_SD90);
+    assert(s.player.duration == 2205000 && s.player.position == 1102500 && s.player.state == PAUSED);
+    assert(s.player.volume == 95);
+    assert(s.key(SDLK_M, 3) && !s.player.volume);
+    assert(s.key(SDLK_M, 3) && s.player.volume == 95);
+    assert(s.key(SDLK_B, 3) && s.player.position == 1102500 && s.player.state == PAUSED);
+    assert(s.key(SDLK_D, 3) && !s.error && s.player.model == SYNTH_MODEL_SC55);
+    assert(s.player.duration == MIDI_SECOND / 2 && s.player.position == MIDI_SECOND / 4 && s.player.state == PAUSED);
 
     s.key(SDLK_N, 3);
     assert(!strcmp(s.title(), "B.mid") && s.selected == 3);
@@ -146,10 +200,15 @@ int main()
     assert(!strcmp(mixed.title(), "C.WaV") && mixed.player.duration);
     mixed.key(SDLK_UP, 3);
     mixed.player.state = PLAYING;
+    PcmStream *stream = mixed.player.pcm;
+    uint64_t duration = mixed.player.duration;
+    assert(mixed.key(SDLK_3, 3) && mixed.player.model == SYNTH_MODEL_SD90 && !mixed.error);
+    assert(mixed.player.pcm == stream && mixed.player.duration == duration && mixed.player.state == PLAYING);
     mixed.key(SDLK_SPACE, 3);
     assert(mixed.player.state == PAUSED && !strcmp(mixed.title(), "C.WaV"));
     mixed.key(SDLK_P, 3);
     assert(!strcmp(mixed.title(), "B.mid") && mixed.player.score);
+    assert(mixed.player.model == SYNTH_MODEL_SD90 && mixed.player.duration == 2205000);
     mixed.advance(1, true);
     assert(!strcmp(mixed.title(), "C.WaV") && !mixed.player.score);
     mixed.advance(1, true);

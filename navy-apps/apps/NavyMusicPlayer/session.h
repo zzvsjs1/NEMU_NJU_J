@@ -17,6 +17,7 @@ struct Session
     MusicDirectory files = {};
     unsigned revision = 0; // New listing or song, including a refresh at the same path.
     int selected = 0;
+    int meter_base = 0; // First visible MIDI channel, independent of the synth's current output port.
     PlayMode mode = ORDER;
     bool help = false;
     const char *error = nullptr;
@@ -29,6 +30,12 @@ struct Session
     void start(const char *path);
     const char *title() const;
     bool browsing_song_folder() const;
+
+    uint32_t channel_mask() const
+    {
+        return UINT32_MAX >> (PLAYER_MAX_CHANNELS - player_channels(&player));
+    }
+
     void advance(int step, bool automatic);
     bool key(int symbol, int rows);
     bool pump(); // True when playback changed the controls or the file list.

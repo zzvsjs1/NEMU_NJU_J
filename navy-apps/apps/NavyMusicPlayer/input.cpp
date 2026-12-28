@@ -15,7 +15,7 @@ View::Target View::hit(const Session &s) const
     {
         const Button &b = buttons[i];
 
-        if (s.player.pcm && b.action.area == ChannelHeading)
+        if (b.action.area == ChannelHeading && (s.player.pcm || (b.action.value == SDLK_B && player_channels(&s.player) == MIDI_CHANNEL_COUNT)))
         {
             continue;
         }
@@ -33,7 +33,7 @@ View::Target View::hit(const Session &s) const
 
     if (!s.player.pcm && x >= meter_x() && x < w - meter_right && y >= 48 && y < 81)
     {
-        return {Meter, (x - meter_x()) / meter_step};
+        return {Meter, s.meter_base + (x - meter_x()) / meter_step};
     }
 
     if (s.player.duration && x >= seek_margin - 4 && x <= w - seek_margin + 4 && y >= seek_y - 6 && y <= seek_y + 6)
@@ -232,7 +232,7 @@ bool View::release(Session &s, int button)
 
     if (action.area == SeekBar)
     {
-        /* Reconstructing SC-55 state takes a device restart. The preview
+        /* Reconstructing MIDI state takes a device restart. The preview
          * never touches it, and a release at the current time is a no-op. */
         uint64_t position = seek_time(s.player);
 
@@ -252,10 +252,8 @@ bool View::release(Session &s, int button)
 
     if (action.area == Meter)
     {
-        uint16_t bit = 1u << action.value;
-        uint16_t muted = s.player.muted_channels;
-        /* A set bit means muted. Solo mutes all other channels. */
-        uint16_t solo = (uint16_t)~bit;
+        uint32_t bit = 1u << action.value;
+        uint32_t muted = s.player.muted_channels;
 
         if (button == SDL_BUTTON_LEFT)
         {
@@ -263,7 +261,11 @@ bool View::release(Session &s, int button)
         }
         else
         {
-            muted = muted == solo ? 0 : solo;
+            /* Solo spans both ports on dual-port devices. Leave any saved
+             * port B mutes untouched while using the single-port SC-55. */
+            uint32_t mask = s.channel_mask();
+            uint32_t solo = mask & ~bit;
+            muted = (muted & ~mask) | ((muted & mask) == solo ? 0 : solo);
         }
 
         s.error = player_set_muted(&s.player, muted);

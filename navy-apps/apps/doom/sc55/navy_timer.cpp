@@ -6,7 +6,7 @@
 [[gnu::always_inline]] inline void TIMER_ClockFrt(mcu_timer_t &, int);
 [[gnu::always_inline]] inline void TIMER_ClockTmr(mcu_timer_t &);
 
-// Keep the pinned register logic, including the shared FRT byte latch and the
+// Keep the upstream register logic, including the shared FRT byte latch and the
 // read-before-clear protocol. Only MMIO entry and clock advancement change.
 #define TIMER_Reset Navy_UpstreamReset
 #define TIMER_Clock Navy_UpstreamTimerClock

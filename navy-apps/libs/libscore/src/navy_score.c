@@ -1,5 +1,6 @@
 #include "navy_score.h"
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,7 @@ enum
 {
     SMF_META = 0xff,
     SMF_ESCAPE = MIDI_SYSEX_END, // F7 has a different role at an SMF event boundary.
+    SMF_MIDI_PORT = 0x21,
     SMF_END_OF_TRACK = 0x2f,
     SMF_SET_TEMPO = 0x51,
     USEC_PER_SECOND = 1000000
@@ -42,7 +44,7 @@ typedef struct
     /* Absolute ticks while decoding, then absolute units of the score clock. */
     uint64_t time;
     uint32_t order;         // Preserve file order for simultaneous events when merging tracks.
-    unsigned char bytes[4]; // Channel message or FF followed by a three-byte tempo. Status zero marks the end.
+    unsigned char bytes[4]; // Channel/SysEx status and data, then port. FF uses all three bytes for tempo. Zero ends the score.
     Packet *packet;         // Owned wire bytes for variable-length SysEx and escape events.
 } Event;
 
@@ -297,10 +299,21 @@ static int channel_length(unsigned status)
     return type == MIDI_PROGRAM_CHANGE || type == MIDI_CHANNEL_PRESSURE ? 2 : 3;
 }
 
+static bool escaped_channel(const Packet *packet)
+{
+    /* A channel status cannot be part of a SysEx data field. Recognise a
+     * complete escaped message only after checking its length and data
+     * bytes, as the player indexes its channel history with these values. */
+    const uint8_t *data = packet->data;
+    return data[0] >= MIDI_NOTE_OFF && data[0] < MIDI_SYSEX_START && packet->length == channel_length(data[0]) &&
+           data[1] <= MIDI_DATA_MASK && (packet->length == 2 || data[2] <= MIDI_DATA_MASK);
+}
+
 static int read_track(NavyScore *s, Reader r)
 {
     uint64_t tick = 0;
     int running = 0;
+    uint8_t port = 0;
 
     while (r.pos < r.end)
     {
@@ -332,7 +345,7 @@ static int read_track(NavyScore *s, Reader r)
             int a = byte(&r);
             int b = channel_length(status) == 2 ? 0 : byte(&r);
 
-            if (a < 0 || a > MIDI_DATA_MASK || b < 0 || b > MIDI_DATA_MASK || !add_event(s, tick, status, a, b, 0))
+            if (a < 0 || a > MIDI_DATA_MASK || b < 0 || b > MIDI_DATA_MASK || !add_event(s, tick, status, a, b, port))
             {
                 return 0;
             }
@@ -367,7 +380,16 @@ static int read_track(NavyScore *s, Reader r)
             return size == 0 && r.pos == r.end;
         }
 
-        if (meta == SMF_SET_TEMPO)
+        if (meta == SMF_MIDI_PORT)
+        {
+            if (size != 1)
+            {
+                return 0;
+            }
+
+            port = r.pos[0];
+        }
+        else if (meta == SMF_SET_TEMPO)
         {
             /* Tempo is a non-zero, big-endian 24-bit count of microseconds
              * per quarter note. Preserve all three bytes until tracks merge. */
@@ -388,7 +410,7 @@ static int read_track(NavyScore *s, Reader r)
              * to the wire data, which carries its own F7 when required. */
             int prefix = status == MIDI_SYSEX_START;
 
-            if (!add_event(s, tick, status, 0, 0, 0))
+            if (!add_event(s, tick, status, 0, 0, port))
             {
                 return 0;
             }
@@ -613,15 +635,27 @@ void navy_score_rewind(NavyScore *s)
     }
 }
 
-static uint64_t event_frame(const NavyScore *s, uint64_t time, unsigned rate)
+static uint64_t event_frame(const NavyScore *s, uint64_t time, unsigned rate, bool round_up)
 {
     uint64_t clock = (uint64_t)s->division * s->scale;
     uint64_t seconds = time / clock, fraction = time % clock;
+
+    /* ceil(x) = rate - floor(rate - x) within each second. Taking the
+     * complement before scaling preserves even a sub-unit remainder. */
+    if (round_up)
+    {
+        fraction = clock - fraction;
+    }
 
     /* Compute floor(fraction * rate / clock) without overflowing 64 bits.
      * Splitting fraction into whole divisions and a remainder bounds the
      * two products. The outer division by scale is the last rounding step. */
     uint64_t subframe = ((fraction / s->division) * rate + (fraction % s->division) * rate / s->division) / s->scale;
+
+    if (round_up)
+    {
+        subframe = rate - subframe;
+    }
 
     if (seconds > (UINT64_MAX - subframe) / rate)
     {
@@ -633,7 +667,7 @@ static uint64_t event_frame(const NavyScore *s, uint64_t time, unsigned rate)
 
 uint64_t navy_score_duration(const NavyScore *s, int rate)
 {
-    return s && rate > 0 ? event_frame(s, s->events[s->count - 1].time, (unsigned)rate) : 0;
+    return s && rate > 0 ? event_frame(s, s->events[s->count - 1].time, (unsigned)rate, true) : 0;
 }
 
 int navy_score_event(const NavyScore *s, size_t index, int rate, NavyScoreEvent *event)
@@ -645,10 +679,11 @@ int navy_score_event(const NavyScore *s, size_t index, int rate, NavyScoreEvent 
     }
 
     const Event *e = &s->events[index];
-    event->frame = event_frame(s, e->time, (unsigned)rate);
+    event->frame = event_frame(s, e->time, (unsigned)rate, true);
     event->data = e->packet ? e->packet->data : e->bytes;
     event->length = e->packet ? e->packet->length : channel_length(e->bytes[0]);
-    event->sysex = e->packet != NULL;
+    event->sysex = e->packet && !(e->bytes[0] == SMF_ESCAPE && escaped_channel(e->packet));
+    event->port = e->bytes[3];
     return 1;
 }
 
@@ -672,7 +707,7 @@ int navy_score_render(NavyScore *s, int rate, short *stereo, int frames, void (*
             continue;
         }
 
-        uint64_t target = event_frame(s, e->time, (unsigned)rate);
+        uint64_t target = event_frame(s, e->time, (unsigned)rate, false);
 
         if (target > s->frame)
         {

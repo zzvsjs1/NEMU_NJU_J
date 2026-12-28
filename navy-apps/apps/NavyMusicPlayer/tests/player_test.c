@@ -10,10 +10,10 @@
 #include <string.h>
 #include <sys/audio.h>
 #include <sys/ioctl.h>
-#include <sys/sc55.h>
+#include <sys/synth.h>
 #include <unistd.h>
 
-/* Only the two guest devices are simulated. The player opens and parses a
+/* Only the guest devices are simulated. The player opens and parses a
  * real SMF, WAV or FLAC file and uses the same device protocol as on Nanos. */
 enum
 {
@@ -26,12 +26,41 @@ static int16_t output[CAPACITY / sizeof(int16_t)];
 static int output_rate;
 static bool file_read_error;
 static size_t file_bytes;
-static int synth_open, audio_open, busy, fail_config, fail_read, fail_write;
+static int synth_open, audio_open, synth_open_error, fail_config, fail_read, fail_write;
 static int queued, frames, note_on, note_off, patch, volume, peak;
 static int past_notes, sustained, pedal, silenced;
 static int pending, status_error, stalled;
+static bool queue_midi;
+static uint8_t *history;
+static size_t history_size, history_limit;
 static int parameter_count;
 static uint8_t parameters[32];
+static uint32_t model, rate, port, released;
+static int fail_port;
+
+/* Capture the wire bytes and the number of frames rendered before each
+ * write. No synthesiser samples should be requested to switch ports. */
+static struct
+{
+    int frame;
+    uint32_t port;
+    size_t length;
+    uint8_t data[11];
+} wire[128];
+static int writes;
+
+static int sent_at(uint32_t output_port, const char *message, size_t length)
+{
+    for (int i = 0; i < writes; ++i)
+    {
+        if (wire[i].port == output_port && wire[i].length == length && !memcmp(wire[i].data, message, length))
+        {
+            return wire[i].frame;
+        }
+    }
+
+    return -1;
+}
 
 /* The fixtures use display channel 2 (wire index 1). Keep the file bytes
  * literal so an incorrect encoder cannot silently change the input too. */
@@ -55,19 +84,35 @@ int __real_close(int);
 ssize_t __real_read(int, void *, size_t);
 ssize_t __real_write(int, const void *, size_t);
 
+/* Device selection is part of open(). Keep these paths independent
+ * of the helper used by the player so a swapped mapping is detected. */
+static const char *const synth_paths[] = {
+    [SYNTH_MODEL_SC55] = "/dev/sc55",
+    [SYNTH_MODEL_SC88PRO] = "/dev/sc88pro",
+    [SYNTH_MODEL_SD90] = "/dev/sd90",
+};
+
 int __wrap_open(const char *path, int flags, ...)
 {
-    if (!strcmp(path, "/dev/sc55"))
+    for (uint32_t i = 0; i < SYNTH_MODEL_COUNT; ++i)
     {
+        if (strcmp(path, synth_paths[i]))
+        {
+            continue;
+        }
+
         assert(!synth_open && flags == (O_RDWR | O_CLOEXEC));
 
-        if (busy)
+        if (synth_open_error)
         {
-            errno = EBUSY;
+            errno = synth_open_error;
             return -1;
         }
 
         synth_open = 1;
+        model = i;
+        port = rate = released = 0;
+        writes = 0;
         frames = peak = 0;
         past_notes = sustained = pedal = silenced = 0;
         parameter_count = 0;
@@ -91,6 +136,12 @@ int __wrap_close(int fd)
     {
         assert(synth_open);
         synth_open = 0;
+
+        if (history)
+        {
+            pending = 0;
+            history_size = 0;
+        }
     }
     else if (fd == AUDIO)
     {
@@ -110,7 +161,7 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
     va_list ap;
     va_start(ap, op);
 
-    if (fd == SYNTH && op == SC55_GET_PENDING)
+    if (fd == SYNTH && op == SYNTH_GET_PENDING)
     {
         assert(synth_open);
         *va_arg(ap, uint32_t *) = pending;
@@ -127,7 +178,26 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
 
     if (fd == SYNTH)
     {
-        assert(synth_open && op == SC55_SET_SAMPLE_RATE && *va_arg(ap, uint32_t *) == 32000);
+        uint32_t value = *va_arg(ap, uint32_t *);
+        assert(synth_open);
+
+        if (op == SYNTH_SET_PORT)
+        {
+            assert(rate && model != SYNTH_MODEL_SC55 && value <= 1);
+
+            if (fail_port)
+            {
+                va_end(ap);
+                return -1;
+            }
+
+            port = value;
+        }
+        else
+        {
+            assert(op == SYNTH_SET_SAMPLE_RATE && !rate && value == (model == SYNTH_MODEL_SD90 ? 44100u : 32000u));
+            rate = value;
+        }
     }
     else
     {
@@ -137,7 +207,7 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         output_rate = cfg->freq;
 
         if (synth_open)
-            assert(output_rate == 32000);
+            assert(rate && (uint32_t)output_rate == rate);
         queued = 0;
     }
 
@@ -153,7 +223,8 @@ ssize_t __wrap_read(int fd, void *out, size_t bytes)
 
         if (pending && !stalled)
         {
-            --pending;
+            int consumed = history ? 2048 : 1;
+            pending = pending > consumed ? pending - consumed : 0;
         }
 
         if (fail_read)
@@ -215,6 +286,39 @@ ssize_t __wrap_write(int fd, const void *data, size_t bytes)
 
         const uint8_t *m = data;
 
+        if (history)
+        {
+            /* This fixture sends only to B. Enforce the guaranteed empty
+             * input capacity and record even packets larger than our log. */
+            assert(port == 1 && history_size + bytes <= history_limit);
+
+            if ((size_t)pending + bytes > 65440)
+            {
+                return -1;
+            }
+
+            if ((m[0] & MIDI_TYPE_MASK) == MIDI_CONTROL_CHANGE || m[0] == 0x9f)
+            {
+                assert(bytes == 3);
+            }
+
+            memcpy(history + history_size, m, bytes);
+            history_size += bytes;
+            pending += (int)bytes;
+            return (ssize_t)bytes;
+        }
+
+        if (queue_midi)
+        {
+            pending += (int)bytes;
+        }
+
+        assert(rate && writes < (int)(sizeof(wire) / sizeof(wire[0])) && bytes <= sizeof(wire[0].data));
+        wire[writes].frame = frames;
+        wire[writes].port = port;
+        wire[writes].length = bytes;
+        memcpy(wire[writes++].data, m, bytes);
+
         if (m[0] == TEST_PROGRAM)
         {
             assert(bytes == 2);
@@ -223,10 +327,11 @@ ssize_t __wrap_write(int fd, const void *data, size_t bytes)
 
         /* At the end of the track the player batches pedal-up and All
          * Notes Off in one write. Check both messages and their order. */
-        if (m[0] == TEST_CONTROL && bytes == 6)
+        if ((m[0] & MIDI_TYPE_MASK) == MIDI_CONTROL_CHANGE && bytes == 6)
         {
             assert(m[1] == TEST_SUSTAIN && !m[2]);
-            assert(m[3] == TEST_CONTROL && m[4] == TEST_ALL_NOTES_OFF && !m[5]);
+            assert(m[3] == m[0] && m[4] == TEST_ALL_NOTES_OFF && !m[5]);
+            released |= UINT32_C(1) << (port * 16 + (m[0] & MIDI_CHANNEL_MASK));
         }
         else if (m[0] == TEST_CONTROL || m[0] == TEST_PRESS || m[0] == TEST_RELEASE)
         {
@@ -328,6 +433,402 @@ static void save(const char *path, const uint8_t *data, size_t size)
 {
     int fd = open(path, O_WRONLY | O_TRUNC);
     assert(fd >= 0 && write(fd, data, size) == (ssize_t)size && !close(fd));
+}
+
+static void test_ports(Player *p, const char *path)
+{
+    /* The same key and channel sound on both ports. The master volume
+     * packet goes to B. A third, unsupported port must not alias A or B. */
+    const uint8_t midi[] = {
+        'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 1, 0, 2, 0, 96,
+        'M', 'T', 'r', 'k', 0, 0, 0, 19,
+        0, 0xcf, 4, 0, 0xbf, 7, 64, 0, 0x9f, 60, 70,
+        96, 0x8f, 60, 0, 96, 0xff, 0x2f, 0,
+        'M', 'T', 'r', 'k', 0, 0, 0, 48,
+        0, 0xff, 0x21, 1, 1,
+        0, 0xf0, 7, 0x7f, 0x7f, 4, 1, 0, 64, 0xf7,
+        0, 0xcf, 33, 0, 0xbf, 7, 90, 0, 0x9f, 60, 110,
+        0, 0xff, 0x21, 1, 2, 0, 0x9f, 60, 127,
+        0, 0xff, 0x21, 1, 1, 96, 0x8f, 60, 0, 96, 0xff, 0x2f, 0,
+    };
+    save(path, midi, sizeof(midi));
+    assert(!player_load(p, path) && p->model == SYNTH_MODEL_SC55 && player_channels(p) == 16 && p->duration == MIDI_SECOND);
+    assert(!player_play(p) && model == SYNTH_MODEL_SC55 && !player_pump(p));
+    assert(sent_at(0, "\x9f\x3c\x46", 3) == 0 && sent_at(0, "\x9f\x3c\x6e", 3) == 0);
+    assert(sent_at(0, "\x9f\x3c\x7f", 3) == 0 && p->level[15] && !p->level[31]);
+    assert(player_set_model(p, SYNTH_MODEL_COUNT) && p->model == SYNTH_MODEL_SC55 && p->state == PLAYING);
+
+    /* Switching in flight preserves 48 ms of score time. The UART drain
+     * precedes both notes, and consumes no time on the score clock. */
+    pending = 3;
+    assert(!player_set_model(p, SYNTH_MODEL_SD90) && model == SYNTH_MODEL_SD90 && output_rate == 32000);
+    assert(p->state == PLAYING && player_channels(p) == 32 && p->duration == 4410000 && p->position == 211680);
+    assert(!pending && frames == 3 * 512 && queued == 3 * 512 * 4);
+    assert(sent_at(1, "\xf0\x7f\x7f\x04\x01\0\x40\xf7", 8) == 0);
+    assert(sent_at(0, "\xcf\x04", 2) == 0 && sent_at(1, "\xcf\x21", 2) == 0);
+    assert(sent_at(0, "\xbf\x07\x40", 3) == 0 && sent_at(1, "\xbf\x07\x5a", 3) == 0);
+    assert(sent_at(0, "\x9f\x3c\x46", 3) == frames && sent_at(1, "\x9f\x3c\x6e", 3) == frames);
+    assert(p->level[15] == 70 && p->level[31] == 110);
+
+    /* Keep the old output rate until the last queued frame has played.
+     * A pending rate change must leave the new synthesiser clock still. */
+    queued = 512 * 4;
+    assert(!player_pump(p) && queued == 512 * 4 && output_rate == 32000 && frames == 3 * 512 && p->position == 211680);
+    queued = 0;
+    assert(!player_pump(p) && output_rate == 44100 && queued == 5 * 512 * 4 && p->position == 211680 + 5 * 512 * 100);
+
+    const uint32_t last_channel = UINT32_C(1) << 31;
+    assert(!player_set_muted(p, last_channel) && p->muted_channels == last_channel);
+    assert(p->level[15] && !p->level[31] && sent_at(1, "\xbf\x78\0", 3) == frames && sent_at(0, "\xbf\x78\0", 3) < 0);
+    assert(!player_seek(p, 4410000 / 4) && p->level[15] && !p->level[31]);
+    assert(sent_at(1, "\xcf\x21", 2) == 0 && sent_at(1, "\x9f\x3c\x6e", 3) < 0);
+    drain(p, 256);
+    assert(sent_at(0, "\x8f\x3c\0", 3) == 11025 && sent_at(1, "\x8f\x3c\0", 3) == 11025);
+    assert(p->state == FINISHED && frames == 33075 + 22050 && released == UINT32_MAX);
+
+    assert(!player_set_muted(p, 0) && !player_set_model(p, SYNTH_MODEL_SC88PRO));
+    assert(p->state == FINISHED && p->position == MIDI_SECOND && p->duration == MIDI_SECOND);
+    assert(!player_play(p) && !player_pump(p) && model == SYNTH_MODEL_SC88PRO && output_rate == 32000);
+    assert(sent_at(1, "\x9f\x3c\x6e", 3) == 0 && sent_at(0, "\x9f\x3c\x7f", 3) < 0 && sent_at(1, "\x9f\x3c\x7f", 3) < 0);
+    assert(p->level[15] && p->level[31] > p->level[15]);
+
+    /* Neither a same-rate switch nor cancelling a pending clock change
+     * should reconfigure the audio queue and discard its contents. */
+    assert(!player_set_model(p, SYNTH_MODEL_SC55) && queued == 3 * 512 * 4);
+    assert(!player_set_model(p, SYNTH_MODEL_SD90) && !player_pump(p) && output_rate == 32000 && queued == 3 * 512 * 4);
+    assert(!player_set_model(p, SYNTH_MODEL_SC88PRO) && !player_pump(p) && queued == 3 * 512 * 4 && p->position == 153600);
+
+    player_pause(p);
+    assert(!player_set_model(p, SYNTH_MODEL_SD90) && p->state == PAUSED && p->position == 211680 && !audio_open && !synth_open);
+
+    /* Paused switches defer both opens. Retrying an unavailable device
+     * must leave the same position ready for another model. */
+    fail_config = SYNTH;
+    assert(player_play(p) && p->state == PAUSED && p->position == 211680 && !audio_open && !synth_open);
+    fail_config = AUDIO;
+    assert(player_play(p) && p->state == PAUSED && p->position == 211680 && !audio_open && !synth_open);
+    fail_config = 0;
+    assert(!player_set_model(p, SYNTH_MODEL_SC88PRO) && p->position == 153600 && !player_play(p));
+    assert(!player_set_model(p, SYNTH_MODEL_SD90) && p->position == 211680);
+    assert(!player_play(p) && rate == 44100 && p->level[15] && p->level[31]);
+
+    /* An unavailable model can be replaced or retried without losing
+     * the place in the track. Invalid model IDs leave playback running. */
+    fail_config = SYNTH;
+    assert(player_set_model(p, SYNTH_MODEL_SC88PRO) && p->model == SYNTH_MODEL_SC88PRO);
+    assert(p->state == PAUSED && p->position == 153600 && !audio_open && !synth_open);
+    fail_config = 0;
+    assert(!player_set_model(p, SYNTH_MODEL_SD90) && !player_play(p) && p->position == 211680);
+
+    fail_port = 1;
+    assert(player_seek(p, 4410000 / 4) && p->state == STOPPED && !audio_open && !synth_open);
+    fail_port = 0;
+    assert(!player_set_model(p, SYNTH_MODEL_SC55) && p->state == STOPPED);
+
+    assert(!player_play(p) && !player_pump(p) && !player_set_model(p, SYNTH_MODEL_SD90));
+    queued = 0;
+    fail_config = AUDIO;
+    assert(player_pump(p) && p->state == PAUSED && p->position == 211680 && !audio_open && !synth_open);
+    fail_config = 0;
+    assert(!player_play(p) && output_rate == 44100 && p->position == 211680);
+    player_stop(p);
+    assert(!player_set_model(p, SYNTH_MODEL_SC55));
+}
+
+static void test_large_history(Player *p, const char *path)
+{
+    /* An oversized SysEx followed by a paced parameter sweep and a full
+     * bank of ordinary controllers. The last held note must follow them. */
+    enum { PAYLOAD = 131072, PARAMETERS = 43000, CONTROLS = 16 * 112 };
+    const uint8_t header[] = {
+        'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+        'M', 'T', 'r', 'k', 0, 0, 0, 0,
+        0, 0xff, 0x21, 1, 1,
+        0, 0xf0, 0x88, 0x80, 0, // Three-byte length of 131072.
+    };
+    size_t size = sizeof(header) + PAYLOAD + 4 * (PARAMETERS + CONTROLS) + 8;
+    uint8_t *midi = malloc(size);
+    assert(midi);
+    memcpy(midi, header, sizeof(header));
+
+    for (int i = 0; i < 4; ++i)
+    {
+        midi[21 - i] = (size - 22) >> (8 * i);
+    }
+
+    uint8_t *payload = midi + sizeof(header);
+
+    for (int i = 0; i < PAYLOAD - 1; ++i)
+    {
+        payload[i] = i % 127;
+    }
+
+    payload[PAYLOAD - 1] = 0xf7;
+    uint8_t *messages = payload + PAYLOAD;
+    uint8_t *cursor = messages;
+
+    for (int i = 0; i < PARAMETERS; ++i)
+    {
+        memcpy(cursor, (uint8_t[]){1, 0xbf, 98 + i % 4, i % 128}, 4);
+        cursor += 4;
+    }
+
+    for (int channel = 0; channel < 16; ++channel)
+    {
+        for (int cc = 0; cc < 120; ++cc)
+        {
+            if (cc != 6 && cc != 38 && (cc < 96 || cc > 101))
+            {
+                memcpy(cursor, (uint8_t[]){1, 0xb0 | channel, cc, 76}, 4);
+                cursor += 4;
+            }
+        }
+    }
+
+    assert(cursor + 8 == midi + size);
+    memcpy(cursor, "\x01\x9f\x3c\x64\x60\xff\x2f\0", 8);
+    save(path, midi, size);
+    assert(!player_set_model(p, SYNTH_MODEL_SC88PRO) && !player_load(p, path));
+    assert(!player_seek(p, p->duration - 100));
+
+    history_limit = 1 + PAYLOAD + 3 * (PARAMETERS + CONTROLS + 1);
+    history = malloc(history_limit);
+    assert(history && !player_play(p) && frames > 0 && !queued && p->position == p->duration - 100);
+    assert(history_size == history_limit && pending == 3 && p->level[31] == 100);
+    assert(history[0] == 0xf0 && !memcmp(history + 1, payload, PAYLOAD));
+
+    for (int i = 0; i < PARAMETERS + CONTROLS + 1; ++i)
+    {
+        assert(!memcmp(history + 1 + PAYLOAD + 3 * i, messages + 4 * i + 1, 3));
+    }
+
+    assert(!player_set_model(p, SYNTH_MODEL_SD90) && model == SYNTH_MODEL_SD90 && frames > 0 && !queued);
+    assert(history_size == history_limit && pending == 3 && p->level[31] == 100);
+
+    free(midi);
+    free(history);
+    history = NULL;
+    assert(!player_pump(p) && !pending);
+    player_stop(p);
+}
+
+static void test_split_mute(Player *p, const char *path)
+{
+    /* After the closing F7, a new escape carries a complete channel
+     * message. The muted B16 must stay silent when this Note On arrives. */
+    const uint8_t midi[] = {
+        'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+        'M', 'T', 'r', 'k', 0, 0, 0, 34,
+        0, 0x9f, 60, 70, 0, 0xff, 0x21, 1, 1, 0, 0x9f, 61, 90,
+        0, 0xf0, 2, 0x7e, 0x7f, 96, 0xf7, 3, 9, 1, 0xf7,
+        0, 0xf7, 3, 0x9f, 62, 100, 96, 0xff, 0x2f, 0,
+    };
+    save(path, midi, sizeof(midi));
+    assert(!player_set_model(p, SYNTH_MODEL_SD90) && !player_load(p, path));
+
+    for (int pass = 0; pass < 3; ++pass)
+    {
+        /* Repeat after a seek inside the packet, then cancel B's mute
+         * before the last fragment. A's mute always takes effect at once. */
+        int end = pass ? 11025 : 22050;
+        assert(!player_set_muted(p, 0) && !player_seek(p, pass ? 1102500 : 0));
+        assert(!player_play(p) && !player_pump(p) && p->level[15] && p->level[31]);
+        assert(!player_set_muted(p, UINT32_C(0x80008000)) && !p->level[15] && !p->level[31]);
+        assert(sent_at(0, "\xbf\x78\0", 3) == frames && sent_at(1, "\xbf\x78\0", 3) < 0);
+
+        if (pass == 2)
+        {
+            assert(!player_set_muted(p, UINT32_C(0x8000)));
+        }
+
+        int next = writes;
+        drain(p, 128);
+        assert(wire[next].frame == end && !memcmp(wire[next].data, "\x09\x01\xf7", 3));
+        assert(sent_at(1, "\xbf\x78\0", 3) == (pass == 2 ? -1 : end));
+        assert(sent_at(1, "\x9f\x3e\x64", 3) == (pass == 2 ? end : -1));
+    }
+
+    assert(!player_set_muted(p, 0));
+    player_stop(p);
+}
+
+static void test_split_reset(Player *p, const char *path)
+{
+    /* The earlier GM2 reset is superseded by a fragmented GM1 reset on B.
+     * An interleaved program change on A must not break B's SysEx. */
+    const uint8_t midi[] = {
+        'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+        'M', 'T', 'r', 'k', 0, 0, 0, 70,
+        0, 0x9f, 60, 70,
+        0, 0xf0, 2, 0x7e, 0x7f, 0, 0xf7, 3, 9, 3, 0xf7,
+        0, 0x9f, 61, 80,
+        0, 0xf0, 7, 0x7f, 0x7f, 4, 1, 0, 64, 0xf7,
+        0, 0xff, 0x21, 1, 1, 0, 0x9f, 62, 90,
+        24, 0xf0, 2, 0x7e, 0x7f,
+        0, 0xff, 0x21, 1, 0, 0, 0xcf, 33, 0, 0xff, 0x21, 1, 1,
+        24, 0xf7, 3, 9, 1, 0xf7,
+        0, 0x9f, 63, 110, 48, 0xff, 0x2f, 0,
+    };
+    save(path, midi, sizeof(midi));
+    assert(!player_set_model(p, SYNTH_MODEL_SD90) && !player_load(p, path) && !player_play(p));
+    drain(p, 128);
+    assert(sent_at(1, "\xf0\x7e\x7f", 3) == 5513 && sent_at(1, "\x09\x01\xf7", 3) == 11025);
+
+    /* One byte clears per simulated PCM read. Drain the earlier 8-byte
+     * packet first, and the 6-byte reset only once its last fragment lands. */
+    queue_midi = true;
+    assert(!player_seek(p, 1653750) && !player_play(p));
+    queue_midi = false;
+    assert(writes == 4 && sent_at(0, "\xf0\x7f\x7f\x04\x01\0\x40\xf7", 8) == 0);
+    assert(sent_at(1, "\xf0\x7e\x7f", 3) == 8 * 512 && sent_at(1, "\x09\x01\xf7", 3) == 8 * 512);
+    assert(sent_at(1, "\x9f\x3f\x6e", 3) == 14 * 512 + 2205 && pending == 3);
+    assert(!p->level[15] && p->level[31] == 110 && p->position == 1653750);
+    assert(!player_pump(p) && !pending);
+
+    /* At the final fragment's exact time, recover the held notes before
+     * starting the unfinished SysEx. A note between F0 and F7 cancels it. */
+    assert(!player_seek(p, 1102500) && p->level[15] == 80 && p->level[31] == 90);
+    int prefix = writes - 1;
+    assert(wire[prefix].port == 1 && wire[prefix].length == 3 && !memcmp(wire[prefix].data, "\xf0\x7e\x7f", 3));
+    assert(!player_pump(p) && wire[prefix + 1].port == 1 && sent_at(1, "\x09\x01\xf7", 3) == 2205);
+    player_stop(p);
+    assert(!player_set_model(p, SYNTH_MODEL_SC55));
+}
+
+static void test_seek_resets(Player *p, const char *path)
+{
+    /* SC-88Pro double module mode makes GS Reset local to its port. */
+    uint8_t gs[] = {
+        'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+        'M', 'T', 'r', 'k', 0, 0, 0, 47,
+        0, 0xf0, 10, 0x41, 0x10, 0x42, 0x12, 0, 0, 0x7f, 1, 0, 0xf7,
+        0, 0x9f, 60, 70,
+        0, 0xff, 0x21, 1, 1, 0, 0x9f, 61, 80,
+        0, 0xf0, 10, 0x41, 0x10, 0x42, 0x12, 0x40, 0, 0x7f, 0, 0x41, 0xf7,
+        0, 0x9f, 62, 90, 96, 0xff, 0x2f, 0,
+    };
+    save(path, gs, sizeof(gs));
+    assert(!player_set_model(p, SYNTH_MODEL_SC88PRO) && !player_load(p, path));
+    assert(!player_seek(p, MIDI_SECOND / 4) && !player_play(p));
+    assert(frames == 3200 && wire[1].frame == 1600 && p->position == MIDI_SECOND / 4);
+    assert(sent_at(0, "\x9f\x3c\x46", 3) == 3200 && sent_at(1, "\x9f\x3d\x50", 3) < 0 && sent_at(1, "\x9f\x3e\x5a", 3) == 3200);
+
+    /* A mode command for another device leaves single module mode active.
+     * The subsequent GS Reset then discards pre-reset notes on both ports. */
+    gs[22 + 4] = 0x11;
+    save(path, gs, sizeof(gs));
+    assert(!player_load(p, path) && !player_seek(p, MIDI_SECOND / 4) && !player_play(p));
+    assert(frames == 1600 && !p->level[15] && p->level[31] == 90);
+
+    /* The SD-90 applies GM2 to both banks. Several superseded resets cost
+     * a single 50 ms recovery interval after the MIDI receiver drains. */
+    const uint8_t gm[] = {
+        'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+        'M', 'T', 'r', 'k', 0, 0, 0, 55,
+        0, 0x9f, 60, 70,
+        0, 0xff, 0x21, 1, 1, 0, 0x9f, 61, 80,
+        48, 0xf0, 5, 0x7e, 0x7f, 9, 1, 0xf7,
+        0, 0xf0, 5, 0x7e, 0x7f, 9, 3, 0xf7,
+        0, 0xf0, 5, 0x7e, 0x7f, 9, 3, 0xf7,
+        0, 0xf0, 7, 0x7f, 0x7f, 4, 1, 0, 64, 0xf7,
+        0, 0x9f, 62, 90, 48, 0xff, 0x2f, 0,
+    };
+    save(path, gm, sizeof(gm));
+    assert(!player_load(p, path) && !player_set_model(p, SYNTH_MODEL_SD90));
+    assert(!player_seek(p, 1102500) && !player_play(p) && !frames && writes == 2);
+    assert(!player_pump(p) && writes == 7 && wire[6].frame == 0); // Resets at the target belong to normal playback.
+    pending = 3;
+    assert(!player_seek(p, 1653750) && writes == 3 && frames == 3 * 512 + 2205);
+    assert(sent_at(1, "\xf0\x7e\x7f\x09\x03\xf7", 6) == 3 * 512 && sent_at(1, "\xf0\x7f\x7f\x04\x01\0\x40\xf7", 8) == frames);
+    assert(!p->level[15] && p->level[31] == 90 && sent_at(1, "\x9f\x3e\x5a", 3) == frames);
+    assert(!queued && p->position == 1653750);
+
+    /* A short read during recovery cannot be reported as a valid seek. */
+    fail_read = 1;
+    assert(player_seek(p, 1653750) && p->state == STOPPED && !synth_open && !audio_open);
+    fail_read = 0;
+}
+
+static void test_sd90_timing(Player *p, const char *path)
+{
+    /* At 96 PPQN each tick occupies 229.6875 SD-90 frames. Rounding each
+     * delta would drift by 30 frames within the very first quarter note. */
+    uint8_t midi[22 + 96 * 4 + 4] = {
+        'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+        'M', 'T', 'r', 'k', 0, 0, 1, 0x84,
+    };
+
+    for (int i = 0; i < 96; ++i)
+    {
+        memcpy(midi + 22 + i * 4, "\x01\x91\x3c\x64", 4);
+    }
+
+    memcpy(midi + sizeof(midi) - 4, "\0\xff\x2f\0", 4);
+    save(path, midi, sizeof(midi));
+    assert(!player_set_model(p, SYNTH_MODEL_SD90) && !player_load(p, path) && p->duration == 2205000);
+
+    for (int speed = 100; speed <= 150; speed += 50)
+    {
+        p->speed = speed;
+        assert(!player_play(p));
+        drain(p, 128);
+        int quarter = speed == 100 ? 22050 : 14700;
+        assert(p->state == FINISHED && frames == quarter + 22050 && writes == 96 + 32);
+
+        for (int tick = 1; tick <= 96; ++tick)
+        {
+            assert(wire[tick - 1].frame == (quarter * tick + 95) / 96);
+        }
+    }
+
+    p->speed = 100;
+    assert(!player_seek(p, 1102500) && !player_play(p));
+    assert(writes == 1 && !player_pump(p)); // One recovered note, then the event exactly at the seek point.
+    assert(wire[1].frame == 0 && wire[2].frame == 230);
+
+    /* 22050 PPQN at 120 BPM makes each tick exactly one SD-90 frame.
+     * Switch ports either side of the 512-frame callback boundary. */
+    const uint8_t boundary[] = {
+        'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0x56, 0x22,
+        'M', 'T', 'r', 'k', 0, 0, 0, 27,
+        0x83, 0x7f, 0x91, 60, 100,
+        1, 0xff, 0x21, 1, 1, 0, 0x91, 61, 100,
+        1, 0xff, 0x21, 1, 0, 0, 0x91, 62, 100,
+        0, 0xff, 0x2f, 0,
+    };
+    save(path, boundary, sizeof(boundary));
+    assert(!player_load(p, path) && !player_play(p) && !player_pump(p));
+    assert(sent_at(0, "\x91\x3c\x64", 3) == 511 && sent_at(1, "\x91\x3d\x64", 3) == 512 && sent_at(0, "\x91\x3e\x64", 3) == 513);
+
+    /* The event on the very last tick lies at frame 735 or 735.00147.
+     * It must be sent before release and never before its first eligible frame. */
+    uint8_t final_tick[] = {
+        'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+        'M', 'T', 'r', 'k', 0, 0, 0, 15,
+        0, 0xff, 0x51, 3, 7, 0xa1, 0x20,
+        16, 0x91, 60, 100, 0, 0xff, 0x2f, 0,
+    };
+
+    for (int extra = 0; extra <= 1; ++extra)
+    {
+        final_tick[22 + 6] = 0x20 + extra;
+        save(path, final_tick, sizeof(final_tick));
+        assert(!player_load(p, path));
+
+        for (int speed = 100; speed <= 150; speed += 50)
+        {
+            int expected = (speed == 100 ? 735 : 490) + extra;
+            p->speed = speed;
+            assert(!player_play(p));
+            drain(p, 128);
+            assert(note_on == expected && wire[1].frame == expected && frames == expected + 22050);
+            assert(p->state == FINISHED && p->position == p->duration);
+        }
+    }
+
+    p->speed = 100;
+    player_stop(p);
+    assert(!player_set_model(p, SYNTH_MODEL_SC55));
 }
 
 static void put32(uint8_t *dst, uint32_t value)
@@ -457,6 +958,11 @@ static void test_stream(Player *p, const char *path)
     assert(!truncate(path, 44 + bytes));
     assert(!player_load(p, path) && !player_play(p) && !player_pump(p));
     assert(output_rate == 8000 && queued == 2 * 512 * 4);
+
+    /* Selecting the synth for the next MIDI track leaves live PCM alone. */
+    assert(!player_set_model(p, SYNTH_MODEL_SD90) && p->model == SYNTH_MODEL_SD90);
+    assert(audio_open && !synth_open && player_rate(p) == 8000 && p->state == PLAYING && p->position == 102400 && queued == 4096);
+    assert(!player_set_model(p, SYNTH_MODEL_SC55));
 }
 
 static void test_flac(Player *p)
@@ -466,7 +972,7 @@ static void test_flac(Player *p)
     assert(fd >= 0 && !close(fd));
     save_flac(path);
     p->volume = p->speed = 100;
-    busy = 1;
+    synth_open_error = EBUSY;
     assert(!player_load(p, path) && !p->score && !synth_open);
     assert(p->duration == 3101 * 100 && player_rate(p) == 44100);
     assert(!player_play(p) && !player_pump(p) && output_rate == 44100);
@@ -537,7 +1043,7 @@ static void test_flac(Player *p)
     queued = 0;
     assert(player_pump(p) && p->state == STOPPED && !audio_open);
 
-    busy = 0;
+    synth_open_error = 0;
     assert(!unlink(path));
 }
 
@@ -551,7 +1057,7 @@ static void test_wav(Player *p)
     /* Switch from MIDI while the synth is busy. WAV must release it and
      * use the source sample rate. There is no MIDI release tail. */
     assert(!player_play(p) && synth_open);
-    busy = 1;
+    synth_open_error = EBUSY;
     assert(!player_load(p, path) && !p->score && !synth_open);
     p->volume = 50;
     assert(!player_play(p) && output_rate == 44100);
@@ -591,7 +1097,7 @@ static void test_wav(Player *p)
     p->speed = 100;
     test_wav_samples(p, path);
     test_stream(p, path);
-    busy = 0;
+    synth_open_error = 0;
     assert(!unlink(path));
 }
 
@@ -616,9 +1122,18 @@ int main(void)
     assert(p.format == 0 && p.tracks == 1 && p.division == 96);
     assert(p.state == STOPPED && !synth_open && !audio_open);
 
-    busy = 1;
+    synth_open_error = ENOENT;
+    for (uint32_t i = 0; i < SYNTH_MODEL_COUNT; ++i)
+    {
+        assert(!player_set_model(&p, i));
+        const char *error = player_play(&p);
+        assert(error && strstr(error, synth_paths[i]) && p.state == STOPPED && !synth_open && !audio_open);
+    }
+
+    assert(!player_set_model(&p, SYNTH_MODEL_SC55));
+    synth_open_error = EBUSY;
     assert(player_play(&p) && p.state == STOPPED && !audio_open);
-    busy = 0;
+    synth_open_error = 0;
 
     fail_config = SYNTH;
     assert(player_play(&p) && !synth_open && !audio_open);
@@ -627,6 +1142,8 @@ int main(void)
     assert(player_play(&p) && !synth_open && !audio_open);
     fail_config = 0;
 
+    assert(!player_play(&p) && !player_pump(&p) && peak == 2000);
+    player_stop(&p);
     p.volume = 50;
     assert(!player_play(&p) && p.state == PLAYING);
     drain(&p, 1);
@@ -815,6 +1332,12 @@ int main(void)
 
     test_wav(&p);
     test_flac(&p);
+    test_ports(&p, name);
+    test_large_history(&p, name);
+    test_split_mute(&p, name);
+    test_split_reset(&p, name);
+    test_seek_resets(&p, name);
+    test_sd90_timing(&p, name);
     assert(!player_load(&p, name) && !player_play(&p) && synth_open);
     player_destroy(&p);
     assert(unlink(name) == 0);

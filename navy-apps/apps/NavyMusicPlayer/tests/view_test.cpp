@@ -203,9 +203,63 @@ static void check_display(int w, int h, int scale)
     draw();
     assert(key(SDLK_C) && !s.player.muted_channels);
 
+    /* The device changes on mouse release. The meter selector
+     * changes only the visible bank, including before a file is loaded. */
+    const int device_x = right - 150, port_x = right - 124;
+    move(device_x, 14);
+    assert(draw() && view.cursor() == FRAMEBUFFER_CURSOR_HAND);
+    assert(button(SDL_MOUSEBUTTONDOWN, device_x, 14) && draw());
+    assert(button(SDL_MOUSEBUTTONUP, 0, 0) && s.player.model == SYNTH_MODEL_SC55);
+    draw();
+    assert(click(device_x, 14) && s.player.model == SYNTH_MODEL_SC88PRO);
+    assert(draw() < display.size() / 2);
+    move(0, 0);
+    draw();
+    auto bank_a = display;
+    s.player.level[31] = 127;
+    assert(!draw());
+    assert(click(port_x, 41) && draw() && display != bank_a);
+    move(0, 0);
+    draw();
+    s.player.level[31] = 0;
+    assert(draw() == (size_t)(w * scale * 20));
+    assert(display != bank_a); // The bank label must still distinguish two silent ports.
+    assert(key(SDLK_B) && draw() && display == bank_a);
+    assert(click(right - 143, 58) && s.player.muted_channels == 1);
+    assert(key(SDLK_B) && click(right - 143, 58) && s.player.muted_channels == 0x00010001u);
+    draw();
+    assert(click(right - 22, 58, SDL_BUTTON_RIGHT) && s.player.muted_channels == 0x7fffffffu);
+    draw();
+    assert(click(right - 22, 58, SDL_BUTTON_RIGHT) && !s.player.muted_channels);
+    assert(click(right - 22, 58) && s.player.muted_channels == 0x80000000u);
+    draw();
+    assert(click(right - 24, 41) && !s.player.muted_channels);
+    assert(key(SDLK_D) && s.player.model == SYNTH_MODEL_SD90);
+    draw();
+
+    /* Returning to the SC-55 selects port A. Solo affects only its 16
+     * channels, preserving saved port B mutes until an explicit reset. */
+    assert(click(right - 22, 58) && s.player.muted_channels == 0x80000000u);
+    assert(click(device_x, 14) && s.player.model == SYNTH_MODEL_SC55);
+    assert(key(SDLK_B) && click(right - 143, 58) && s.player.muted_channels == 0x80000001u);
+    assert(click(right - 143, 58, SDL_BUTTON_RIGHT) && s.player.muted_channels == 0x8000fffeu);
+    assert(click(right - 143, 58, SDL_BUTTON_RIGHT) && s.player.muted_channels == 0x80000000u);
+    assert(click(port_x, 41) && !s.player.muted_channels);
+    draw();
+
+    /* A direct selection skips intermediate devices. Changing between
+     * two idle dual-port models affects only the title bar. */
+    move(0, 0);
+    assert(key(SDLK_3) && s.player.model == SYNTH_MODEL_SD90);
+    draw();
+    assert(key(SDLK_2) && s.player.model == SYNTH_MODEL_SC88PRO);
+    assert(draw() == (size_t)(w * scale * 28));
+    assert(key(SDLK_1) && s.player.model == SYNTH_MODEL_SC55);
+    draw();
+
     assert(click(142, 110) && s.mode == REPEAT_ONE);
     assert(click(142, 110) && s.mode == REPEAT_ALL);
-    assert(click(179, 110) && s.player.volume == 75);
+    assert(click(179, 110) && s.player.volume == 95);
     assert(click(right - 26, 110) && s.player.speed == 110);
     draw();
 
@@ -213,8 +267,9 @@ static void check_display(int w, int h, int scale)
     draw();
     move(0, 0);
     draw();
+    assert(click(device_x, 14) && key(SDLK_D) && s.player.model == SYNTH_MODEL_SC55);
     assert(click(right - 22, 58) && !s.player.muted_channels);
-    assert(click(179, 110) && s.player.volume == 75);
+    assert(click(179, 110) && s.player.volume == 95);
     assert(draw() == 0);
     assert(click(right - 66, 14) && !s.help);
     draw();
@@ -592,6 +647,7 @@ static void check_display(int w, int h, int scale)
     assert(!unlink(path));
     assert(!s.player.score && s.player.duration);
     s.error = nullptr;
+    assert(key(SDLK_D) && key(SDLK_B) && s.player.model == SYNTH_MODEL_SC88PRO);
     move(right - 95, 42);
     assert(draw() && view.cursor() == FRAMEBUFFER_CURSOR_ARROW);
     assert(click(right - 95, 42) && click(right - 143, 58));

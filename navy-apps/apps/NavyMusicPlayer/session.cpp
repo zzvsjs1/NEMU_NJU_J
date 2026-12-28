@@ -404,6 +404,42 @@ bool Session::key(int symbol, int rows)
         break;
     }
 
+    case SDLK_1:
+    case SDLK_2:
+    case SDLK_3:
+    case SDLK_D:
+    {
+        /* The top-row digits follow the model IDs in miniSDL. Selecting
+         * one directly avoids starting any intermediate synth. */
+        uint32_t model = symbol == SDLK_D ? (player.model + 1) % SYNTH_MODEL_COUNT : (uint32_t)(symbol - SDLK_1);
+        bool was_playing = player.state == PLAYING;
+        error = player_set_model(&player, model);
+
+        if (meter_base >= player_channels(&player))
+        {
+            meter_base = 0;
+        }
+
+        /* A model change during the release tail can finish the track
+         * here, before pump() gets a chance to apply the repeat mode. */
+        if (!error && was_playing && player.state == FINISHED)
+        {
+            advance(1, true);
+        }
+
+        break;
+    }
+
+    case SDLK_B:
+    {
+        if (!player.pcm && player_channels(&player) > MIDI_CHANNEL_COUNT)
+        {
+            meter_base = meter_base ? 0 : MIDI_CHANNEL_COUNT;
+        }
+
+        break;
+    }
+
     case SDLK_C:
     {
         if (!player.pcm)

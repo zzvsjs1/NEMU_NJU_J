@@ -52,12 +52,13 @@ AM_DEVREG(26, TIMER_REALTIME, RD, uint64_t us);
 #endif
 
 #if defined(__PLATFORM_NEMU)
-// A positive rate opens a fresh synthesiser. Zero releases it. MIDI writes
-// and signed 16-bit stereo PCM reads return the byte count completed in bytes.
-AM_DEVREG(27, SC55_CTRL, WR, uint32_t sample_rate; bool ok);
-AM_DEVREG(28, SC55_MIDI, WR, const void *data; size_t bytes);
-AM_DEVREG(29, SC55_RENDER, WR, void *data; size_t bytes);
-AM_DEVREG(30, SC55_STATUS, RD, bool ok; uint32_t pending);
+// Each model owns its own receiver and sample clock. A positive rate
+// opens that model. Zero releases it. STATUS takes the same model selector
+// and returns the pending byte count without advancing either MIDI input.
+AM_DEVREG(27, SYNTH_CTRL, WR, uint32_t model; uint32_t sample_rate; bool ok);
+AM_DEVREG(28, SYNTH_MIDI, WR, uint32_t model; const void *data; size_t bytes; bool port_b);
+AM_DEVREG(29, SYNTH_RENDER, WR, uint32_t model; void *data; size_t bytes);
+AM_DEVREG(30, SYNTH_STATUS, WR, uint32_t model; bool ok; uint32_t pending);
 #endif
 
 // Input

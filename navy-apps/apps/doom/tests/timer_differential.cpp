@@ -8,7 +8,7 @@
 #include <memory>
 #include <random>
 
-// The reference object is compiled from the pinned backend with only its
+// The reference object is compiled from the upstream backend with only its
 // public symbols renamed, so both implementations see the same bus operations.
 extern decltype(TIMER_Init) Reference_Init;
 extern decltype(TIMER_Reset) Reference_Reset;

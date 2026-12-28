@@ -20,6 +20,7 @@ class View : private Canvas
     {
         Empty,
         TitleBar,
+        Device,
         Transport,
         FolderBar,
         ChannelHeading,
@@ -100,7 +101,8 @@ class View : private Canvas
         PlayMode mode;
         int selected, offset, volume, speed, fill;
         unsigned seconds;
-        uint16_t muted;
+        uint32_t model, muted;
+        int channels, meter_base;
         uint8_t bars[MIDI_CHANNEL_COUNT];
         bool help, pcm;
         const char *error;
@@ -120,12 +122,12 @@ class View : private Canvas
         int x, y, width, height;
     };
 
-    Button buttons[16];
+    Button buttons[18];
     int count = 0;
 
     void target(Area area, int key, int x, int y, int width, int height);
 
-    void header(bool help);
+    void header(const Frame &f);
     void track(const Session &s);
     void meters(const Frame &f, bool all);
     void output_levels(const Player &p, const Frame &f, bool all);

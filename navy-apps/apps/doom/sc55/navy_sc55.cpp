@@ -19,7 +19,7 @@
 #define NAVY_SC55_ROM_DIR "/share/games/doom/sc55"
 #endif
 
-// The setup script extracts this function from the pinned backend's rom_io.cpp.
+// The setup script extracts this function from the backend's rom_io.cpp.
 void unscramble(const uint8_t *source, uint8_t *destination, int length);
 
 namespace

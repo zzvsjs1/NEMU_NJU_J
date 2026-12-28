@@ -28,7 +28,7 @@ LDFLAGS := -g $(LDFLAGS)
 OBJS = $(SRCS:%.c=$(OBJ_DIR)/%.o) $(CXXSRC:%.cc=$(OBJ_DIR)/%.o)
 
 ifeq ($(CONFIG_DEVICE)$(CONFIG_TARGET_AM),y)
-include $(NEMU_HOME)/scripts/sc55.mk
+include $(NEMU_HOME)/scripts/synth.mk
 endif
 
 COMPILE_COMMANDS_SCRIPT ?= $(abspath $(NEMU_HOME)/../scripts/update_compile_commands.py)

@@ -77,36 +77,48 @@ enum
 #define NEMU_VGACTL_CAPTURE_CMD_COPY 1u
 
 #define AUDIO_ADDR (DEVICE_BASE + 0x0000200)
-#define SC55_ADDR (MMIO_BASE + 0x0000240)
 #define DISK_ADDR (DEVICE_BASE + 0x0000300)
 #define FB_ADDR (MMIO_BASE + 0x1000000)
 
-/* OPEN takes the sample rate in ARG. MIDI and RENDER take a byte count in ARG
- * and a block-aligned guest physical address in DMA. RENDER writes complete
- * stereo frames. Writing CMD completes the operation before OK can be read. */
+/* Each synthesiser has a separate MMIO bank, even on x86. The first
+ * bank retains the original SC-55 address, register layout and commands. */
 enum
 {
-    NEMU_SC55_DMA = 0,
-    NEMU_SC55_ARG = 4,
-    NEMU_SC55_CMD = 8,
-    NEMU_SC55_OK = 12,
-    NEMU_SC55_MMIO_SIZE = 16,
+    NEMU_SYNTH_SC55,
+    NEMU_SYNTH_SC88PRO,
+    NEMU_SYNTH_SD90,
+    NEMU_SYNTH_COUNT
+};
+
+#define NEMU_SYNTH_ADDR(model) (MMIO_BASE + 0x240u + (model) * NEMU_SYNTH_MMIO_SIZE)
+
+/* OPEN takes the sample rate in ARG. Both MIDI inputs and RENDER take a
+ * byte count in ARG and a block-aligned guest physical address in DMA.
+ * RENDER writes complete stereo frames. CMD completes before OK is read. */
+enum
+{
+    NEMU_SYNTH_DMA = 0,
+    NEMU_SYNTH_ARG = 4,
+    NEMU_SYNTH_CMD = 8,
+    NEMU_SYNTH_OK = 12,
+    NEMU_SYNTH_MMIO_SIZE = 16,
 };
 
 enum
 {
-    NEMU_SC55_OPEN = 1,
-    NEMU_SC55_CLOSE = 2,
-    NEMU_SC55_MIDI = 3,
-    NEMU_SC55_RENDER = 4,
-    NEMU_SC55_STATUS = 5, /* Returns outstanding MIDI bytes in NEMU_SC55_ARG. */
+    NEMU_SYNTH_OPEN = 1,
+    NEMU_SYNTH_CLOSE = 2,
+    NEMU_SYNTH_MIDI = 3, /* Port A */
+    NEMU_SYNTH_RENDER = 4,
+    NEMU_SYNTH_STATUS = 5, /* Returns outstanding bytes across both ports in ARG. */
+    NEMU_SYNTH_MIDI_B = 8,
 };
 
 enum
 {
-    NEMU_SC55_FRAME_BYTES = 4, /* signed 16-bit stereo */
-    NEMU_SC55_BLOCK_BYTES = 4096,
-    NEMU_SC55_MIN_RATE = 8000, /* At most 128 ms of firmware time per DMA block. */
+    NEMU_SYNTH_FRAME_BYTES = 4, /* signed 16-bit stereo */
+    NEMU_SYNTH_BLOCK_BYTES = 4096,
+    NEMU_SYNTH_MIN_RATE = 8000, /* At most 128 ms of firmware time per DMA block. */
 };
 
 #define NEMU_MAX_SCREEN_W 1024

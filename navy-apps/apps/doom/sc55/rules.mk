@@ -9,7 +9,7 @@ SRCS += sc55/navy_engine.cpp sc55/generated/pcm.cpp sc55/generated/unscramble.cp
 $(CURDIR)/build/$(ISA)-cxx/sc55/%.o: private CXXFLAGS += -iquote sc55 -iquote $(SC55_BACKEND)
 $(addprefix $(CURDIR)/build/$(ISA)-cxx/sc55/,navy_engine.o generated/pcm.o): private CXXFLAGS += -O3
 
-# Generate the Navy adaptations from the pinned backend. Consumers of the
+# Generate the Navy adaptations from the selected backend. Consumers of the
 # timer must compile against the same extended layout, including test oracles.
 SC55_TIMER_HEADER := sc55/generated/mcu_timer.h
 SC55_TIMER_SOURCE := sc55/generated/mcu_timer.cpp
@@ -32,5 +32,9 @@ $(SC55_TIMER_SOURCE): $(SC55_BACKEND)/mcu_timer.cpp
 	@set -e; tmp=$$(mktemp "$@.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; cp "$<" "$$tmp"; mv -f "$$tmp" "$@"
 
 include sc55/h8_rules.mk
+
+# Check a prospective upstream revision in the setup script's staging area.
+.PHONY: sc55-prepare
+sc55-prepare: $(SC55_ENGINE_INPUTS) $(SC55_H8_INPUTS) sc55/generated/pcm.cpp
 
 $(CURDIR)/build/$(ISA)-cxx/sc55/navy_engine.o: $(SC55_ENGINE_INPUTS) $(SC55_H8_INPUTS)

@@ -3,6 +3,9 @@
 #include "fs_internal.h"
 
 #include <stddef.h>
+#if defined(__PLATFORM_NEMU)
+#include <sys/synth.h>
+#endif
 
 /* Special devices receive the current byte offset. Stream devices ignore it. */
 typedef size_t (*ReadFn)(void *buf, size_t offset, size_t len);
@@ -19,11 +22,33 @@ size_t audio_write(const void *buf, size_t offset, size_t len);
 size_t audio_read(void *buf, size_t offset, size_t len);
 int audio_ioctl(unsigned long request, void *argument);
 #if defined(__PLATFORM_NEMU)
-int sc55_acquire(int flags);
-void sc55_release(void);
-int sc55_ioctl(unsigned long request, void *argument);
-size_t sc55_read(void *buf, size_t offset, size_t len);
-size_t sc55_write(const void *buf, size_t offset, size_t len);
+int synth_acquire(uint32_t model, int flags);
+void synth_release(uint32_t model);
+int synth_ioctl(uint32_t model, unsigned long request, void *argument);
+size_t synth_read(uint32_t model, void *buf, size_t len);
+size_t synth_write(uint32_t model, const void *buf, size_t len);
+
+/* Bind the model to the device node. SpecialFile callbacks have no context
+ * argument, and a stream's byte offset carries no device information. */
+#define DEFINE_SYNTH_CALLBACKS(prefix, model)                                                                 \
+    static int prefix##_acquire(int flags) { return synth_acquire(model, flags); }                           \
+    static void prefix##_release(void) { synth_release(model); }                                              \
+    static int prefix##_ioctl(unsigned long request, void *arg) { return synth_ioctl(model, request, arg); }  \
+    static size_t prefix##_read(void *buf, size_t offset, size_t len)                                         \
+    {                                                                                                         \
+        (void)offset;                                                                                         \
+        return synth_read(model, buf, len);                                                                   \
+    }                                                                                                         \
+    static size_t prefix##_write(const void *buf, size_t offset, size_t len)                                  \
+    {                                                                                                         \
+        (void)offset;                                                                                         \
+        return synth_write(model, buf, len);                                                                  \
+    }
+
+DEFINE_SYNTH_CALLBACKS(sc55, SYNTH_MODEL_SC55)
+DEFINE_SYNTH_CALLBACKS(sc88pro, SYNTH_MODEL_SC88PRO)
+DEFINE_SYNTH_CALLBACKS(sd90, SYNTH_MODEL_SD90)
+#undef DEFINE_SYNTH_CALLBACKS
 #endif
 
 typedef struct
@@ -66,6 +91,10 @@ enum
     /* Append new slots to preserve the inode numbers of existing devices. */
     FD_MOUSE,
     FD_SERIAL,
+#if defined(__PLATFORM_NEMU)
+    FD_SC88PRO,
+    FD_SD90,
+#endif
 };
 
 static int require_read_write(int flags)
@@ -83,7 +112,13 @@ static SpecialFile special_files[] = {
     [FD_SERIAL] = {.name = "/dev/serial", .permissions = 0222u, .write = serial_write},
     [FD_AUDIO] = {.name = "/dev/audio", .permissions = 0666u, .read = audio_read, .write = audio_write, .ioctl = audio_ioctl, .acquire = require_read_write},
 #if defined(__PLATFORM_NEMU)
-    [FD_SC55] = {.name = "/dev/sc55", .permissions = 0666u, .read = sc55_read, .write = sc55_write, .ioctl = sc55_ioctl, .acquire = sc55_acquire, .release = sc55_release},
+#define SYNTH_DEVICE(path, prefix)                                                                                       \
+    {.name = path, .permissions = 0666u, .read = prefix##_read, .write = prefix##_write, .ioctl = prefix##_ioctl,       \
+     .acquire = prefix##_acquire, .release = prefix##_release}
+    [FD_SC55] = SYNTH_DEVICE(SYNTH_PATH_SC55, sc55),
+    [FD_SC88PRO] = SYNTH_DEVICE(SYNTH_PATH_SC88PRO, sc88pro),
+    [FD_SD90] = SYNTH_DEVICE(SYNTH_PATH_SD90, sd90),
+#undef SYNTH_DEVICE
 #endif
 };
 

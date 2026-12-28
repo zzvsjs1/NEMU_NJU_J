@@ -1,4 +1,4 @@
-# The cached interpreter uses the same gated MCU and pinned opcode handlers.
+# The cached interpreter uses the same gated MCU and upstream opcode handlers.
 SC55_H8_INPUTS := sc55/generated/mcu_h8.cpp sc55/generated/h8_opcodes.cpp
 
 sc55/generated/mcu_h8.cpp: sc55/generated/mcu_gated.cpp sc55/h8_mcu.patch

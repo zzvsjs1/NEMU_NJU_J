@@ -12,7 +12,7 @@
 #include <sys/framebuffer.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
-#include <sys/sc55.h>
+#include <sys/synth.h>
 #include <sys/wait.h>
 #include <sys/yield.h>
 #include "syscall.h"
@@ -630,8 +630,9 @@ int ioctl(int fd, unsigned long request, ...)
     }
 
     case FRAMEBUFFER_SET_CURSOR:
-    case SC55_GET_PENDING:
-    case SC55_SET_SAMPLE_RATE:
+    case SYNTH_GET_PENDING:
+    case SYNTH_SET_PORT:
+    case SYNTH_SET_SAMPLE_RATE:
     {
         argument = (intptr_t)va_arg(args, uint32_t *);
         break;

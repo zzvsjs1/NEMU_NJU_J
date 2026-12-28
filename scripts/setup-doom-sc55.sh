@@ -12,10 +12,12 @@ case "${1:-}" in
 esac
 
 mode=$1
-doom=$(cd -- "$(dirname -- "$0")/../navy-apps/apps/doom" && pwd)
+scripts=$(cd -- "$(dirname -- "$0")" && pwd)
+source "$scripts/synth-source.sh"
+doom=$(cd -- "$scripts/../navy-apps/apps/doom" && pwd)
 sc55=$doom/sc55
 checkout=$sc55/upstream
-revision=02f6e3d7bad89af33514bd48211bb950f8ad0e6b
+remote=https://github.com/jcmoyer/Nuked-SC55.git
 
 work=$(mktemp -d -- "$sc55/.setup.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
@@ -31,50 +33,69 @@ if [[ ! -e $doom/repo ]]; then
   mv -T "$work/doomgeneric" "$doom/repo"
 fi
 
-if [[ ! -e $checkout ]]; then
-  git -c advice.detachedHead=false clone --depth 1 --branch 0.7.0 \
-    https://github.com/jcmoyer/Nuked-SC55.git "$work/upstream"
-
-  [[ $(git -C "$work/upstream" rev-parse HEAD) == "$revision" ]] || { echo 'Unexpected Nuked-SC55 release commit' >&2; exit 1; }
-  mv -T "$work/upstream" "$checkout"
+# The old release was a shallow, detached clone with a tag-only refspec.
+# Preserve the entire checkout, including any local test artefacts.
+dir=$checkout
+if [[ ! -e $checkout && ! -L $checkout ]]; then
+  dir=$work/upstream
+elif [[ ! -L $checkout && -d $checkout/.git &&
+        $(git -C "$checkout" rev-parse HEAD) == 02f6e3d7bad89af33514bd48211bb950f8ad0e6b &&
+        $(git -C "$checkout" config --get remote.origin.fetch) == '+refs/tags/0.7.0:refs/tags/0.7.0' ]]; then
+  if ! git -C "$checkout" diff --quiet HEAD ||
+     [[ -n $(git -C "$checkout" ls-files --others -- src/backend) ]]; then
+    echo "Local changes in $checkout. Preserve them before updating." >&2
+    exit 1
+  fi
+  dir=$work/upstream
 fi
 
-if [[ ! -d $checkout/.git || $(git -C "$checkout" rev-parse HEAD) != "$revision" ]]; then
-  echo "Expected Nuked-SC55 0.7.0 ($revision) in $checkout" >&2
-  exit 1
+# Check the exact incoming sources before replacing a working emulator.
+# The staged build uses the same strict patches as the NEMU build.
+check_sc55_sources() {
+  local repo=$1 revision=$2 backend=$work/src/backend generated=$work/sc55/generated
+  git -C "$repo" archive "$revision" src/backend | tar -x -C "$work"
+  mkdir -p "$generated"
+  ln -s "$sc55"/{rules.mk,h8_rules.mk,*.patch} "$work/sc55/"
+
+  sed 's|^#include "lcd.h"$|#include "headless_lcd.h" // Navy Doom adaptation (2026-11-28): use the headless LCD interface.|' \
+    "$backend/mcu.cpp" > "$generated/mcu.cpp"
+
+  # The rest of rom_io.cpp relies on the desktop file loader.
+  {
+    sed -n '1,/^ \*\//p' "$backend/rom_io.cpp"
+    echo '// Navy Doom adaptation (2026-11-28): extract unscramble() from rom_io.cpp for the guest build.'
+    echo '#include <cstdint>'
+    sed -n '/^void unscramble(/,/^}/p' "$backend/rom_io.cpp"
+  } > "$generated/unscramble.cpp"
+
+  if ! grep -q '^#include "headless_lcd.h"' "$generated/mcu.cpp" ||
+     ! grep -q '^void unscramble(' "$generated/unscramble.cpp"; then
+    echo "Nuked-SC55 $revision needs an updated headless adapter." >&2
+    exit 1
+  fi
+
+  awk '{printf "{\"%s\", SHA256_ToDigest(\"%s\")},\n", $2, $1}' "$sc55/SHA256SUMS" > "$generated/roms.inc"
+  make -s -C "$work" -f sc55/rules.mk SC55_BACKEND=src/backend sc55-prepare
+}
+
+update_synth_source "$dir" "$remote" check_sc55_sources
+
+if [[ $dir != "$checkout" ]]; then
+  if [[ -e $checkout ]]; then
+    mv -T "$checkout" "$sc55/upstream.0.7.0"
+    echo "Previous release preserved at $sc55/upstream.0.7.0"
+  fi
+  mv -T "$dir" "$checkout"
 fi
 
-if ! git -C "$checkout" diff --quiet HEAD -- src/backend ||
-   [[ -n $(git -C "$checkout" ls-files --others -- src/backend) ]]; then
-  echo "The cached chip sources in $checkout/src/backend have local changes" >&2
-  exit 1
-fi
-
-# The chip sources can run without the desktop LCD and filesystem frontends.
-# Reuse the pinned wave-ROM descrambler verbatim; its containing translation
-# unit also imports host-only directory and file loading code.
-backend=$checkout/src/backend
 mkdir -p "$sc55/generated"
-
-sed 's|^#include "lcd.h"$|#include "headless_lcd.h" // Navy Doom adaptation (2026-11-28): use the headless LCD interface.|' \
-  "$backend/mcu.cpp" > "$work/mcu.cpp"
-
-{
-  sed -n '1,/^ \*\//p' "$backend/rom_io.cpp"
-  echo '// Navy Doom adaptation (2026-11-28): extract unscramble() from rom_io.cpp for the guest build.'
-  echo '#include <cstdint>'
-  sed -n '/^void unscramble(/,/^}/p' "$backend/rom_io.cpp"
-} > "$work/unscramble.cpp"
-
-awk '{printf "{\"%s\", SHA256_ToDigest(\"%s\")},\n", $2, $1}' "$sc55/SHA256SUMS" > "$work/roms.inc"
-
 for name in mcu.cpp unscramble.cpp roms.inc; do
-  if ! cmp -s "$work/$name" "$sc55/generated/$name"; then
-    mv -fT "$work/$name" "$sc55/generated/$name"
+  if ! cmp -s "$work/sc55/generated/$name" "$sc55/generated/$name"; then
+    mv -fT "$work/sc55/generated/$name" "$sc55/generated/$name"
   fi
 done
 
-printf 'Nuked-SC55 0.7.0 source ready at %s\n' "$checkout"
+printf 'Nuked-SC55 %s source ready at %s\n' "$(git -C "$checkout" rev-parse HEAD)" "$checkout"
 [[ $mode != --source-only ]] || exit 0
 
 rom_input=$(realpath -e -- "$2")
