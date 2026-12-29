@@ -8,6 +8,8 @@
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stddef.h>
+#include <string.h>
+#include <arpa/inet.h>
 #include <sys/audio.h>
 #include <sys/framebuffer.h>
 #include <sys/ioctl.h>
@@ -16,6 +18,7 @@
 #include <sys/wait.h>
 #include <sys/yield.h>
 #include "syscall.h"
+#include "syscall_trap.h"
 #include "nanos_abi.h"
 
 #ifndef CLOCK_REALTIME
@@ -26,55 +29,9 @@
 #define CLOCK_MONOTONIC ((clockid_t)4)
 #endif
 
-// helper macros
-#define _concat(x, y) x##y
-#define concat(x, y) _concat(x, y)
-#define _args(n, list) concat(_arg, n) list
-#define _arg0(a0, ...) a0
-#define _arg1(a0, a1, ...) a1
-#define _arg2(a0, a1, a2, ...) a2
-#define _arg3(a0, a1, a2, a3, ...) a3
-#define _arg4(a0, a1, a2, a3, a4, ...) a4
-#define _arg5(a0, a1, a2, a3, a4, a5, ...) a5
-
-// extract an argument from the macro array
-#define SYSCALL _args(0, ARGS_ARRAY)
-#define GPR1 _args(1, ARGS_ARRAY)
-#define GPR2 _args(2, ARGS_ARRAY)
-#define GPR3 _args(3, ARGS_ARRAY)
-#define GPR4 _args(4, ARGS_ARRAY)
-#define GPRx _args(5, ARGS_ARRAY)
-
-// ISA-depedent definitions
-#if defined(__ISA_X86__)
-#define ARGS_ARRAY ("int $0x80", "eax", "ebx", "ecx", "edx", "eax")
-#elif defined(__ISA_MIPS32__)
-#define ARGS_ARRAY ("syscall", "v0", "a0", "a1", "a2", "v0")
-#elif defined(__riscv)
-#ifdef __riscv_e
-#define ARGS_ARRAY ("ecall", "a5", "a0", "a1", "a2", "a0")
-#else
-#define ARGS_ARRAY ("ecall", "a7", "a0", "a1", "a2", "a0")
-#endif
-#elif defined(__ISA_AM_NATIVE__)
-#define ARGS_ARRAY ("call *0x100000", "rdi", "rsi", "rdx", "rcx", "rax")
-#elif defined(__ISA_X86_64__)
-#define ARGS_ARRAY ("int $0x80", "rdi", "rsi", "rdx", "rcx", "rax")
-#elif defined(__ISA_LOONGARCH32R__)
-#define ARGS_ARRAY ("syscall 0", "a7", "a0", "a1", "a2", "a0")
-#else
-#error _syscall_ is not implemented
-#endif
-
 intptr_t _syscall_(intptr_t type, intptr_t a0, intptr_t a1, intptr_t a2)
 {
-    register intptr_t _gpr1 asm(GPR1) = type;
-    register intptr_t _gpr2 asm(GPR2) = a0;
-    register intptr_t _gpr3 asm(GPR3) = a1;
-    register intptr_t _gpr4 asm(GPR4) = a2;
-    register intptr_t ret asm(GPRx);
-    asm volatile(SYSCALL : "=r"(ret) : "r"(_gpr1), "r"(_gpr2), "r"(_gpr3), "r"(_gpr4) : "memory");
-    return ret;
+    return nanos_trap(type, a0, a1, a2);
 }
 
 /*
@@ -191,6 +148,73 @@ _READ_WRITE_RETURN_TYPE _read(int fd, void *buf, size_t count)
 int _close(int fd)
 {
     return syscall_result(_syscall_(SYS_close, (intptr_t)fd, (intptr_t)0, (intptr_t)0));
+}
+
+/*
+ * connect() passes the caller's address straight to Nanos-lite. Check each
+ * field used by the kernel so an ABI mismatch fails at compile time, before
+ * the kernel could interpret the port or address at the wrong offset.
+ */
+_Static_assert(AF_INET == NANOS_AF_INET && SOCK_STREAM == NANOS_SOCK_STREAM && SOCK_DGRAM == NANOS_SOCK_DGRAM, "socket ABI");
+_Static_assert(IPPROTO_TCP == NANOS_IPPROTO_TCP && IPPROTO_UDP == NANOS_IPPROTO_UDP, "IPv4 protocol ABI");
+_Static_assert(sizeof(struct sockaddr_in) == sizeof(NanosSockAddr4), "IPv4 socket address size");
+_Static_assert(offsetof(struct sockaddr_in, sin_family) == offsetof(NanosSockAddr4, family), "IPv4 family offset");
+_Static_assert(offsetof(struct sockaddr_in, sin_port) == offsetof(NanosSockAddr4, port), "IPv4 port offset");
+_Static_assert(offsetof(struct sockaddr_in, sin_addr) == offsetof(NanosSockAddr4, address), "IPv4 address offset");
+_Static_assert(sizeof(struct in_addr) == sizeof(uint32_t), "IPv4 address size");
+
+int socket(int domain, int type, int protocol)
+{
+    return syscall_result(_syscall_(SYS_socket, domain, type, protocol));
+}
+
+int connect(int fd, const struct sockaddr *address, socklen_t length)
+{
+    return syscall_result(_syscall_(SYS_connect, fd, (intptr_t)address, length));
+}
+
+/* The descriptor, buffer and length occupy all three argument registers.
+ * Reject unsupported flags here so the kernel never silently ignores them. */
+static ssize_t socket_transfer(int operation, int fd, const void *buffer, size_t length, int flags)
+{
+    if (flags != 0)
+    {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+
+    return syscall_result(_syscall_(operation, fd, (intptr_t)buffer, (intptr_t)length));
+}
+
+ssize_t send(int fd, const void *buffer, size_t length, int flags)
+{
+    return socket_transfer(SYS_send, fd, buffer, length, flags);
+}
+
+ssize_t recv(int fd, void *buffer, size_t length, int flags)
+{
+    return socket_transfer(SYS_recv, fd, buffer, length, flags);
+}
+
+int resolve_ipv4(const char *name, struct in_addr *address)
+{
+    if (name == NULL || address == NULL)
+    {
+        errno = EFAULT;
+        return -1;
+    }
+
+    /* Inspect one extra byte to distinguish a valid maximum-length name
+     * from an overlong one without scanning the entire input. */
+    const size_t length = strnlen(name, NANOS_DNS_NAME_MAX + 1);
+
+    if (length > NANOS_DNS_NAME_MAX)
+    {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+
+    return syscall_result(_syscall_(SYS_resolve_ipv4, (intptr_t)name, (intptr_t)length, (intptr_t)address));
 }
 
 off_t _lseek(int fd, off_t offset, int whence)

@@ -229,6 +229,93 @@ NEMU_SDCARD="$HOME/nemu-card.img" NEMU_SDCARD_MODE=rw \
   one byte. Guest applications with signed 32-bit file offsets have a lower
   seek limit, even on a 32 GiB card.
 
+## Ethernet on NEMU
+
+Native NEMU builds with `CONFIG_DEVICE` expose a raw Ethernet interface to AM.
+The controller uses the same MMIO page at `0xa0001000` on x86, MIPS32,
+RV32, RV32E and RV64. Set `NEMU_NET` when starting NEMU.
+
+| Setting | Behaviour |
+| --- | --- |
+| Unset, empty or `off` | The controller reports no device. |
+| `loopback` | Each frame returns unchanged. Read it before sending another. |
+| `slirp` | A user-mode IPv4 gateway handles frames. No TAP interface is needed. |
+
+The build uses `pkg-config` to detect libslirp 4.7 or later. On Ubuntu, install
+`pkg-config` and `libslirp-dev` and rebuild NEMU. Pass `NEMU_SLIRP=1` to Make
+to require the dependency or `NEMU_SLIRP=0` to omit it. Requesting `slirp` at
+runtime without a compiled backend stops NEMU with a diagnostic.
+
+The guest MAC is `02:00:00:00:02:0f`. The first DHCP lease is
+`10.0.2.15/24`, the gateway is `10.0.2.2` and the DNS proxy is `10.0.2.3`.
+No ports are forwarded. Host loopback services are inaccessible by default.
+Set `NEMU_NET_HOST_LOOPBACK=1` only for a trusted guest that needs to reach
+the host's loopback services through `10.0.2.2`. This setting applies to the
+whole slirp instance, including ports outside the test fixture.
+
+The [AM driver](../abstract-machine/am/src/platform/nemu/ioe/net.c) transfers
+14–1536 bytes per frame without an FCS. Check `AM_NET_STATUS` before each
+transfer. A short receive buffer leaves the frame pending. The gateway can
+transmit while receiving and queues up to eight frames in arrival order.
+Overflow drops the newest arrival. Loopback has one receive slot.
+
+### Verifying the network without starting an application
+
+Run these checks from the repository root with the relevant cross-compilers.
+RV32, RV64 and x86 exercise the interpreter and JIT. The MIPS32 and RV32E
+presets provide the interpreter. The [bare-metal tests](../am-kernels/tests/net-slirp/main.c)
+check device discovery, frame loopback and gateway ARP replies.
+
+```bash
+make -C nemu/tests/net test test-slirp
+for isa in riscv32 riscv64 x86 mips32 riscv32e; do
+    bash tools/check-net-loopback.sh "$isa" --slirp || exit 1
+    bash tools/check-net-stack.sh "$isa" || exit 1
+done
+```
+
+Omit `test-slirp` and `--slirp` from the device and bare-metal checks to
+test only the disabled and loopback modes.
+
+The [kernel check](../tools/check-net-stack.sh) builds a separate Nanos-lite
+image with two kernel threads and no user disk. It checks DHCP configuration,
+timers across foreground switches, DNS, UDP, TCP, descriptor reuse, page
+permissions and a real ten-second receive timeout. The script starts temporary
+DNS and echo servers on `127.0.0.1` and opts into host loopback only for its
+own emulator. The test resolver uses a private port after validating the
+DHCP-supplied DNS address. No public network service is used by the guest.
+
+### Running the Navy network client
+
+With the cross-compilers and the [RV64 C++ runtime](../navy-apps/runtime/cxx/README.md)
+ready, run the [end-to-end check](../tools/check-net-client.sh) from the repository root.
+
+```bash
+bash tools/check-net-client.sh all
+```
+
+Replace `all` with `riscv64`, `riscv32`, `x86`, `mips32` or `riscv32e` to
+check one target. The first three run the interpreter and JIT. The other two
+run the interpreter. Each of these eight combinations boots twice, loading
+`/bin/net-api` from a fresh FAT32 disk copy under the regular Nanos-lite kernel.
+
+The script checks the loader, serial output, host traffic and exit status.
+JIT runs must also report a positive machine-wide JIT instruction count.
+
+- With the network off, the client must report `ENETDOWN` and exit with
+  status 1 without sending data. Only this case expects one `HIT BAD TRAP`.
+- With the gateway enabled, the client connects to a temporary host loopback
+  port via `10.0.2.2`. It checks a binary UDP echo and three TCP connections.
+  Each connection checks 6144 bytes in both directions, reads to EOF and
+  verifies descriptor closure after the C++ owner is destroyed. Normal exit
+  must produce one `HIT GOOD TRAP`.
+
+See [Nanos-lite networking](../nanos-lite/README.md#ipv4-client-networking)
+for the optional lwIP dependency and Navy's C and C++23 client interfaces.
+`bash tools/prepare-net-client.sh riscv64` builds the emulator, kernel and
+private client disk without starting the guest. All five targets use the
+same C datagram test and C++23 TCP client.
+
 ## RISC-V memory map
 
 The [AM platform header](../abstract-machine/am/src/platform/nemu/include/nemu.h) defines
@@ -246,6 +333,7 @@ the guest addresses. On x86, some devices use port I/O instead.
 | SD-90 | `0xa0000260` |
 | Disk | `0xa0000300` |
 | Serial | `0xa00003f8` |
+| Ethernet registers and frame buffers | `0xa0001000`–`0xa0001fff` |
 | Framebuffer | `0xa1000000` |
 | Audio samples | `0xa1400000` |
 | SD card controller | `0xa3000000` |

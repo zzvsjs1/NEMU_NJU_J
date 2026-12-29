@@ -80,6 +80,44 @@ enum
 #define DISK_ADDR (DEVICE_BASE + 0x0000300)
 #define FB_ADDR (MMIO_BASE + 0x1000000)
 
+/*
+ * Ethernet uses MMIO on every ISA. Control offsets are in bytes, accessed as
+ * aligned 32-bit words. The two data windows use byte accesses, without FCS.
+ * TX_LEN advertises available capacity. RX_LEN remains stable until RX_ACK.
+ */
+#define NEMU_NET_ADDR (MMIO_BASE + 0x1000u)
+
+enum
+{
+    NEMU_NET_PRESENT = 0x00,
+    NEMU_NET_RX_LEN = 0x04,
+    NEMU_NET_TX_LEN = 0x08,
+    NEMU_NET_TX_SUBMIT = 0x0c,
+    NEMU_NET_RX_ACK = 0x10,
+    NEMU_NET_MIN_FRAME = 14,
+    NEMU_NET_CAPACITY = 1536,
+    NEMU_NET_TX_BUF = 0x400,
+    NEMU_NET_RX_BUF = NEMU_NET_TX_BUF + NEMU_NET_CAPACITY,
+    NEMU_NET_MMIO_SIZE = 0x1000,
+};
+
+/*
+ * The guest supplies its Ethernet source address. IPv4 constants are in host
+ * byte order. The first DHCP lease also serves as the bare-metal test IP.
+ */
+#define NEMU_NET_GUEST_MAC \
+    { \
+        0x02, 0x00, 0x00, 0x00, 0x02, 0x0f \
+    }
+
+enum
+{
+    NEMU_NET_NETWORK = 0x0a000200, // 10.0.2.0/24
+    NEMU_NET_GATEWAY = NEMU_NET_NETWORK + 2,
+    NEMU_NET_DNS = NEMU_NET_NETWORK + 3,
+    NEMU_NET_GUEST_IP = NEMU_NET_NETWORK + 15,
+};
+
 /* Each synthesiser has a separate MMIO bank, even on x86. The first
  * bank retains the original SC-55 address, register layout and commands. */
 enum
@@ -133,11 +171,14 @@ extern char _pmem_start;
 
 #define AUDIO_SBUF_SIZE 0x10000
 
+/* The network controller immediately follows the common I/O page. */
+#define NEMU_CONTROL_END (NEMU_NET_ADDR + NEMU_NET_MMIO_SIZE)
+
 #define NEMU_PADDR_SPACE \
     RANGE(&_pmem_start, PMEM_END), RANGE(FB_ADDR, FB_ADDR + NEMU_FB_SIZE_MAX), \
-        RANGE(MMIO_BASE, MMIO_BASE + 0x1000),                     /* serial, rtc, screen, keyboard, audio-ctl, disk */ \
+        RANGE(MMIO_BASE, NEMU_CONTROL_END),                        /* device registers and network buffers */ \
         RANGE(AUDIO_SBUF_ADDR, AUDIO_SBUF_ADDR + AUDIO_SBUF_SIZE), /* audio sample buffer */ \
-        RANGE(SDCARD_ADDR, SDCARD_ADDR + 0x1000)                  /* SD host registers */
+        RANGE(SDCARD_ADDR, SDCARD_ADDR + 0x1000)                   /* SD host registers */
 
 typedef uintptr_t PTE;
 

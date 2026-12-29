@@ -5,6 +5,12 @@
 #include "memory.h"
 #include "proc.h"
 
+#ifdef NANOS_NET
+#include <errno.h>
+#include <net.h>
+#include "pagewalk.h"
+#endif
+
 void context_uload(PCB *pcb, const char *filename, char *const argv[], char *const envp[]);
 extern PCB *current;
 
@@ -16,6 +22,7 @@ enum
     NANOS_EAGAIN = 11,
     NANOS_EFAULT = 14,
     NANOS_EINVAL = 22,
+    NANOS_ENETDOWN = 115, /* Navy newlib value, including builds without lwIP. */
 };
 
 typedef unsigned long NanosClockTick;
@@ -37,6 +44,164 @@ static uint64_t monotonic_us(void)
 {
     return io_read(AM_TIMER_UPTIME).us;
 }
+
+#ifdef NANOS_NET
+typedef struct
+{
+    uintptr_t next_page;
+    int required_protection;
+} UserBufferCheck;
+
+static int check_user_page(uintptr_t address, void *page, int protection, void *opaque)
+{
+    (void)page;
+    UserBufferCheck *check = opaque;
+
+    /*
+     * The walker skips gaps and borrowed supervisor mappings. A valid
+     * buffer must visit every page in order, including its final page.
+     */
+    if (address != check->next_page || (protection & check->required_protection) != check->required_protection)
+    {
+        return -NANOS_EFAULT;
+    }
+
+    check->next_page += PGSIZE;
+    return 0;
+}
+
+static bool user_buffer_valid(uintptr_t address, size_t length, int protection)
+{
+    if (length == 0)
+    {
+        return true;
+    }
+
+    if (current == NULL || current->as.ptr == NULL || address < (uintptr_t)current->as.area.start)
+    {
+        return false;
+    }
+
+    const uintptr_t limit = (uintptr_t)current->as.area.end;
+
+    // Check the available space before forming the end address to avoid wraparound.
+    if (address >= limit || length > limit - address)
+    {
+        return false;
+    }
+
+    UserBufferCheck check = {
+        .next_page = ROUNDDOWN(address, PGSIZE),
+        .required_protection = protection,
+    };
+    const uintptr_t end = ROUNDUP(address + length, PGSIZE);
+    const int result = nanos_pagewalk_visit(current->as.ptr, check.next_page, end, check_user_page, &check);
+
+    return result == 0 && check.next_page == end;
+}
+
+static int resolve_user_ipv4(uintptr_t name, size_t length, uintptr_t destination)
+{
+    uint32_t address;
+
+    if (length == 0 || length > NANOS_DNS_NAME_MAX)
+    {
+        return -NANOS_EINVAL;
+    }
+
+    if (!user_buffer_valid(name, length, MMAP_READ) || !user_buffer_valid(destination, sizeof(address), MMAP_WRITE))
+    {
+        return -NANOS_EFAULT;
+    }
+
+    // The DNS callback stores its result in kernel memory. Only this caller can
+    // copy the answer into its own address space once the lookup has completed.
+    const int result = net_resolve_ipv4(&current->net_lookup, (const char *)name, length, &address);
+
+    if (result == 0)
+    {
+        memcpy((void *)destination, &address, sizeof(address));
+    }
+
+    return result;
+}
+
+static int connect_user_socket(int fd, uintptr_t peer, size_t length)
+{
+    NanosSockAddr4 address;
+
+    if (length < sizeof(address))
+    {
+        return -NANOS_EINVAL;
+    }
+
+    if (!user_buffer_valid(peer, sizeof(address), MMAP_READ))
+    {
+        return -NANOS_EFAULT;
+    }
+
+    // The caller's byte buffer need not have native struct alignment.
+    memcpy(&address, (const void *)peer, sizeof(address));
+    return fs_connect(fd, &address, sizeof(address));
+}
+
+static intptr_t network_call(uintptr_t operation, uintptr_t arg1, uintptr_t arg2, uintptr_t arg3)
+{
+    if (current != NULL && current->net_deadline_us != 0 && monotonic_us() >= current->net_deadline_us)
+    {
+        return -ETIMEDOUT;
+    }
+
+    if (operation == SYS_socket)
+    {
+        return fs_socket((int)arg1, (int)arg2, (int)arg3);
+    }
+
+    if (operation == SYS_resolve_ipv4)
+    {
+        return resolve_user_ipv4(arg1, arg2, arg3);
+    }
+
+    // Report an invalid descriptor before walking any user-supplied buffer.
+    const int fd = (int)arg1;
+    const int error = fs_check_socket(fd);
+
+    if (error < 0)
+    {
+        return error;
+    }
+
+    if (operation == SYS_connect)
+    {
+        return connect_user_socket(fd, arg2, arg3);
+    }
+
+    const bool sending = operation == SYS_send;
+
+    if (!user_buffer_valid(arg2, arg3, sending ? MMAP_READ : MMAP_WRITE))
+    {
+        return -NANOS_EFAULT;
+    }
+
+    return sending ? fs_send(fd, (const void *)arg2, arg3) : fs_recv(fd, (void *)arg2, arg3);
+}
+
+static bool network_should_retry(uintptr_t operation, uintptr_t arg1, intptr_t result)
+{
+    if (result != -NANOS_EAGAIN && result != -EINPROGRESS)
+    {
+        return false;
+    }
+
+    if (current == NULL || operation == SYS_socket)
+    {
+        return false;
+    }
+
+    // DNS takes a name as its first argument and has no descriptor flags.
+    return operation == SYS_resolve_ipv4 || !fs_is_nonblocking((int)arg1);
+}
+#endif
 
 static void replace_current_image(const char *filename, char *const argv[], char *const envp[])
 {
@@ -111,6 +276,16 @@ static const char *syscall_name(uintptr_t num)
         return "read";
     case SYS_write:
         return "write";
+    case SYS_socket:
+        return "socket";
+    case SYS_connect:
+        return "connect";
+    case SYS_send:
+        return "send";
+    case SYS_recv:
+        return "recv";
+    case SYS_resolve_ipv4:
+        return "resolve_ipv4";
     case SYS_ioctl:
         return "ioctl";
     case SYS_close:
@@ -228,7 +403,18 @@ void do_syscall(Context *c)
     const uintptr_t arg2 = c->GPR3;
     const uintptr_t arg3 = c->GPR4;
 
-    switch (num)
+    /* Route socket reads and writes through the same checks and deadline as
+     * recv and send. Keep the original syscall number for tracing and retries. */
+    uintptr_t operation = num;
+
+#ifdef NANOS_NET
+    if ((num == SYS_read || num == SYS_write) && fs_check_socket((int)arg1) == 0)
+    {
+        operation = num == SYS_read ? SYS_recv : SYS_send;
+    }
+#endif
+
+    switch (operation)
     {
     case SYS_exit:
     {
@@ -264,6 +450,48 @@ void do_syscall(Context *c)
 #endif
 
         c->GPRx = 0;
+        break;
+    }
+
+    case SYS_socket:
+    case SYS_connect:
+    case SYS_send:
+    case SYS_recv:
+    case SYS_resolve_ipv4:
+    {
+#ifdef NANOS_NET
+        const intptr_t result = network_call(operation, arg1, arg2, arg3);
+
+        if (network_should_retry(operation, arg1, result))
+        {
+            /*
+             * Start the deadline only once. Keep this task runnable so the
+             * next trap polls lwIP even if no other process can run.
+             */
+            if (current->net_deadline_us == 0)
+            {
+                current->net_deadline_us = monotonic_us() + NANOS_NET_TIMEOUT_US;
+            }
+
+            need_resched = 1;
+            goto retry;
+        }
+
+        if (current != NULL)
+        {
+            current->net_deadline_us = 0;
+
+            if (current->net_lookup != NULL)
+            {
+                net_lookup_release(current->net_lookup);
+                current->net_lookup = NULL;
+            }
+        }
+
+        c->GPRx = (uintptr_t)result;
+#else
+        c->GPRx = (uintptr_t)-NANOS_ENETDOWN;
+#endif
         break;
     }
 

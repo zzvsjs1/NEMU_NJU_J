@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+# Source this file and call setup_net_test once per ISA. The shell owns one
+# build directory and, for tests that need it, one loopback server.
+cleanup_net_test() {
+    if [[ -n $server_pid ]]; then
+        # The server may already have exited after reporting a protocol error.
+        kill "$server_pid" 2>/dev/null || true
+        wait "$server_pid" 2>/dev/null || true
+    fi
+
+    rm -rf -- "$work"
+}
+
+setup_net_test() {
+    local preset nemu_isa
+    root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+    isa=riscv64
+
+    if (( $# )) && [[ $1 != --slirp ]]; then
+        isa=$1
+        shift
+    fi
+
+    suite=${1:-}
+
+    if (( $# > 1 )) || [[ -n $suite && $suite != --slirp ]]; then
+        printf 'Usage: %s [riscv32|riscv32e|riscv64|x86|mips32] [--slirp]\n' "$0" >&2
+        return 2
+    fi
+
+    unset ISA ARCH GUEST_ISA ENGINE NEMU_NET NEMU_NET_HOST_LOOPBACK NEMU_DEFCONFIG COMPILE_COMMANDS NEMU_X86_JIT
+    export PATH="$PATH:/opt/riscv/bin"
+    export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy NEMU_SDCARD=
+
+    if [[ $suite == --slirp ]]; then
+        # An explicit gateway test must never silently skip a missing dependency.
+        export NEMU_SLIRP=1 NEMU_JIT_STATS=1
+    fi
+
+    nemu_isa=$isa
+    preset="$isa-am-headless-jit_defconfig"
+    engines=(interpreter jit)
+    jit_banner=
+
+    case "$isa" in
+        riscv64)
+            jit_banner='jit: RISC-V64 native code arena ='
+
+            if [[ $suite == --slirp ]]; then
+                preset=riscv64-am-headless-jit-stats_defconfig
+            fi
+            ;;
+        riscv32)
+            jit_banner='jit: RISC-V32 x86-64 code cache enabled'
+            ;;
+        x86)
+            preset=x86-am-jit_defconfig
+            jit_banner='jit: x86 x86-64 code cache enabled'
+
+            # x86 only prints its disabled banner when statistics are requested.
+            export NEMU_JIT_STATS=1
+            ;;
+        mips32|riscv32e)
+            preset="$isa-am-headless_defconfig"
+            engines=(interpreter)
+
+            if [[ $isa == riscv32e ]]; then
+                nemu_isa=riscv32
+            fi
+            ;;
+        *)
+            printf 'Unsupported ISA %s\n' "$isa" >&2
+            return 2
+            ;;
+    esac
+
+    server_pid=
+    work=$(mktemp -d)
+    trap cleanup_net_test EXIT
+    export AM_HOME="$work/abstract-machine" NEMU_HOME="$work/nemu" NAVY_HOME="$work"
+    nemu_binary="$NEMU_HOME/build/$nemu_isa-nemu-interpreter"
+
+    prepare_net_sources
+
+    if ! make -s -C "$NEMU_HOME" "$preset" >"$work/build.log" 2>&1 ||
+        ! make -s -C "$NEMU_HOME" -j"${JOBS:-4}" SC55_PREPARED=0 SCEMU_PREPARED=0 app >>"$work/build.log" 2>&1; then
+        cat "$work/build.log" >&2
+        return 1
+    fi
+
+    # RV32E shares the RV32 binary name. Check the actual generated variant.
+    if [[ $isa == riscv32e ]] && ! grep -qx 'CONFIG_RVE=y' "$NEMU_HOME/.config"; then
+        printf 'Expected CONFIG_RVE=y in %s\n' "$preset" >&2
+        return 1
+    fi
+}
+
+prepare_net_sources() {
+    local dir entry lib
+
+    # Recursive builds write under tools/ as well as the main build directory.
+    # Reuse source inputs, including an existing SoftFloat checkout, but no outputs.
+    mkdir -p "$NEMU_HOME/tools" "$AM_HOME"/{am,klib}
+    ln -s "$root"/nemu/{Makefile,Kconfig,configs,scripts,src} "$NEMU_HOME/"
+    ln -s "$root/nemu/tools/difftest.mk" "$NEMU_HOME/tools/"
+
+    for dir in include tools/kconfig tools/fixdep tools/softfloat; do
+        mkdir -p "$NEMU_HOME/$dir"
+
+        for entry in "$root/nemu/$dir"/*; do
+            case "${entry##*/}" in
+                config|generated|build) continue ;;
+            esac
+
+            ln -s "$entry" "$NEMU_HOME/$dir/"
+        done
+    done
+
+    ln -s "$root"/abstract-machine/{Makefile,scripts} "$AM_HOME/"
+
+    for lib in am klib; do
+        ln -s "$root/abstract-machine/$lib"/{Makefile,include,src} "$AM_HOME/$lib/"
+    done
+}
+
+build_net_kernel() {
+    # resources.S depends on a disk timestamp. Keep both it and the kernel
+    # output private, including when building a normal client boot image.
+    mkdir -p "$work/kernel/build"
+    ln -s "$root"/nanos-lite/{Makefile,include,resources,tests,vendor} "$work/kernel/"
+    cp -a "$root/nanos-lite/src" "$work/kernel/"
+    : > "$work/kernel/build/ramdisk.img"
+    kernel_image="$work/kernel/build/nanos-lite-$isa-nemu.bin"
+
+    if ! NAVY_HOME="$root/navy-apps" make -s -j"${JOBS:-4}" -C "$work/kernel" ARCH="$isa-nemu" \
+            FS_MODE=fat32 NANOS_NET=1 "$@" image >>"$work/build.log" 2>&1; then
+        tail -100 "$work/build.log" >&2
+        return 1
+    fi
+}
+
+start_net_test_server() {
+    # The server publishes its ports only after both protocols have bound.
+    # Keep the sockets open throughout the guest build to avoid a port race.
+    coproc SERVER {
+        exec python3 "$root/tools/net-test-server.py" "$@"
+    }
+    server_pid=$SERVER_PID
+
+    if ! read -r -t 5 port dns_port <&"${SERVER[0]}"; then
+        echo "Local network fixture failed to start" >&2
+        return 1
+    fi
+}
+
+build_net_client() {
+    local runtime=legacy app
+    build_net_kernel NANOS_INIT=net-api NANOS_NET_TEST=0
+
+    profile=$isa
+
+    if [[ $isa == riscv64 ]]; then
+        runtime=cxx
+        profile=$isa-cxx
+    fi
+
+    # The selected peer port is compiled into main.o. Build in a fresh directory
+    # so a previous port cannot leak into the executable via the Navy cache.
+    mkdir "$work/client"
+    ln -s "$root/navy-apps/tests/net-api"/{Makefile,main.c,socket.cpp} "$work/client/"
+
+    if ! NAVY_HOME="$root/navy-apps" make -s -j"${JOBS:-4}" -C "$work/client" ISA="$isa" \
+            NAVY_RUNTIME="$runtime" "$@" app >>"$work/build.log" 2>&1; then
+        tail -80 "$work/build.log" >&2
+        return 1
+    fi
+
+    app="$work/client/build/net-api-$profile"
+
+    if [[ $runtime == cxx ]]; then
+        python3 "$root/tools/check-navy-cxx-elf.py" "$app"
+    fi
+
+    # The emulator looks under NAVY_HOME/build for the disk. Never replace the
+    # user's installed applications, writable filesystem or active NEMU config.
+    mkdir -p "$work/fsimg/bin" "$work/ready/build"
+    cp "$app" "$work/fsimg/bin/net-api"
+    python3 "$root/navy-apps/scripts/mkfat32.py" "$work/fsimg" "$work/ready/build/ramdisk.img"
+}
+
+select_net_engine() {
+    if [[ $1 == interpreter ]]; then
+        export NEMU_DISABLE_JIT=1
+    else
+        export NEMU_DISABLE_JIT=0
+    fi
+}
+
+check_net_engine() {
+    local engine=$1 log=$2 disabled_banner='jit: disabled by NEMU_DISABLE_JIT=1'
+
+    if [[ -z $jit_banner ]]; then
+        # These presets have no JIT, so no run-time toggle banner is emitted.
+        [[ $engine == interpreter ]] && grep -qx 'CONFIG_ENGINE_INTERPRETER=y' "$NEMU_HOME/.config" &&
+            ! grep -Eq '^CONFIG_[A-Z0-9_]+_JIT=y$' "$NEMU_HOME/.config"
+    elif [[ $engine == interpreter ]]; then
+        [[ $(grep -Fc "$disabled_banner" "$log") == 1 ]] && ! grep -qF "$jit_banner" "$log"
+    else
+        if [[ $engine != jit || $(grep -Fc "$jit_banner" "$log") != 1 ]] || grep -qF "$disabled_banner" "$log"; then
+            return 1
+        fi
+
+        # The gateway presets collect execution statistics on every JIT target.
+        [[ $suite != --slirp ]] || grep -Eq 'JIT instructions = [1-9][0-9]*' "$log"
+    fi
+}
+
+check_net_trap() {
+    local log=$1 expected=${2:-HIT GOOD TRAP}
+
+    # A monitor quit can also return zero. Require exactly one guest halt.
+    [[ $(grep -Ec 'HIT (GOOD|BAD) TRAP' "$log") == 1 ]] && grep -qF "$expected" "$log"
+}

@@ -54,6 +54,18 @@ int fs_memfd_create(const char *name, unsigned flags);
 bool fs_is_nonblocking(int fd);
 bool fs_would_block(int fd, bool writing);
 
+#ifdef NANOS_NET
+/*
+ * Socket operations make a single non-blocking attempt. The syscall layer
+ * owns any wait and timeout, even when descriptors share one connection.
+ */
+int fs_socket(int domain, int type, int protocol);
+int fs_check_socket(int fd);
+int fs_connect(int fd, const NanosSockAddr4 *address, size_t length);
+intptr_t fs_send(int fd, const void *buffer, size_t length);
+intptr_t fs_recv(int fd, void *buffer, size_t length);
+#endif
+
 /*
  * A mapping holds an object reference independently of its descriptor. Page
  * indexes are relative to the memory file, not the requested mapping offset.

@@ -32,8 +32,28 @@ enum
     NANOS_S_IFMT = 0170000u,
     NANOS_S_IFDIR = 0040000u,
     NANOS_S_IFCHR = 0020000u,
-    NANOS_S_IFREG = 0100000u
+    NANOS_S_IFREG = 0100000u,
+    NANOS_S_IFSOCK = 0140000u
 };
+
+enum
+{
+    NANOS_AF_INET = 2,
+    NANOS_SOCK_STREAM = 1,
+    NANOS_SOCK_DGRAM = 2,
+    NANOS_IPPROTO_TCP = 6,
+    NANOS_IPPROTO_UDP = 17,
+    NANOS_DNS_NAME_MAX = 253 /* Excludes the terminating NUL. */
+};
+
+/* Only port and address use network byte order. The family is host order. */
+typedef struct
+{
+    uint16_t family;
+    uint16_t port;
+    uint32_t address;
+    uint8_t zero[8];
+} NanosSockAddr4;
 
 /*
  * Small directory-entry type tags.  POSIX readdir() does not require d_type, but

@@ -12,7 +12,10 @@ SRCS-$(CONFIG_HAS_SDCARD) += src/device/sdcard.c
 SRCS-BLACKLIST-$(CONFIG_TARGET_AM) += src/device/alarm.c
 
 ifdef CONFIG_DEVICE
-ifndef CONFIG_TARGET_AM
+ifdef CONFIG_TARGET_AM
+SRCS-y += src/device/net.cc
+else
+CXXSRC += src/device/net.cc
 LIBS += $(shell sdl2-config --libs)
 endif
 endif

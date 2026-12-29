@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Boot the regular Nanos-lite kernel and run the Navy C/C++ client from FAT32.
+set -euo pipefail
+
+if (( $# > 1 )); then
+    printf 'Usage: %s [all|riscv32|riscv32e|riscv64|x86|mips32]\n' "$0" >&2
+    exit 2
+fi
+
+if [[ ${1:-} == all ]]; then
+    for target in riscv64 riscv32 x86 mips32 riscv32e; do
+        bash "$0" "$target"
+    done
+
+    exit 0
+fi
+
+source "$(dirname -- "${BASH_SOURCE[0]}")/net-test-common.sh"
+setup_net_test "$@" --slirp
+start_net_test_server --report "$work/peer.log"
+build_net_client NET_TEST_PORT="$port"
+
+check_client_boot() (
+    local engine=$1 mode=$2 status=0
+    local log="$work/$engine-$mode.log" serial="$work/$engine-$mode.serial"
+    local expected_status expected_trap messages report description
+    select_net_engine "$engine"
+
+    if [[ $mode == off ]]; then
+        # The ordinary application treats ENETDOWN (Navy errno 115) as a
+        # failure. Verify propagation through libc, SYS_exit and NEMU.
+        expected_status=1
+        expected_trap='HIT BAD TRAP'
+        messages='UDP echo failed (errno 115)'
+        report=''
+        description='ENETDOWN'
+    else
+        export NEMU_NET_HOST_LOOPBACK=1
+        expected_status=0
+        expected_trap='HIT GOOD TRAP'
+        messages=$'NAVY UDP PASS\nNAVY TCP PASS'
+        # The UDP payload is the C array "navy\0udp", including its terminator.
+        report=$'UDP 6e6176790075647000\nTCP 6144\nTCP 6144\nTCP 6144'
+        description='UDP, 3 x 6144-byte TCP exchanges, EOF'
+    fi
+
+    # Start each boot with the same pristine disk. NEMU opens it read/write.
+    cp --sparse=always "$work/ready/build/ramdisk.img" "$NAVY_HOME/build/ramdisk.img"
+    : > "$work/peer.log"
+
+    # Keep the serial transcript in order, independent of buffered emulator output.
+    NEMU_NET="$mode" timeout 60s "$nemu_binary" -b "$kernel_image" >"$log" 2>"$serial" || status=$?
+
+    if [[ $status != "$expected_status" ]] || ! check_net_engine "$engine" "$log" ||
+        ! check_net_trap "$log" "$expected_trap" ||
+        [[ $(grep -Ec 'Load exec filename = /bin/net-api([[:cntrl:]]|$)' "$serial") != 1 ]] ||
+        ! diff -u <(printf 'Network peer 10.0.2.2 port %s\n%s\n' "$port" "$messages") \
+            <(grep -E '^(Network peer |NAVY |UDP echo failed |TCP exchange )' "$serial") ||
+        [[ $(<"$work/peer.log") != "$report" ]]; then
+        printf 'FAIL %s %s %s Navy client (exit %d, expected %d)\n' "$isa" "$engine" "$mode" "$status" "$expected_status" >&2
+        cat "$serial" "$work/peer.log" "$log" >&2
+        exit 1
+    fi
+
+    printf 'PASS %s %s %s /bin/net-api (%s)\n' "$isa" "$engine" "$mode" "$description"
+
+    if [[ $engine == jit && $mode == slirp ]]; then
+        grep -oE 'JIT instructions = [0-9]+' "$log"
+    fi
+)
+
+mkdir -p "$NAVY_HOME/build"
+
+for engine in "${engines[@]}"; do
+    check_client_boot "$engine" off
+    check_client_boot "$engine" slirp
+done

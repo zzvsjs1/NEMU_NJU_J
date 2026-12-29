@@ -49,6 +49,7 @@ typedef enum
     OPEN_PIPE_READ,
     OPEN_PIPE_WRITE,
     OPEN_MEMORY,
+    OPEN_SOCKET,
 } OpenKind;
 
 typedef struct FsPipe FsPipe;
@@ -69,6 +70,11 @@ struct FsOpen
     FsPipe *pipe;
     size_t pending_write;
     FsMemoryFile *memory;
+
+#ifdef NANOS_NET
+    /* dup() and fork() share this connection until the last reference closes. */
+    struct NetSocket *socket;
+#endif
 };
 
 FsPipe *fs_pipe_new(void);

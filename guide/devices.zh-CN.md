@@ -201,6 +201,87 @@ NEMU_SDCARD="$HOME/nemu-card.img" NEMU_SDCARD_MODE=rw \
   FAT32 单个文件最大为 4 GiB 减 1 字节。即使使用 32 GiB 的卡，使用有符号 32 位文件偏移量的应用
   仍受自身寻址范围限制。
 
+## NEMU 以太网
+
+启用 `CONFIG_DEVICE` 的原生 NEMU 通过 AM 收发以太网帧。
+x86、MIPS32、RV32、RV32E 和 RV64 共用 `0xa0001000` 处的 MMIO 页。
+启动 NEMU 时可用环境变量 `NEMU_NET` 选择模式。
+
+| 设置 | 行为 |
+| --- | --- |
+| 未设置、空值或 `off` | 控制器报告网卡缺席。 |
+| `loopback` | 发送的帧会原样返回，收取后才能发送下一帧。 |
+| `slirp` | 由用户态 IPv4 网关处理帧，无需 TAP 接口。 |
+
+构建时通过 `pkg-config` 探测 libslirp 4.7 或更高版本。Ubuntu 上可安装
+`pkg-config` 和 `libslirp-dev` 后重新构建 NEMU。向 Make 传入 `NEMU_SLIRP=1`
+可要求必须具备该依赖，传入 `NEMU_SLIRP=0` 可省略网关后端。未编入后端时，
+启动时指定 `NEMU_NET=slirp` 会输出错误信息并退出。
+
+客户机使用 MAC 地址 `02:00:00:00:02:0f`，首次 DHCP 租约为 `10.0.2.15/24`，
+网关为 `10.0.2.2`，DNS 代理为 `10.0.2.3`。默认禁用宿主回环访问，不配置端口转发。
+仅在可信客户机需要通过 `10.0.2.2` 访问宿主机本地服务时设置
+`NEMU_NET_HOST_LOOPBACK=1`。该选项对整个 slirp 实例生效，也会开放测试端口以外的宿主回环服务。
+
+[AM 驱动](../abstract-machine/am/src/platform/nemu/ioe/net.c)收发的帧长为
+14–1536 字节，不包含 FCS。收发前先查询 `AM_NET_STATUS`。接收区过小时，原帧会保留以便重试。
+网关模式可同时收发，接收队列按顺序保留最多 8 帧，队满后丢弃新到的帧。回环模式保留单帧行为。
+
+### 不启动用户程序的网络验证
+
+准备好相应的交叉编译器后，在仓库根目录执行以下命令。RV32、RV64、x86 分别运行解释器和 JIT，
+MIPS32 和 RV32E 使用现有的解释器配置。
+[裸机测试](../am-kernels/tests/net-slirp/main.c)覆盖设备探测、帧回环和网关 ARP 应答。
+
+```bash
+make -C nemu/tests/net test test-slirp
+for isa in riscv32 riscv64 x86 mips32 riscv32e; do
+    bash tools/check-net-loopback.sh "$isa" --slirp || exit 1
+    bash tools/check-net-stack.sh "$isa" || exit 1
+done
+```
+
+从设备和裸机检查命令中省略 `test-slirp` 与 `--slirp` 即可单独检查关闭与回环模式。
+
+[内核测试](../tools/check-net-stack.sh)单独构建只有两个内核线程的 Nanos-lite 镜像，
+不挂载用户磁盘。它检查 DHCP 配置、前台切换期间的定时器、DNS、UDP、TCP、描述符复用、
+页访问权限和实际等待 10 秒的接收超时。脚本在 `127.0.0.1` 上临时启动 DNS 与回显服务，
+仅为测试用 NEMU 开启宿主回环访问。核对 DHCP 下发的 DNS 地址后，测试镜像会改用本地
+DNS 测试端口，客户机无需访问公网。
+
+### 启动 Navy 用户态网络客户端
+
+准备好各目标的交叉工具链和 [RV64 C++ 运行库](../navy-apps/runtime/cxx/README.md) 后，
+在仓库根目录运行 [端到端测试](../tools/check-net-client.sh)。
+
+```bash
+bash tools/check-net-client.sh all
+```
+
+将 `all` 换成 `riscv64`、`riscv32`、`x86`、`mips32` 或 `riscv32e` 即可单独复测。
+前三种架构分别运行解释器和 JIT，后两种只运行解释器。八种组合各跑一次关闭网卡和一次启用网关的测试。
+每次启动都使用独立的 FAT32 磁盘副本，普通 Nanos-lite 内核从中加载 `/bin/net-api`。
+
+脚本核对程序装载记录、串口输出、宿主端收到的数据和退出状态。JIT 模式还须报告非零的整机 JIT 指令数。
+
+- 关闭网卡时，客户端应报告 `ENETDOWN`，以状态码 1 退出，宿主端收不到数据。
+  只有这个用例预期出现一次 `HIT BAD TRAP`。
+- 启用网关时，客户端通过 `10.0.2.2` 直连宿主回环服务的临时端口。它检查一次含零字节的 UDP 回显和
+  三次独立的 TCP 连接，每条连接双向校验 6144 字节、确认 EOF，并在 C++ 对象析构后检查描述符已关闭。
+  正常退出须出现一次 `HIT GOOD TRAP`。
+
+关于可选的 lwIP 依赖和 Navy 的 C 与 C++23 接口，请参阅
+[Nanos-lite 网络说明](../nanos-lite/README.md#ipv4-client-networking)。
+运行 `bash tools/prepare-net-client.sh riscv64` 可以生成可启动的独立目录，
+包含 `nemu`、`kernel.bin` 和 `build/ramdisk.img`，不会启动客户机。替换架构名即可
+准备其他四种架构的镜像。五种架构都使用 C 收发 UDP、C++23 管理 TCP 连接。
+只有 RV64 使用完整的 C++ 运行库。
+
+客户机默认连接 `10.0.2.2` 的 18080 端口。后续联调时，可用
+`python3 tools/net-test-server.py --port 18080` 在宿主机启动相应服务。
+将 `NAVY_HOME` 指向准备好的独立目录，只为该 NEMU 进程设置 `NEMU_NET=slirp`
+和 `NEMU_NET_HOST_LOOPBACK=1`。
+
 ## RISC-V 设备地址
 
 [AM 平台头文件](../abstract-machine/am/src/platform/nemu/include/nemu.h)定义了客户机可见的地址。
@@ -218,6 +299,7 @@ x86 上的部分设备使用端口 I/O。
 | SD-90 | `0xa0000260` |
 | 磁盘 | `0xa0000300` |
 | 串口 | `0xa00003f8` |
+| 以太网寄存器和帧缓冲区 | `0xa0001000`–`0xa0001fff` |
 | 帧缓冲区 | `0xa1000000` |
 | 音频采样缓冲区 | `0xa1400000` |
 | SD 卡控制器 | `0xa3000000` |

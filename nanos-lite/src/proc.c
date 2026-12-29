@@ -13,6 +13,11 @@ void device_capture_foreground_before_switch(void);
 void device_note_foreground_switch(void);
 void device_restore_foreground_on_schedule(void);
 
+#ifdef NANOS_NET_TEST
+void net_test_thread(void *arg);
+void net_test_map_buffers(PCB *process);
+#endif
+
 static PCB pcb[MAX_NR_PROC] __attribute__((used)) = {};
 static PCB pcb_boot = {};
 PCB *current = NULL;
@@ -179,6 +184,30 @@ void init_proc(void)
     fg_pcb = &pcb[0];
     switch_boot_pcb();
 }
+
+#ifdef NANOS_NET_TEST
+/*
+ * The first context issues syscalls through a mapped user buffer. The second
+ * takes the foreground while a timer is pending to exercise network polling
+ * across a real context switch.
+ */
+void init_net_test(void)
+{
+    for (int i = 0; i < 2; ++i)
+    {
+        PCB *process = &pcb[i];
+        process->used = true;
+        process->group = i;
+
+        const int result = fs_process_init(&process->files);
+        assert(result == 0);
+        context_kload(process, net_test_thread, NULL);
+    }
+
+    net_test_map_buffers(&pcb[0]);
+    switch_boot_pcb();
+}
+#endif
 
 /* A fork resumes the already-advanced syscall PC on a different kernel stack. */
 int proc_fork(Context *context)

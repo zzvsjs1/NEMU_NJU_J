@@ -1,0 +1,42 @@
+#ifndef NANOS_LWIPOPTS_H
+#define NANOS_LWIPOPTS_H
+
+/*
+ * Nanos-lite serialises the raw API in its trap handler. The kernel owns
+ * the socket descriptors and runs lwIP without a separate tcpip_thread.
+ */
+#define NO_SYS 1
+#define SYS_LIGHTWEIGHT_PROT 0
+#define LWIP_NETCONN 0
+#define LWIP_SOCKET 0
+#define LWIP_STATS 0
+
+#define LWIP_IPV6 0
+#define LWIP_DHCP 1
+#define LWIP_DNS 1
+#define IP_REASSEMBLY 0
+#define IP_FRAG 0
+
+/* IP headers start on a word boundary after the 14-byte Ethernet header. */
+#define ETH_PAD_SIZE 2
+#define MEM_ALIGNMENT __SIZEOF_POINTER__
+#define MEM_SIZE (96 * 1024)
+#define PBUF_POOL_SIZE 32
+#define PBUF_POOL_BUFSIZE 1600
+
+#define MEMP_NUM_UDP_PCB 16
+#define MEMP_NUM_TCP_PCB 16
+#define MEMP_NUM_TCP_SEG 64
+
+#define TCP_MSS 1460
+#define TCP_WND (4 * TCP_MSS)
+#define TCP_OOSEQ_MAX_PBUFS 2
+#define TCP_SND_BUF (4 * TCP_MSS)
+
+/* Only the kernel self-test talks to the private, ephemeral DNS fixture. */
+#ifdef NANOS_NET_TEST
+#define DNS_SERVER_PORT NET_TEST_DNS_PORT
+#define MEMP_NUM_SYS_TIMEOUT (LWIP_NUM_SYS_TIMEOUT_INTERNAL + 1)
+#endif
+
+#endif

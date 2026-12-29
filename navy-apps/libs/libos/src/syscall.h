@@ -38,7 +38,12 @@ enum
     SYS_memfd_create,
     SYS_mmap,
     SYS_munmap,
-    SYS_ioctl
+    SYS_ioctl,
+    SYS_socket,
+    SYS_connect,
+    SYS_send,
+    SYS_recv,
+    SYS_resolve_ipv4
 };
 
 #endif

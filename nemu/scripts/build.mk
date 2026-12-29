@@ -31,6 +31,10 @@ ifeq ($(CONFIG_DEVICE)$(CONFIG_TARGET_AM),y)
 include $(NEMU_HOME)/scripts/synth.mk
 endif
 
+ifeq ($(CONFIG_DEVICE)$(CONFIG_TARGET_NATIVE_ELF),yy)
+include $(NEMU_HOME)/scripts/net.mk
+endif
+
 COMPILE_COMMANDS_SCRIPT ?= $(abspath $(NEMU_HOME)/../scripts/update_compile_commands.py)
 ifeq ($(COMPILE_COMMANDS),1)
 record_compile_command = @python3 "$(COMPILE_COMMANDS_SCRIPT)" add --directory "$(WORK_DIR)" --file "$(abspath $(1))" --output "$(abspath $(2))" -- $(3)

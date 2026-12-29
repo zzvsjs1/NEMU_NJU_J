@@ -3,6 +3,12 @@
 #include "fs_internal.h"
 
 #include <stddef.h>
+
+#ifdef NANOS_NET
+#include <errno.h>
+#include <net.h>
+#endif
+
 #if defined(__PLATFORM_NEMU)
 #include <sys/synth.h>
 #endif
@@ -392,6 +398,12 @@ static void release_description(OpenFile *open)
     {
         fs_memory_close(open->memory);
     }
+#ifdef NANOS_NET
+    else if (open->kind == OPEN_SOCKET && open->socket != NULL)
+    {
+        net_close(open->socket);
+    }
+#endif
 
     memset(open, 0, sizeof(*open));
 }
@@ -645,6 +657,13 @@ size_t fs_read(int fd, void *buffer, size_t length)
         return fs_pipe_read(open->pipe, buffer, length);
     }
 
+#ifdef NANOS_NET
+    if (open->kind == OPEN_SOCKET)
+    {
+        return (size_t)net_recv(open->socket, buffer, length);
+    }
+#endif
+
     size_t result;
 
     if (open->kind == OPEN_MEMORY)
@@ -695,6 +714,13 @@ size_t fs_write(int fd, const void *buffer, size_t length)
         open->pending_write = length;
         return fs_pipe_write(open->pipe, buffer, length);
     }
+
+#ifdef NANOS_NET
+    if (open->kind == OPEN_SOCKET)
+    {
+        return (size_t)net_send(open->socket, buffer, length);
+    }
+#endif
 
     if ((open->flags & FS_O_APPEND) != 0)
     {
@@ -780,7 +806,7 @@ size_t fs_lseek(int fd, size_t offset, int whence)
         return (size_t)-FS_EBADF;
     }
 
-    if (open->kind == OPEN_PIPE_READ || open->kind == OPEN_PIPE_WRITE)
+    if (open->kind == OPEN_PIPE_READ || open->kind == OPEN_PIPE_WRITE || open->kind == OPEN_SOCKET)
     {
         return (size_t)-FS_ESPIPE;
     }
@@ -988,6 +1014,75 @@ bool fs_would_block(int fd, bool writing)
     return fs_pipe_blocked(open->pipe, writing, open->pending_write);
 }
 
+#ifdef NANOS_NET
+int fs_socket(int domain, int type, int protocol)
+{
+    const int fd = allocate_fd(OPEN_SOCKET, FS_O_RDWR);
+
+    if (fd < 0)
+    {
+        return fd;
+    }
+
+    const int result = net_socket(domain, type, protocol, &open_file(fd)->socket);
+
+    if (result < 0)
+    {
+        // Return the descriptor even when the socket pool is exhausted.
+        fs_close(fd);
+        return result;
+    }
+
+    return fd;
+}
+
+int fs_check_socket(int fd)
+{
+    const OpenFile *open = open_file(fd);
+
+    if (open == NULL)
+    {
+        return -FS_EBADF;
+    }
+
+    return open->kind == OPEN_SOCKET ? 0 : -ENOTSOCK;
+}
+
+int fs_connect(int fd, const NanosSockAddr4 *address, size_t length)
+{
+    const int error = fs_check_socket(fd);
+
+    if (error < 0)
+    {
+        return error;
+    }
+
+    if (length < sizeof(*address))
+    {
+        return -FS_EINVAL;
+    }
+
+    if (address == NULL)
+    {
+        return -FS_EFAULT;
+    }
+
+    return net_connect(open_file(fd)->socket, address);
+}
+
+intptr_t fs_send(int fd, const void *buffer, size_t length)
+{
+    const int error = fs_check_socket(fd);
+    return error < 0 ? error : (intptr_t)fs_write(fd, buffer, length);
+}
+
+intptr_t fs_recv(int fd, void *buffer, size_t length)
+{
+    const int error = fs_check_socket(fd);
+    return error < 0 ? error : (intptr_t)fs_read(fd, buffer, length);
+}
+#endif
+
 int fs_memfd_create(const char *name, unsigned flags)
 {
     if (name == NULL)
@@ -1154,6 +1249,12 @@ int fs_fstat(int fd, NanosStat *buffer)
     {
         buffer->mode = 0010000u | 0600u; /* S_IFIFO */
     }
+#ifdef NANOS_NET
+    else if (open->kind == OPEN_SOCKET)
+    {
+        buffer->mode = NANOS_S_IFSOCK | 0600u;
+    }
+#endif
 
     return 0;
 }

@@ -35,6 +35,15 @@ union PCB
         uintptr_t max_brk;
         FsProcess files;
 
+#ifdef NANOS_NET
+        /*
+         * A retried syscall keeps its original deadline and DNS request.
+         * These belong to the caller, even when processes share a socket.
+         */
+        uint64_t net_deadline_us;
+        struct NetLookup *net_lookup;
+#endif
+
         /* mmap metadata and its object references belong to this process. */
         NanosMapping mappings[NANOS_MAX_MAPPINGS];
 

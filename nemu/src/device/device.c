@@ -16,6 +16,8 @@ void init_audio();
 void init_synths(void);
 void init_disk();
 void init_sdcard();
+void init_net(void);
+void net_update(void);
 void init_alarm();
 
 void vga_translate_mouse_position(int *, int *);
@@ -134,6 +136,11 @@ void device_update()
 
     last = now;
 
+#ifdef CONFIG_TARGET_NATIVE_ELF
+    // Run network callbacks on the CPU thread, never in the alarm handler.
+    net_update();
+#endif
+
     /* One presentation covers a burst of window events and any guest sync
      * that was already pending when the host changed size. */
     IFNDEF(CONFIG_TARGET_AM, poll_sdl_events(false));
@@ -159,6 +166,7 @@ void init_device()
     init_synths();
     IFDEF(CONFIG_HAS_DISK, init_disk());
     IFDEF(CONFIG_HAS_SDCARD, init_sdcard());
+    init_net();
 
     IFNDEF(CONFIG_TARGET_AM, init_alarm());
     mmio_freeze_direct_routes();

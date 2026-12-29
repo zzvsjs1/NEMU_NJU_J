@@ -28,6 +28,10 @@ void __am_disk_blkio(AM_DISK_BLKIO_T *io);
 void __am_sdcard_config(AM_SDCARD_CONFIG_T *cfg);
 void __am_sdcard_read(AM_SDCARD_READ_T *io);
 void __am_sdcard_write(AM_SDCARD_WRITE_T *io);
+void __am_net_config(AM_NET_CONFIG_T *cfg);
+void __am_net_status(AM_NET_STATUS_T *status);
+void __am_net_tx(AM_NET_TX_T *tx);
+void __am_net_rx(AM_NET_RX_T *rx);
 
 static void __am_timer_config(AM_TIMER_CONFIG_T *cfg)
 {
@@ -45,22 +49,39 @@ static void __am_uart_config(AM_UART_CONFIG_T *cfg)
     cfg->present = false;
 }
 
-static void __am_net_config(AM_NET_CONFIG_T *cfg)
-{
-    cfg->present = false;
-}
-
 typedef void (*handler_t)(void *buf);
+
 static void *lut[128] = {
-    [AM_TIMER_CONFIG] = __am_timer_config,     [AM_TIMER_RTC] = __am_timer_rtc,       [AM_TIMER_UPTIME] = __am_timer_uptime,
-    [AM_TIMER_REALTIME] = __am_timer_realtime, [AM_INPUT_CONFIG] = __am_input_config, [AM_INPUT_KEYBRD] = __am_input_keybrd,
-    [AM_INPUT_MOUSE] = __am_input_mouse,       [AM_GPU_CONFIG] = __am_gpu_config,     [AM_GPU_FBDRAW] = __am_gpu_fbdraw,
-    [AM_GPU_STATUS] = __am_gpu_status,         [AM_GPU_MEMCPY] = __am_gpu_memcpy,     [AM_GPU_RENDER] = __am_gpu_render,
-    [AM_UART_CONFIG] = __am_uart_config,       [AM_AUDIO_CONFIG] = __am_audio_config, [AM_AUDIO_CTRL] = __am_audio_ctrl,
-    [AM_AUDIO_STATUS] = __am_audio_status,     [AM_AUDIO_PLAY] = __am_audio_play,     [AM_DISK_CONFIG] = __am_disk_config,
-    [AM_DISK_STATUS] = __am_disk_status,       [AM_DISK_BLKIO] = __am_disk_blkio,     [AM_NET_CONFIG] = __am_net_config,
-    [AM_SYNTH_CTRL] = __am_synth_ctrl,         [AM_SYNTH_MIDI] = __am_synth_midi,     [AM_SYNTH_RENDER] = __am_synth_render,
-    [AM_SYNTH_STATUS] = __am_synth_status,     [AM_SDCARD_CONFIG] = __am_sdcard_config, [AM_SDCARD_READ] = __am_sdcard_read,
+    [AM_TIMER_CONFIG] = __am_timer_config,
+    [AM_TIMER_RTC] = __am_timer_rtc,
+    [AM_TIMER_UPTIME] = __am_timer_uptime,
+    [AM_TIMER_REALTIME] = __am_timer_realtime,
+    [AM_INPUT_CONFIG] = __am_input_config,
+    [AM_INPUT_KEYBRD] = __am_input_keybrd,
+    [AM_INPUT_MOUSE] = __am_input_mouse,
+    [AM_GPU_CONFIG] = __am_gpu_config,
+    [AM_GPU_FBDRAW] = __am_gpu_fbdraw,
+    [AM_GPU_STATUS] = __am_gpu_status,
+    [AM_GPU_MEMCPY] = __am_gpu_memcpy,
+    [AM_GPU_RENDER] = __am_gpu_render,
+    [AM_UART_CONFIG] = __am_uart_config,
+    [AM_AUDIO_CONFIG] = __am_audio_config,
+    [AM_AUDIO_CTRL] = __am_audio_ctrl,
+    [AM_AUDIO_STATUS] = __am_audio_status,
+    [AM_AUDIO_PLAY] = __am_audio_play,
+    [AM_DISK_CONFIG] = __am_disk_config,
+    [AM_DISK_STATUS] = __am_disk_status,
+    [AM_DISK_BLKIO] = __am_disk_blkio,
+    [AM_NET_CONFIG] = __am_net_config,
+    [AM_NET_STATUS] = __am_net_status,
+    [AM_NET_TX] = __am_net_tx,
+    [AM_NET_RX] = __am_net_rx,
+    [AM_SYNTH_CTRL] = __am_synth_ctrl,
+    [AM_SYNTH_MIDI] = __am_synth_midi,
+    [AM_SYNTH_RENDER] = __am_synth_render,
+    [AM_SYNTH_STATUS] = __am_synth_status,
+    [AM_SDCARD_CONFIG] = __am_sdcard_config,
+    [AM_SDCARD_READ] = __am_sdcard_read,
     [AM_SDCARD_WRITE] = __am_sdcard_write,
 };
 
@@ -75,8 +96,12 @@ bool ioe_init()
      * read/write fails at the boundary instead of jumping through a null pointer.
      */
     for (int i = 0; i < LENGTH(lut); i++)
+    {
         if (!lut[i])
+        {
             lut[i] = fail;
+        }
+    }
 
     __am_gpu_init();
     __am_timer_init();

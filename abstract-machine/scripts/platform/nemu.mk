@@ -6,6 +6,7 @@ AM_SRCS := platform/nemu/trm.c \
            platform/nemu/ioe/audio.c \
            platform/nemu/ioe/synth.c \
            platform/nemu/ioe/disk.c \
+           platform/nemu/ioe/net.c \
            platform/nemu/mpe.c
 
 CFLAGS    += -fdata-sections -ffunction-sections

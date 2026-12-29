@@ -14,6 +14,6 @@ build/native.so: src/native.cpp src/host_cursor.h include/sys/audio.h include/sy
 
 else
 NAME = libos
-SRCS = src/syscall.c src/nanos_abi.c src/crt0/crt0.c src/crt0/start.S
+SRCS = src/syscall.c src/nanos_abi.c src/inet.c src/crt0/crt0.c src/crt0/start.S
 include $(NAVY_HOME)/Makefile
 endif

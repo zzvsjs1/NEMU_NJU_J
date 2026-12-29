@@ -324,6 +324,7 @@ static bool emit_pmem_sib_r10_rdx(rv64_jit_writer_t *w, host_reg_t reg)
     return emit_u8(w, jit_modrm(HOST_MODRM_MOD_MEM, (uint8_t)reg, HOST_RM_SIB)) && emit_u8(w, HOST_SIB_R10_BASE_RDX_INDEX);
 }
 
+#if defined(CONFIG_DEVICE) && RV64_JIT_ENABLED
 /* Emit the fixed `[rcx + rdx]` addressing form used for direct MMIO reads. */
 static bool emit_mmio_sib_rcx_rdx(rv64_jit_writer_t *w, host_reg_t reg)
 {
@@ -335,6 +336,7 @@ static bool emit_mmio_sib_rdi_rdx(rv64_jit_writer_t *w, host_reg_t reg)
 {
     return emit_u8(w, jit_modrm(HOST_MODRM_MOD_MEM, (uint8_t)reg, HOST_RM_SIB)) && emit_u8(w, HOST_SIB_RDI_BASE_RDX_INDEX);
 }
+#endif
 
 /* Emit a 64-bit REX.W prefix, including high-register extension bits. */
 static bool emit_rex64(rv64_jit_writer_t *w, uint8_t reg, uint8_t rm)
@@ -703,11 +705,13 @@ static bool emit_mov_rdi_rax(rv64_jit_writer_t *w)
     return emit_u8(w, 0x48) && emit_u8(w, 0x89) && emit_u8(w, 0xc7);
 }
 
+#if defined(CONFIG_DEVICE) && RV64_JIT_ENABLED
 /* Form an exact direct-read host pointer from base RCX plus offset RDX. */
 static bool emit_add_rdx_rcx(rv64_jit_writer_t *w)
 {
     return emit_u8(w, 0x48) && emit_u8(w, 0x01) && emit_u8(w, 0xca);
 }
+#endif
 
 /* Form an exact direct-write host pointer from base RDI plus offset RDX. */
 static bool emit_add_rdi_rdx(rv64_jit_writer_t *w)
@@ -2590,6 +2594,7 @@ static bool emit_mmio_route_cmp_tag_rax(rv64_jit_writer_t *w, rv64_jit_mmio_rout
     return emit_u32(w, 0) && mmio_route_record_fixup(routes, site, RV64_JIT_MMIO_ROUTE_TAG, disp32, w->cur);
 }
 
+#if defined(CONFIG_DEVICE) && RV64_JIT_ENABLED
 /* Emit `mov qword ptr [rip + route.tag], rax`. */
 static bool emit_mmio_route_store_tag_rax(rv64_jit_writer_t *w, rv64_jit_mmio_route_builder_t *routes, uint8_t site)
 {
@@ -2637,6 +2642,7 @@ static bool emit_mmio_route_store_host_rdi(rv64_jit_writer_t *w, rv64_jit_mmio_r
     uint8_t *disp32 = w->cur;
     return emit_u32(w, 0) && mmio_route_record_fixup(routes, site, RV64_JIT_MMIO_ROUTE_HOST, disp32, w->cur);
 }
+#endif
 
 /*
  * Append one cache-line sidecar after terminal native code and resolve every
@@ -5325,6 +5331,7 @@ static bool emit_direct_pmem_load_rax(rv64_jit_writer_t *w, uint32_t funct3)
     }
 }
 
+#if defined(CONFIG_DEVICE) && RV64_JIT_ENABLED
 /* Emit the x86 load matching one RV64 load from `[rcx + rdx]`. */
 static bool emit_direct_mmio_load_rax(rv64_jit_writer_t *w, uint32_t funct3)
 {
@@ -5353,6 +5360,7 @@ static bool emit_direct_mmio_load_rax(rv64_jit_writer_t *w, uint32_t funct3)
         return false;
     }
 }
+#endif
 
 /* Emit the typed RV64 load from one exact host pointer held in RDX. */
 static bool emit_direct_mmio_load_rax_from_rdx(rv64_jit_writer_t *w, uint32_t funct3)
@@ -5633,6 +5641,7 @@ static bool emit_direct_pmem_store_from_rcx(rv64_jit_writer_t *w, uint32_t len)
     }
 }
 
+#if defined(CONFIG_DEVICE) && RV64_JIT_ENABLED
 /* Emit one exact-width MMIO backing store from RCX to `[rdi + rdx]`. */
 static bool emit_direct_mmio_store_from_rcx(rv64_jit_writer_t *w, uint32_t len)
 {
@@ -5655,6 +5664,7 @@ static bool emit_direct_mmio_store_from_rcx(rv64_jit_writer_t *w, uint32_t len)
         return false;
     }
 }
+#endif
 
 /* Emit one exact-width MMIO store from RCX to exact host pointer RDI. */
 static bool emit_direct_mmio_store_from_rcx_to_rdi(rv64_jit_writer_t *w, uint32_t len)

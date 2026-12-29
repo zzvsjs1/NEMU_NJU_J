@@ -45,7 +45,27 @@ endif
 
 NAME = nanos-lite
 SRCS = $(shell find -L ./src/ -name "*.c" -o -name "*.cpp" -o -name "*.S")
-SRCS := $(filter-out ./src/fs/%.c,$(SRCS))
+SRCS := $(filter-out ./src/fs/%.c ./src/net/%.c,$(SRCS))
+
+# Keep normal builds offline and free of networking dependencies.
+NANOS_NET ?= 0
+ifeq ($(NANOS_NET),1)
+CFLAGS += -DNANOS_NET
+LWIP_SRC := vendor/lwip/src
+LWIP_SRCS := $(addprefix $(LWIP_SRC)/core/,init.c def.c dns.c inet_chksum.c ip.c mem.c memp.c netif.c pbuf.c \
+              stats.c sys.c tcp.c tcp_in.c tcp_out.c timeouts.c udp.c \
+              ipv4/acd.c ipv4/dhcp.c ipv4/etharp.c ipv4/icmp.c ipv4/ip4.c ipv4/ip4_addr.c)
+LWIP_SRCS += $(LWIP_SRC)/netif/ethernet.c
+INC_PATH += src/net $(LWIP_SRC)/include
+SRCS += src/net/net.c src/net/socket.c $(LWIP_SRCS)
+ifeq ($(NANOS_NET_TEST),1)
+SRCS += tests/net-stack/main.c
+CFLAGS += -DNANOS_NET_TEST -DNET_TEST_PORT=$(NET_TEST_PORT) -DNET_TEST_DNS_PORT=$(NET_TEST_DNS_PORT)
+endif
+else ifeq ($(NANOS_NET_TEST),1)
+$(error NANOS_NET_TEST=1 requires NANOS_NET=1)
+endif
+
 FS_MODE ?= fat32
 SUPPORTED_FS_MODES = flat fat32
 FS_MODE_HELPER_GOALS = clean clean-all html init
@@ -106,6 +126,16 @@ $(NANOS_CONFIG_STAMP): force
 	@if ! cmp -s $@.tmp $@; then mv $@.tmp $@; else rm -f $@.tmp; fi
 
 $(OBJS): $(NANOS_CONFIG_STAMP)
+
+ifeq ($(NANOS_NET),1)
+.PHONY: lwip-prepare
+lwip-prepare:
+	@$(MAKE) -s -C vendor prepare
+
+# Headers and sources must exist before any parallel compiler job starts,
+# including the first build with no checkout yet.
+$(LWIP_SRCS) $(OBJS): | lwip-prepare
+endif
 
 ./src/resources.S: $(RAMDISK_FILE)
 	@touch $@

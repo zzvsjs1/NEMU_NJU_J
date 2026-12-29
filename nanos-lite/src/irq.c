@@ -2,6 +2,10 @@
 #include <memory.h>
 #include <proc.h>
 
+#ifdef NANOS_NET
+#include <net.h>
+#endif
+
 #ifdef NANOS_INIT_PRIV_TEST
 #define X86_EFLAGS_CF (1u << 0)
 #define X86_EFLAGS_ZF (1u << 6)
@@ -16,6 +20,14 @@ Context *syscall_replacement_context_and_clear(void);
 static Context *do_event(Event e, Context *c)
 {
     mm_reap_retired(c);
+
+#ifdef NANOS_NET
+    /*
+     * Drive lwIP in the same non-preemptible context as socket syscalls.
+     * Poll before dispatch so a restarted call can see newly arrived data.
+     */
+    net_poll();
+#endif
 
     switch (e.event)
     {
