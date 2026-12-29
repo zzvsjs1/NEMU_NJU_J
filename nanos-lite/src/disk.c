@@ -1,4 +1,5 @@
 #include <common.h>
+#include "disk.h"
 
 size_t ramdisk_read(void *buf, size_t offset, size_t len);
 size_t ramdisk_write(const void *buf, size_t offset, size_t len);
@@ -44,6 +45,95 @@ static size_t min_size(size_t a, size_t b)
 {
     return a < b ? a : b;
 }
+
+#ifdef __PLATFORM_NEMU
+/* Directory scans read successive 32-byte slots. Keep the last sector so
+ * they share one PIO transfer. Only cache successfully completed requests. */
+static AM_SDCARD_CONFIG_T card;
+static uint32_t cached_sector = UINT32_MAX;
+static uint32_t card_data[AM_SDCARD_SECTOR_SIZE / sizeof(uint32_t)];
+
+uint32_t sdcard_init(bool *writable)
+{
+    cached_sector = UINT32_MAX;
+    card = io_read(AM_SDCARD_CONFIG);
+    *writable = card.writable;
+    return card.sectors;
+}
+
+static bool sdcard_in_range(uint64_t offset, size_t len)
+{
+    const uint64_t bytes = (uint64_t)card.sectors * sizeof(card_data);
+    return offset <= bytes && len <= bytes - offset;
+}
+
+static bool sdcard_load(uint32_t sector)
+{
+    if (cached_sector == sector)
+        return true;
+
+    cached_sector = UINT32_MAX;
+    AM_SDCARD_READ_T request = {.sector = sector, .buf = card_data};
+    ioe_write(AM_SDCARD_READ, &request);
+    if (request.ok)
+        cached_sector = sector;
+
+    return request.ok;
+}
+
+size_t sdcard_read(void *buf, uint64_t offset, size_t len)
+{
+    if (!sdcard_in_range(offset, len))
+        return 0;
+
+    size_t done = 0;
+    while (done < len)
+    {
+        uint32_t sector = (offset + done) / sizeof(card_data);
+        size_t start = (offset + done) % sizeof(card_data);
+        size_t chunk = min_size(len - done, sizeof(card_data) - start);
+
+        if (!sdcard_load(sector))
+            return done;
+
+        memcpy((uint8_t *)buf + done, (const uint8_t *)card_data + start, chunk);
+        done += chunk;
+    }
+
+    return done;
+}
+
+size_t sdcard_write(const void *buf, uint64_t offset, size_t len)
+{
+    if (!card.writable || !sdcard_in_range(offset, len))
+        return 0;
+
+    size_t done = 0;
+    while (done < len)
+    {
+        uint32_t sector = (offset + done) / sizeof(card_data);
+        size_t start = (offset + done) % sizeof(card_data);
+        size_t chunk = min_size(len - done, sizeof(card_data) - start);
+
+        /* Directory entries can be only 32 bytes. Preserve their neighbours
+         * and never serve an uncommitted edit from the read cache. */
+        if (chunk != sizeof(card_data) && !sdcard_load(sector))
+            return done;
+
+        cached_sector = UINT32_MAX;
+        memcpy((uint8_t *)card_data + start, (const uint8_t *)buf + done, chunk);
+        AM_SDCARD_WRITE_T request = {.sector = sector, .buf = card_data};
+        ioe_write(AM_SDCARD_WRITE, &request);
+        if (!request.ok)
+            return done;
+
+        cached_sector = sector;
+        done += chunk;
+    }
+
+    return done;
+}
+#endif
 
 static void check_disk_range(size_t offset, size_t len)
 {

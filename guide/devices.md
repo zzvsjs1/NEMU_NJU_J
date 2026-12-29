@@ -140,6 +140,95 @@ the numbered backup next to `ramdisk.img`.
 
 Start the matching kernel again without `update`.
 
+## SD card
+
+With `FS_MODE=fat32`, Nanos-lite mounts a second image at `/sd` during boot on
+RV32, RV64, x86 and MIPS32. **The card is read-only by default.** The system
+disk keeps its usual write access.
+
+### Configure the card in NEMU
+
+From the repository root, open **Devices → Enable SD card controller** and keep
+the default MMIO address.
+
+```bash
+source scripts/setup-env.sh
+make -C nemu menuconfig
+```
+
+| Menu setting | Behaviour |
+| --- | --- |
+| Default SD card image path | Enter a literal absolute path. An empty path leaves the slot empty. |
+| Allow SD card writes by default | Off by default. Enable it to save changes directly to the image. |
+| Set a fixed SD card capacity | Off by default. NEMU detects the image length and the builder sizes new cards automatically. |
+| SD card capacity in MiB | Appears when fixed capacity is enabled. Enter 64–32768, for example 8192 for 8 GiB. |
+
+Save the configuration. For an existing image, skip creation. A fixed size
+must match the image exactly, including when you override its path. NEMU
+leaves the slot empty on a mismatch and never resizes a filesystem.
+
+For a new card, run `make -C nemu sdcard-image` once. This creates an empty
+FAT32 card at the configured path and refuses to overwrite an existing file.
+To include initial files, supply a source directory when you create the card.
+
+```bash
+mkdir -p "$HOME/nemu-card"/{music,roms,documents}
+make -C nemu sdcard-image SDCARD_SRC="$HOME/nemu-card"
+```
+
+Rebuild NEMU after changing menu settings. With the
+[RV64 desktop](../README.md#start-the-desktop) installed, the usual launch
+command builds the emulator and starts the guest with the saved settings.
+
+```bash
+make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm FS_MODE=fat32 NEMUFLAGS=-b run
+```
+
+### Override settings for one run
+
+You can also build a card independently of menuconfig. **Running the standalone
+builder again replaces the image, including any files saved by the guest.**
+
+```bash
+mkdir -p "$HOME/nemu-card"/{music,roms,documents}
+python3 navy-apps/scripts/mkfat32.py --size 8G "$HOME/nemu-card" "$HOME/nemu-card.img"
+```
+
+`--size` sets the total capacity, including FAT32 metadata. Use whole binary
+units from `64M` through `32G`, such as `1500MiB` or `4GiB`. Free space in the
+image is sparse on supporting host filesystems. Omit `--size` for automatic
+sizing with at least 64 MiB free.
+
+To force read-only access, even on a writable build, set `NEMU_SDCARD_MODE=ro`.
+In the guest, `/bin/NavyMusicPlayer /sd/music` opens the music folder.
+
+```bash
+NEMU_SDCARD="$HOME/nemu-card.img" NEMU_SDCARD_MODE=ro \
+  make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm FS_MODE=fat32 NEMUFLAGS=-b run
+```
+
+To save changes directly to the image, stop NEMU and start it with write access.
+Reuse the same image on subsequent boots to keep the changes.
+
+```bash
+NEMU_SDCARD="$HOME/nemu-card.img" NEMU_SDCARD_MODE=rw \
+  make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm FS_MODE=fat32 NEMUFLAGS=-b run
+```
+
+- `NEMU_SDCARD` overrides `CONFIG_SDCARD_IMG_PATH` for both `sdcard-image` and NEMU. Use an absolute path because
+  Make changes directories. Set `NEMU_SDCARD=""` for an empty slot.
+- `NEMU_SDCARD_MODE` accepts `ro` or `rw`. Unset it to use the menu setting. Writers require an exclusive
+  lock. Stop NEMU before editing the image on the host. An invalid mode, a lock
+  conflict or an image already used as the system disk leaves the slot empty.
+- The card hides any system entry named `/sd` while mounted. Close SD files or
+  directories before removing or renaming them. Nanos-lite returns `EBUSY` for
+  open entries. To move a file between volumes, copy it and delete the original
+  after checking the copy. A cross-volume rename returns `EXDEV` in writable mode.
+- Use a FAT32 volume starting at sector zero with 512-byte sectors. Nanos-lite
+  skips partitioned or invalid images. FAT32 limits each file to 4 GiB minus
+  one byte. Guest applications with signed 32-bit file offsets have a lower
+  seek limit, even on a 32 GiB card.
+
 ## RISC-V memory map
 
 The [AM platform header](../abstract-machine/am/src/platform/nemu/include/nemu.h) defines
@@ -159,6 +248,7 @@ the guest addresses. On x86, some devices use port I/O instead.
 | Serial | `0xa00003f8` |
 | Framebuffer | `0xa1000000` |
 | Audio samples | `0xa1400000` |
+| SD card controller | `0xa3000000` |
 
 ## Checks
 
@@ -172,6 +262,8 @@ SDL_VIDEODRIVER=dummy make -C navy-apps/tests/framebuffer-test ISA=native run
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy make -C navy-apps/tests/audio-test ISA=native run
 bash tools/check-input-devices.sh
 bash tools/check-nemu-mouse-resize-axis.sh
+make -C nemu/tests/sdcard test
+for isa in riscv64 riscv32 x86 mips32; do bash tools/check-sdcard.sh "$isa"; done
 ```
 
 For repeatable mouse input, set `NEMU_MOUSE_SCRIPT='move:42,17;down:left;wheel:-1,2;up:left'` before launching NEMU.

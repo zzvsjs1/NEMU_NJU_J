@@ -500,6 +500,71 @@ static void test_cluster_zero_subdirectory_does_not_alias_root(void)
     fat32_test_disk_close();
 }
 
+/* Simulate a media error after the first sector of a contiguous read. */
+static size_t read_short_card(void *buf, uint64_t offset, size_t len)
+{
+    assert(offset <= SIZE_MAX);
+    return disk_read(buf, (size_t)offset, len == 900 ? 512 : len);
+}
+
+static void test_card_returns_bytes_transferred_before_error(void)
+{
+    Fat32File file;
+    uint8_t buf[900];
+    build_test_image();
+    fat32_test_disk_open("fat32-read-work/ramdisk.img");
+    fat32_test_reset_backend();
+    assert(fat32_backend_init() == 0);
+    uint32_t sectors = fat32_backend_volume()->total_sectors;
+    assert(fat32_backend_mount_sd(read_short_card, NULL, sectors - 1) == -1);
+    assert(fat32_backend_lookup("/sd", &(Fat32DirEntry){0}) == -1);
+    assert(fat32_backend_mount_sd(read_short_card, NULL, sectors) == 0);
+    assert(fat32_backend_open("/sd/big.bin", &file) == 0);
+    assert(fat32_backend_read(&file, 0, buf, sizeof(buf)) == 512);
+    expect_pattern(buf, 0, 512);
+    assert(fat32_backend_write(&file, 0, "x", 1) == 0);
+    assert(fat32_backend_truncate(&file, 0) == -1);
+    assert(fat32_backend_close(&file) == 0);
+    fat32_test_disk_close();
+}
+
+static void test_card_shadows_existing_directory_without_modifying_it(void)
+{
+    Fat32File file;
+    Fat32Dir dir;
+    Fat32Dirent item;
+    build_test_image();
+    fat32_test_disk_open("fat32-read-work/ramdisk.img");
+    fat32_test_reset_backend();
+    assert(fat32_backend_init() == 0);
+    assert(fat32_backend_mkdir("/SD") == 0);
+    assert(fat32_backend_create("/SD/original", &file) == 0);
+    assert(fat32_backend_close(&file) == 0);
+    assert(fat32_backend_mount_sd(read_short_card, NULL, fat32_backend_volume()->total_sectors) == 0);
+
+    assert(fat32_backend_opendir("/", &dir) == 0);
+    int matches = 0;
+    int result;
+    while ((result = fat32_backend_readdir(&dir, &item)) == 1)
+    {
+        if (strcmp(item.name, "sd") == 0 || strcmp(item.name, "SD") == 0)
+            matches++;
+    }
+
+    assert(result == 0 && matches == 1);
+    assert(fat32_backend_open("/sd/original", &file) == -1);
+    assert(fat32_backend_create("/sd/hidden", &file) == -1);
+    assert(fat32_backend_mkdir("/sd/folder") == -1);
+    assert(fat32_backend_rename("/big.bin", "/sd/moved") == -1);
+    assert(fat32_backend_rename("/sd/original", "/moved") == -1);
+    assert(fat32_backend_unlink("/sd/original") == -1);
+    assert(fat32_backend_rmdir("/sd/subdir") == -1);
+    fat32_test_reset_backend();
+    assert(fat32_backend_open("/sd/original", &file) == 0);
+    assert(fat32_backend_close(&file) == 0);
+    fat32_test_disk_close();
+}
+
 int main(void)
 {
     test_cluster_marker_helpers();
@@ -514,6 +579,8 @@ int main(void)
     test_backend_returns_partial_read_when_chain_ends_early();
     test_backend_rejects_non_empty_files_with_invalid_first_cluster();
     test_cluster_zero_subdirectory_does_not_alias_root();
+    test_card_returns_bytes_transferred_before_error();
+    test_card_shadows_existing_directory_without_modifying_it();
     puts("fat32_read tests passed");
     return 0;
 }

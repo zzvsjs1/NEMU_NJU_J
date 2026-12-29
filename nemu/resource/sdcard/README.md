@@ -1,6 +1,10 @@
 
 # NEMU sdhost驱动
 
+NEMU 默认以只读方式打开 SD 卡镜像。启动前可设置 `NEMU_SDCARD` 为镜像的绝对路径，
+覆盖 `CONFIG_SDCARD_IMG_PATH`。如需写入，请设置 `NEMU_SDCARD_MODE=rw`，并确保镜像未被其他程序挂载。
+以下说明针对 Linux 客户机。若使用 Nanos-lite，请参见[创建和挂载 FAT32 SD 卡](../../../guide/devices.zh-CN.md#sd-卡)。
+
 本驱动裁剪自`linux/drivers/mmc/host/bcm2835.c`, 去除了DMA和中断, 改成直接轮询, 处理器无需支持DMA和中断即可运行.
 
 ## 使用方法
@@ -24,6 +28,8 @@
   };
 };
 ```
+
+示例中的 `ro` 让 Linux 以只读方式挂载根分区。如需以读写方式挂载，还需将它改为 `rw`。
 
 ## 在没有中断的处理器上访问SD卡
 

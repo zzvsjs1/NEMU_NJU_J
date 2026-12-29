@@ -3,9 +3,9 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
-
-size_t disk_read(void *buf, size_t offset, size_t len);
-size_t disk_write(const void *buf, size_t offset, size_t len);
+#ifdef __PLATFORM_NEMU
+#include <debug.h>
+#endif
 
 #define FAT32_EOC_MIN 0x0ffffff8u
 #define FAT32_EOC_VALUE 0x0fffffffu
@@ -41,12 +41,7 @@ static void put_le32(uint8_t *p, uint32_t value)
     p[3] = (uint8_t)(value >> 24);
 }
 
-static size_t min_size(size_t a, size_t b)
-{
-    return a < b ? a : b;
-}
-
-static int checked_fat_copy_end_offset(const Fat32Volume *vol, unsigned fat_index, size_t *out)
+static int checked_fat_copy_end_offset(const Fat32Volume *vol, unsigned fat_index, uint64_t *out)
 {
     if (vol == 0 || out == 0 || fat_index >= vol->fat_count)
     {
@@ -55,30 +50,30 @@ static int checked_fat_copy_end_offset(const Fat32Volume *vol, unsigned fat_inde
 
     const uint64_t fat_end_sector = (uint64_t)vol->reserved_sector_count + (uint64_t)(fat_index + 1u) * (uint64_t)vol->fat_size_sectors;
 
-    if (fat_end_sector > SIZE_MAX / FAT32_SECTOR_SIZE)
+    if (fat_end_sector > vol->total_sectors)
     {
         return -1;
     }
 
-    *out = (size_t)fat_end_sector * FAT32_SECTOR_SIZE;
+    *out = fat_end_sector * FAT32_SECTOR_SIZE;
     return 0;
 }
 
-static int fat_cache_contains(const Fat32Volume *vol, unsigned fat_index, size_t sector_offset, size_t entry_offset)
+static int fat_cache_contains(const Fat32Volume *vol, unsigned fat_index, uint64_t sector_offset, size_t entry_offset)
 {
     if (vol == 0 || !vol->fat_sector_cache_valid || vol->fat_sector_cache_fat_index != fat_index)
     {
         return 0;
     }
 
-    const uint64_t entry_start = (uint64_t)sector_offset + (uint64_t)entry_offset;
+    const uint64_t entry_start = sector_offset + entry_offset;
     const uint64_t cache_start = vol->fat_sector_cache_offset;
     const uint64_t cache_end = cache_start + (uint64_t)vol->fat_sector_cache_size;
 
     return entry_start >= cache_start && entry_start + FAT32_ENTRY_SIZE <= cache_end;
 }
 
-static int checked_fat_entry_location(const Fat32Volume *vol, uint32_t cluster, unsigned fat_index, size_t *byte_offset, size_t *entry_offset)
+static int checked_fat_entry_location(const Fat32Volume *vol, uint32_t cluster, unsigned fat_index, uint64_t *byte_offset, size_t *entry_offset)
 {
     if (vol == 0 || byte_offset == 0 || entry_offset == 0)
     {
@@ -111,12 +106,12 @@ static int checked_fat_entry_location(const Fat32Volume *vol, uint32_t cluster, 
     const uint64_t sector_number = (uint64_t)vol->reserved_sector_count + (uint64_t)fat_index * (uint64_t)vol->fat_size_sectors + fat_sector_index;
     const uint64_t fat_end = (uint64_t)vol->reserved_sector_count + (uint64_t)(fat_index + 1u) * (uint64_t)vol->fat_size_sectors;
 
-    if (sector_number >= fat_end || sector_number > SIZE_MAX / FAT32_SECTOR_SIZE)
+    if (sector_number >= fat_end || fat_end > vol->total_sectors)
     {
         return -1;
     }
 
-    *byte_offset = (size_t)sector_number * FAT32_SECTOR_SIZE;
+    *byte_offset = sector_number * FAT32_SECTOR_SIZE;
     *entry_offset = (size_t)(fat_offset % FAT32_SECTOR_SIZE);
     return 0;
 }
@@ -124,17 +119,6 @@ static int checked_fat_entry_location(const Fat32Volume *vol, uint32_t cluster, 
 static int is_data_cluster(const Fat32Volume *vol, uint32_t cluster)
 {
     return vol != 0 && cluster >= 2 && (uint64_t)cluster <= (uint64_t)vol->cluster_count + 1u;
-}
-
-static int checked_sector_byte_offset(uint64_t sector_number, size_t *out)
-{
-    if (out == 0 || sector_number > SIZE_MAX / FAT32_SECTOR_SIZE)
-    {
-        return -1;
-    }
-
-    *out = (size_t)sector_number * FAT32_SECTOR_SIZE;
-    return 0;
 }
 
 static int zero_cluster(const Fat32Volume *vol, uint32_t cluster)
@@ -151,14 +135,9 @@ static int zero_cluster(const Fat32Volume *vol, uint32_t cluster)
 
     for (uint32_t sector_index = 0; sector_index < vol->sectors_per_cluster; sector_index++)
     {
-        size_t byte_offset;
+        const uint64_t byte_offset = ((uint64_t)first_sector + sector_index) * FAT32_SECTOR_SIZE;
 
-        if (checked_sector_byte_offset((uint64_t)first_sector + sector_index, &byte_offset) != 0)
-        {
-            return -1;
-        }
-
-        if (disk_write(zero, byte_offset, sizeof(zero)) != sizeof(zero))
+        if (fat32_write_bytes(vol, zero, byte_offset, sizeof(zero)) != sizeof(zero))
         {
             return -1;
         }
@@ -203,7 +182,7 @@ int fat32_is_bad_cluster(uint32_t value)
 
 int fat32_read_fat_entry(const Fat32Volume *vol, uint32_t cluster, uint32_t *next_cluster)
 {
-    size_t byte_offset;
+    uint64_t byte_offset;
     size_t entry_offset;
     size_t cache_offset;
 
@@ -227,7 +206,7 @@ int fat32_read_fat_entry(const Fat32Volume *vol, uint32_t cluster, uint32_t *nex
 
     if (!fat_cache_contains(cache, vol->active_fat, byte_offset, entry_offset))
     {
-        size_t fat_end_offset;
+        uint64_t fat_end_offset;
         size_t cache_read_size;
 
         if (checked_fat_copy_end_offset(vol, vol->active_fat, &fat_end_offset) != 0 || byte_offset >= fat_end_offset)
@@ -235,20 +214,22 @@ int fat32_read_fat_entry(const Fat32Volume *vol, uint32_t cluster, uint32_t *nex
             return -1;
         }
 
-        cache_read_size = min_size((size_t)FAT32_FAT_CACHE_SIZE, fat_end_offset - byte_offset);
+        const uint64_t remaining = fat_end_offset - byte_offset;
+        cache_read_size = remaining < FAT32_FAT_CACHE_SIZE ? (size_t)remaining : FAT32_FAT_CACHE_SIZE;
 
-        if (disk_read(cache->fat_sector_cache, byte_offset, cache_read_size) != cache_read_size)
+        cache->fat_sector_cache_valid = 0;
+        if (fat32_read_bytes(vol, cache->fat_sector_cache, byte_offset, cache_read_size) != cache_read_size)
         {
             return -1;
         }
 
         cache->fat_sector_cache_valid = 1;
         cache->fat_sector_cache_fat_index = vol->active_fat;
-        cache->fat_sector_cache_offset = (uint64_t)byte_offset;
+        cache->fat_sector_cache_offset = byte_offset;
         cache->fat_sector_cache_size = cache_read_size;
     }
 
-    cache_offset = (size_t)(((uint64_t)byte_offset + (uint64_t)entry_offset) - cache->fat_sector_cache_offset);
+    cache_offset = (size_t)((byte_offset + entry_offset) - cache->fat_sector_cache_offset);
     *next_cluster = get_le32(&cache->fat_sector_cache[cache_offset]) & FAT32_ENTRY_MASK;
     return 0;
 }
@@ -266,7 +247,7 @@ int fat32_write_fat_entry(const Fat32Volume *vol, uint32_t cluster, uint32_t val
     for (unsigned fat_index = start; fat_index < end; fat_index++)
     {
         uint8_t sector[FAT32_SECTOR_SIZE];
-        size_t byte_offset;
+        uint64_t byte_offset;
         size_t entry_offset;
 
         if (checked_fat_entry_location(vol, cluster, fat_index, &byte_offset, &entry_offset) != 0)
@@ -274,7 +255,7 @@ int fat32_write_fat_entry(const Fat32Volume *vol, uint32_t cluster, uint32_t val
             return -1;
         }
 
-        if (disk_read(sector, byte_offset, sizeof(sector)) != sizeof(sector))
+        if (fat32_read_bytes(vol, sector, byte_offset, sizeof(sector)) != sizeof(sector))
         {
             return -1;
         }
@@ -288,7 +269,7 @@ int fat32_write_fat_entry(const Fat32Volume *vol, uint32_t cluster, uint32_t val
         const uint32_t new_value = (old_value & 0xf0000000u) | (value & FAT32_ENTRY_MASK);
         put_le32(&sector[entry_offset], new_value);
 
-        if (disk_write(sector, byte_offset, sizeof(sector)) != sizeof(sector))
+        if (fat32_write_bytes(vol, sector, byte_offset, sizeof(sector)) != sizeof(sector))
         {
             return -1;
         }
@@ -297,7 +278,7 @@ int fat32_write_fat_entry(const Fat32Volume *vol, uint32_t cluster, uint32_t val
 
         if (fat_cache_contains(cache, fat_index, byte_offset, entry_offset))
         {
-            const size_t cache_offset = (size_t)(((uint64_t)byte_offset + (uint64_t)entry_offset) - cache->fat_sector_cache_offset);
+            const size_t cache_offset = (size_t)((byte_offset + entry_offset) - cache->fat_sector_cache_offset);
 
             put_le32(&cache->fat_sector_cache[cache_offset], new_value);
         }
@@ -309,7 +290,7 @@ int fat32_write_fat_entry(const Fat32Volume *vol, uint32_t cluster, uint32_t val
 int fat32_load_fsinfo(Fat32Volume *vol)
 {
     uint8_t sector[FAT32_SECTOR_SIZE];
-    size_t byte_offset;
+    uint64_t byte_offset;
 
     if (vol == 0)
     {
@@ -325,12 +306,9 @@ int fat32_load_fsinfo(Fat32Volume *vol)
         return 0;
     }
 
-    if (checked_sector_byte_offset(vol->fsinfo_sector, &byte_offset) != 0)
-    {
-        return -1;
-    }
+    byte_offset = (uint64_t)vol->fsinfo_sector * FAT32_SECTOR_SIZE;
 
-    if (disk_read(sector, byte_offset, sizeof(sector)) != sizeof(sector))
+    if (fat32_read_bytes(vol, sector, byte_offset, sizeof(sector)) != sizeof(sector))
     {
         return -1;
     }
@@ -378,19 +356,16 @@ int fat32_flush_fsinfo(const Fat32Volume *vol)
     for (size_t i = 0; i < sizeof(sectors) / sizeof(sectors[0]); i++)
     {
         uint8_t sector[FAT32_SECTOR_SIZE];
-        size_t byte_offset;
+        uint64_t byte_offset;
 
         if (sectors[i] == 0 || sectors[i] >= vol->reserved_sector_count)
         {
             continue;
         }
 
-        if (checked_sector_byte_offset(sectors[i], &byte_offset) != 0)
-        {
-            return -1;
-        }
+        byte_offset = (uint64_t)sectors[i] * FAT32_SECTOR_SIZE;
 
-        if (disk_read(sector, byte_offset, sizeof(sector)) != sizeof(sector))
+        if (fat32_read_bytes(vol, sector, byte_offset, sizeof(sector)) != sizeof(sector))
         {
             return -1;
         }
@@ -404,13 +379,27 @@ int fat32_flush_fsinfo(const Fat32Volume *vol)
         put_le32(&sector[488], vol->free_cluster_count);
         put_le32(&sector[492], vol->next_free_cluster);
 
-        if (disk_write(sector, byte_offset, sizeof(sector)) != sizeof(sector))
+        if (fat32_write_bytes(vol, sector, byte_offset, sizeof(sector)) != sizeof(sector))
         {
             return -1;
         }
     }
 
     return 0;
+}
+
+/* The FAT change has already committed. Reporting allocation failure here
+ * would leak the new cluster, and reporting a failed free could leave a live
+ * directory entry pointing at freed space. Continue without on-disk hints. */
+static void flush_allocation_hints(Fat32Volume *vol)
+{
+    if (fat32_flush_fsinfo(vol) != 0)
+    {
+        vol->fsinfo_valid = 0;
+#ifdef __PLATFORM_NEMU
+        Log("FAT32: cannot update FSInfo on %s, disabling allocation hints", vol->read ? "/sd" : "/");
+#endif
+    }
 }
 
 int fat32_alloc_cluster(Fat32Volume *vol, uint32_t preferred_after, uint32_t *out_cluster)
@@ -462,17 +451,14 @@ int fat32_alloc_cluster(Fat32Volume *vol, uint32_t preferred_after, uint32_t *ou
         }
 
         mark_cluster_allocated(vol, cluster);
-
-        if (fat32_flush_fsinfo(vol) != 0)
-        {
-            return -1;
-        }
+        flush_allocation_hints(vol);
 
         *out_cluster = cluster;
         return 0;
     }
 
-    return -1;
+    /* Only a full scan proves exhaustion. FSInfo may be missing or stale. */
+    return FAT32_NO_SPACE;
 }
 
 int fat32_free_chain(Fat32Volume *vol, uint32_t first_cluster)
@@ -512,7 +498,8 @@ int fat32_free_chain(Fat32Volume *vol, uint32_t first_cluster)
 
         if (fat32_is_end_of_chain(next))
         {
-            return fat32_flush_fsinfo(vol);
+            flush_allocation_hints(vol);
+            return 0;
         }
 
         if (next == 0 || fat32_is_bad_cluster(next) || !is_data_cluster(vol, next))

@@ -2,6 +2,9 @@
 # by configure. Supply its internal declarations and private headers explicitly;
 # a bare-metal compiler must not borrow these headers from the host Linux SDK.
 CFLAGS += -D_COMPILING_NEWLIB -D_NO_GETPASS
+# Use libos's rename syscall so read-only mounts can reject either path.
+# Newlib's fallback uses hard links, which Nanos-lite does not implement.
+CFLAGS += -DHAVE_RENAME
 INC_PATH += $(NAVY_HOME)/libs/libc/src/posix
 
 # Navy has no terminal echo/signal-mask implementation for getpass (disabled

@@ -1,6 +1,9 @@
 
 # riscv64 debian镜像制作
 
+以下是 Debian 镜像的制作记录。NEMU 默认以只读方式打开 SD 卡。使用只读模式时，请跳过交换分区和
+`swapon` 步骤。需要写入的目录须单独配置可写存储。
+
 制作需要`qemu-riscv64-static`, 建议在debian 10或ubuntu 19.04的系统(可尝试使用docker)中进行操作.
 
 * 创建空镜像和分区
@@ -164,9 +167,7 @@ sudo umount /mnt  # 记得卸载! 在未卸载镜像的情况下通过可写方�
 sudo losetup -d /dev/loop0  # 删除loop设备
 ```
 
-* 修改`nemu/src/device/sdcard.c`中`init_sdcard()`中打开的镜像文件路径, 即可使用制作的镜像.
-在i9-9900k上测试, 约90s后看到debian的登录提示符.
-
-* 当以可写方式启动镜像时, NEMU遇到错误或通过Ctrl+C直接退出NEMU时, 可能会损坏镜像的崩溃一致性, 此时可以通过fsck命令修复分区.
+* 启动前运行 `export NEMU_SDCARD="$PWD/debian.img"`。如需写入，另设 `NEMU_SDCARD_MODE=rw`，
+  并调整 [Linux 根文件系统挂载参数](../sdcard/README.md)。
 
 * 更多命令可参考[这里](https://github.com/carlosedp/riscv-bringup/blob/master/Debian-Rootfs-Guide.md).

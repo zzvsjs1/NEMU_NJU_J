@@ -1,14 +1,5 @@
-#include "backend.h"
+#include "../fs_internal.h"
 #include "fat32.h"
-
-#ifndef SEEK_SET
-enum
-{
-    SEEK_SET,
-    SEEK_CUR,
-    SEEK_END
-};
-#endif
 
 /*
  * fs.c stores regular-file metadata through the backend-neutral FsFile type,
@@ -20,6 +11,8 @@ static Fat32File to_fat32_file(const FsFile *file)
 {
     Fat32File fat_file;
 
+    fat_file.volume = file->u.fat32.volume;
+    fat_file.no_space = false;
     fat_file.attr = file->u.fat32.attr;
     fat_file.first_cluster = file->u.fat32.first_cluster;
     fat_file.size = (uint32_t)file->size;
@@ -36,6 +29,7 @@ static Fat32File to_fat32_file(const FsFile *file)
 static void from_fat32_file(FsFile *file, const Fat32File *fat_file)
 {
     file->size = fat_file->size;
+    file->u.fat32.volume = fat_file->volume;
     file->u.fat32.attr = fat_file->attr;
     file->u.fat32.first_cluster = fat_file->first_cluster;
     file->u.fat32.dir_entry_offset = fat_file->dir_entry_offset;
@@ -51,6 +45,7 @@ static Fat32Dir to_fat32_dir(const FsDir *dir)
 {
     Fat32Dir fat_dir;
 
+    fat_dir.volume = dir->u.fat32.volume;
     fat_dir.first_cluster = dir->u.fat32.first_cluster;
     fat_dir.next_entry_index = dir->u.fat32.next_entry_index;
     return fat_dir;
@@ -61,6 +56,7 @@ static Fat32Dir to_fat32_dir(const FsDir *dir)
  */
 static void from_fat32_dir(FsDir *dir, const Fat32Dir *fat_dir)
 {
+    dir->u.fat32.volume = fat_dir->volume;
     dir->u.fat32.first_cluster = fat_dir->first_cluster;
     dir->u.fat32.next_entry_index = fat_dir->next_entry_index;
 }
@@ -80,7 +76,28 @@ static void metadata_from_fat32_entry(FsMetadata *out, const Fat32DirEntry *entr
  */
 static int fat32_fs_init(void)
 {
-    return fat32_backend_init();
+    if (fat32_backend_init() != 0)
+        return -1;
+
+#ifdef __PLATFORM_NEMU
+    bool writable;
+    uint32_t sectors = sdcard_init(&writable);
+    if (sectors != 0)
+    {
+        if (fat32_backend_mount_sd(sdcard_read, writable ? sdcard_write : NULL, sectors) == 0)
+            Log("Mounted /sd %s (%u sectors)", writable ? "read-write" : "read-only", sectors);
+        else
+            Log("Ignoring SD card: unreadable or unsupported FAT32 image");
+    }
+#endif
+
+    return 0;
+}
+
+static FsVolume fat32_fs_volume(const char *path)
+{
+    const Fat32Volume *card = fat32_backend_sd_volume(path);
+    return (FsVolume){.dev = card ? 1u : 0u, .read_only = card && fat32_read_only(card)};
 }
 
 /*
@@ -106,10 +123,9 @@ static int fat32_fs_create(const char *path, FsFile *out)
 {
     Fat32File fat_file;
 
-    if (fat32_backend_create(path, &fat_file) != 0)
-    {
-        return -1;
-    }
+    const int result = fat32_backend_create(path, &fat_file);
+    if (result != 0)
+        return result == FAT32_NO_SPACE ? -FS_ENOSPC : result;
 
     from_fat32_file(out, &fat_file);
     return 0;
@@ -185,11 +201,14 @@ static size_t fat32_fs_read(FsFile *file, size_t offset, void *buf, size_t len)
  */
 static size_t fat32_fs_write(FsFile *file, size_t offset, const void *buf, size_t len)
 {
+    if (offset > UINT32_MAX || len > (size_t)UINT32_MAX - offset)
+        return (size_t)-FS_EFBIG;
+
     Fat32File fat_file = to_fat32_file(file);
     const size_t ret = fat32_backend_write(&fat_file, offset, buf, len);
 
     from_fat32_file(file, &fat_file);
-    return ret;
+    return !ret && fat_file.no_space ? (size_t)-FS_ENOSPC : ret;
 }
 
 /*
@@ -242,7 +261,7 @@ static int fat32_fs_truncate(FsFile *file, size_t size)
 
     ret = fat32_backend_truncate(&fat_file, (uint32_t)size);
     from_fat32_file(file, &fat_file);
-    return ret;
+    return fat_file.no_space ? -FS_ENOSPC : ret;
 }
 
 /*
@@ -258,7 +277,8 @@ static int fat32_fs_unlink(const char *path)
  */
 static int fat32_fs_mkdir(const char *path)
 {
-    return fat32_backend_mkdir(path);
+    int result = fat32_backend_mkdir(path);
+    return result == FAT32_NO_SPACE ? -FS_ENOSPC : result;
 }
 
 /*
@@ -274,7 +294,8 @@ static int fat32_fs_rmdir(const char *path)
  */
 static int fat32_fs_rename(const char *old_path, const char *new_path)
 {
-    return fat32_backend_rename(old_path, new_path);
+    int result = fat32_backend_rename(old_path, new_path);
+    return result == FAT32_NO_SPACE ? -FS_ENOSPC : result;
 }
 
 /*
@@ -291,6 +312,7 @@ static int fat32_fs_close(FsFile *file)
 
 const FsBackend regular_fs_backend = {
     .init = fat32_fs_init,
+    .volume = fat32_fs_volume,
     .open = fat32_fs_open,
     .create = fat32_fs_create,
     .lookup = fat32_fs_lookup,

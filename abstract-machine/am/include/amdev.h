@@ -59,6 +59,13 @@ AM_DEVREG(27, SYNTH_CTRL, WR, uint32_t model; uint32_t sample_rate; bool ok);
 AM_DEVREG(28, SYNTH_MIDI, WR, uint32_t model; const void *data; size_t bytes; bool port_b);
 AM_DEVREG(29, SYNTH_RENDER, WR, uint32_t model; void *data; size_t bytes);
 AM_DEVREG(30, SYNTH_STATUS, WR, uint32_t model; bool ok; uint32_t pending);
+
+/* The removable card is independent of AM_DISK. Each request transfers one
+ * sector synchronously using a caller-owned buffer and reports errors via ok. */
+#define AM_SDCARD_SECTOR_SIZE 512u
+AM_DEVREG(31, SDCARD_CONFIG, RD, uint32_t sectors; bool writable);
+AM_DEVREG(32, SDCARD_READ, WR, uint32_t sector; uint32_t *buf; bool ok);
+AM_DEVREG(33, SDCARD_WRITE, WR, uint32_t sector; const uint32_t *buf; bool ok);
 #endif
 
 // Input

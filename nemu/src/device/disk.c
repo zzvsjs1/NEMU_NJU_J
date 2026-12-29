@@ -1,5 +1,6 @@
 #include <common.h>
 #include <device/map.h>
+#include "../../../abstract-machine/am/src/platform/nemu/include/nemu-storage.h"
 #include <memory/paddr.h>
 #if defined(CONFIG_ISA_riscv32) || defined(CONFIG_ISA_riscv64)
 #include <isa-jit.h>
@@ -9,27 +10,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define DISK_BLKSZ 512u
-#define DISK_CMD_GO 1u
 #define DISK_PATH_BUFSZ 4096
 #define DISK_SOURCE_BUFSZ 64
 #define PMEM_BASE CONFIG_MBASE
-
-enum
-{
-    reg_present,
-    reg_blksz,
-    reg_blkcnt,
-    reg_ready,
-    reg_write,
-    reg_buf,
-    reg_blkno,
-    reg_io_blkcnt,
-    reg_cmd,
-    nr_reg,
-};
 
 static uint32_t *disk_base = NULL;
 static FILE *disk_img = NULL;
@@ -39,6 +26,25 @@ static size_t disk_map_size = 0;
 static uint32_t disk_blkcnt = 0;
 static char disk_img_path[DISK_PATH_BUFSZ] = "";
 static char disk_img_source[DISK_SOURCE_BUFSZ] = "";
+
+#ifdef CONFIG_HAS_SDCARD
+/* The primary disk is opened first and is always writable. A second mount
+ * of the same inode would have independent FAT caches, even through a link. */
+bool disk_uses_image(int fd)
+{
+    if (disk_img == NULL)
+        return false;
+
+    struct stat disk, card;
+    if (fstat(fileno(disk_img), &disk) != 0 || fstat(fd, &card) != 0)
+    {
+        Log("disk: cannot compare backing images: %s", strerror(errno));
+        return true;
+    }
+
+    return disk.st_dev == card.st_dev && disk.st_ino == card.st_ino;
+}
+#endif
 
 static uint32_t blocks_for_size(size_t size)
 {
@@ -313,6 +319,14 @@ static void disk_io_handler(uint32_t offset, int len, bool is_write)
 
     const uint32_t reg = offset / sizeof(uint32_t);
     Assert(reg < nr_reg, "disk: register %u is outside the disk MMIO range", reg);
+
+    /* AM cannot safely probe an unmapped MMIO address. Advertise the optional
+     * controller even when this disk has no image and the card slot is empty. */
+    if (reg == reg_sdcard_mmio)
+    {
+        disk_base[reg] = MUXDEF(CONFIG_HAS_SDCARD, CONFIG_SDCARD_CTL_MMIO, 0);
+        return;
+    }
 
     if (is_write && reg == reg_cmd)
     {

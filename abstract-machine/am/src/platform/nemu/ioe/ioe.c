@@ -25,6 +25,9 @@ void __am_synth_status(AM_SYNTH_STATUS_T *);
 void __am_disk_config(AM_DISK_CONFIG_T *cfg);
 void __am_disk_status(AM_DISK_STATUS_T *stat);
 void __am_disk_blkio(AM_DISK_BLKIO_T *io);
+void __am_sdcard_config(AM_SDCARD_CONFIG_T *cfg);
+void __am_sdcard_read(AM_SDCARD_READ_T *io);
+void __am_sdcard_write(AM_SDCARD_WRITE_T *io);
 
 static void __am_timer_config(AM_TIMER_CONFIG_T *cfg)
 {
@@ -57,7 +60,8 @@ static void *lut[128] = {
     [AM_AUDIO_STATUS] = __am_audio_status,     [AM_AUDIO_PLAY] = __am_audio_play,     [AM_DISK_CONFIG] = __am_disk_config,
     [AM_DISK_STATUS] = __am_disk_status,       [AM_DISK_BLKIO] = __am_disk_blkio,     [AM_NET_CONFIG] = __am_net_config,
     [AM_SYNTH_CTRL] = __am_synth_ctrl,         [AM_SYNTH_MIDI] = __am_synth_midi,     [AM_SYNTH_RENDER] = __am_synth_render,
-    [AM_SYNTH_STATUS] = __am_synth_status,
+    [AM_SYNTH_STATUS] = __am_synth_status,     [AM_SDCARD_CONFIG] = __am_sdcard_config, [AM_SDCARD_READ] = __am_sdcard_read,
+    [AM_SDCARD_WRITE] = __am_sdcard_write,
 };
 
 static void fail(void *buf)

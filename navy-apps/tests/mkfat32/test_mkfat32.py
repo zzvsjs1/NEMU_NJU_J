@@ -1,12 +1,16 @@
 import hashlib
+import json
 import struct
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "mkfat32.py"
+CARD_SCRIPT = ROOT / "scripts" / "mksdcard.py"
 EOC_MIN = 0x0FFFFFF8
 
 
@@ -115,8 +119,58 @@ def decode_lfn_payload(entry: bytes) -> str:
     return "".join(chars)
 
 
-def build_image(fsroot: Path, image: Path) -> None:
-    subprocess.check_call([sys.executable, str(SCRIPT), str(fsroot), str(image)])
+def build_image(fsroot: Path, image: Path, *options: str) -> None:
+    subprocess.check_call([sys.executable, str(SCRIPT), *options, str(fsroot), str(image)])
+
+
+def test_menu_card_handles_literal_paths_and_never_follows_output_links(tmp_path: Path) -> None:
+    config = tmp_path / "auto.conf"
+    image = tmp_path / 'saves #1 = "card".img'
+    config.write_text(
+        f"CONFIG_SDCARD_IMG_PATH={json.dumps(str(image))}\n"
+        "CONFIG_SDCARD_FIXED_SIZE=y\nCONFIG_SDCARD_SIZE_MIB=32768\n"
+    )
+    command = [sys.executable, "-B", str(CARD_SCRIPT), str(config)]
+    subprocess.check_call(command, env={})
+    layout = parse_layout(image)
+    assert image.stat().st_size == 32 << 30
+    assert directory_entries(read_cluster(image, layout, 2)) == []
+
+    link = tmp_path / "link.img"
+    link.symlink_to(tmp_path / "missing")
+    for path in ("", str(link), str(image)):
+        result = subprocess.run(command, env={"NEMU_SDCARD": path}, capture_output=True, text=True)
+        assert result.returncode != 0 and "Traceback" not in result.stderr
+
+    assert link.is_symlink() and not link.exists()
+    assert parse_layout(image) == layout
+
+
+@pytest.mark.parametrize("size", ["63", "32769", "invalid"])
+def test_menu_card_rejects_invalid_saved_capacity(tmp_path: Path, size: str) -> None:
+    config = tmp_path / "auto.conf"
+    image = tmp_path / "card.img"
+    config.write_text(f'CONFIG_SDCARD_IMG_PATH=""\nCONFIG_SDCARD_FIXED_SIZE=y\nCONFIG_SDCARD_SIZE_MIB={size}\n')
+    result = subprocess.run([sys.executable, "-B", str(CARD_SCRIPT), str(config)], env={"NEMU_SDCARD": str(image)}, capture_output=True, text=True)
+    assert result.returncode != 0 and "64M to 32G" in result.stderr
+    assert not image.exists()
+
+
+def test_builder_never_truncates_a_mounted_card(tmp_path: Path) -> None:
+    fcntl = pytest.importorskip("fcntl")
+    fsroot = tmp_path / "fsimg"
+    fsroot.mkdir()
+    image = tmp_path / "card.img"
+    image.write_bytes(b"existing save")
+
+    with image.open("rb") as mounted:
+        fcntl.flock(mounted, fcntl.LOCK_SH)
+        result = subprocess.run([sys.executable, str(SCRIPT), "--size", "64M", str(fsroot), str(image)], capture_output=True, text=True)
+        assert result.returncode != 0 and "in use" in result.stderr
+        assert mounted.read() == b"existing save"
+
+    build_image(fsroot, image, "--size", "64M")
+    assert image.stat().st_size == 64 << 20
 
 
 def test_mkfat32_writes_valid_boot_sector(tmp_path: Path) -> None:
@@ -187,6 +241,122 @@ def test_mkfat32_layout_has_task2_compatible_fat_capacity(tmp_path: Path) -> Non
     assert layout.first_data == layout.reserved + layout.fats * layout.fatsz
     assert layout.cluster_count >= 65525
     assert layout.fatsz * 512 // 4 >= layout.cluster_count + 2
+    # Automatic sizing keeps one sector each for the root and the file,
+    # plus the original 64 MiB of writable space.
+    assert layout.spc == 1
+    assert layout.cluster_count == 2 + 64 * 2048
+
+
+@pytest.mark.parametrize(
+    "size,mib,spc",
+    [
+        ("64M", 64, 1),
+        ("129MiB", 129, 2),
+        ("257M", 257, 4),
+        ("1500M", 1500, 8),
+        ("8GiB", 8192, 8),
+        ("9g", 9216, 16),
+        ("32G", 32768, 32),
+    ],
+)
+def test_fixed_capacity_is_exact_and_sparse(tmp_path: Path, size: str, mib: int, spc: int) -> None:
+    fsroot = tmp_path / "fsimg"
+    fsroot.mkdir()
+    image = tmp_path / "card.img"
+    build_image(fsroot, image, "--size", size)
+
+    layout = parse_layout(image)
+    assert image.stat().st_size == mib * 1024 * 1024 == layout.total * 512
+    assert image.stat().st_blocks * 512 < 1024 * 1024
+    assert layout.spc == spc
+    assert layout.cluster_count >= 65525
+    assert layout.fatsz * 128 >= layout.cluster_count + 2
+
+    # Removing one sector per FAT must leave too few entries for the
+    # resulting (slightly larger) data region.
+    larger_data = layout.total - layout.first_data + layout.fats
+    assert (layout.fatsz - 1) * 128 < larger_data // spc + 2
+    assert read_sector(image, 0) == read_sector(image, 6)
+    assert read_sector(image, 1) == read_sector(image, 7)
+    assert struct.unpack_from("<II", read_sector(image, 1), 488) == (layout.cluster_count - 1, 3)
+    assert read_sector(image, layout.reserved) == read_sector(image, layout.reserved + layout.fatsz)
+    assert fat_entry(image, layout, 2) >= EOC_MIN
+    assert fat_entry(image, layout, layout.cluster_count + 1) == 0
+
+
+def test_multisector_clusters_preserve_file_contents_and_padding(tmp_path: Path) -> None:
+    fsroot = tmp_path / "fsimg"
+    (fsroot / "MUSIC").mkdir(parents=True)
+    payload = bytes(range(251)) * 141
+    (fsroot / "MUSIC" / "TRACK.BIN").write_bytes(payload)
+    image = tmp_path / "card.img"
+    build_image(fsroot, image, "--size", "32GiB")
+
+    layout = parse_layout(image)
+    root = directory_entries(read_cluster(image, layout, 2))
+    music = find_short_entry(root, b"MUSIC      ")
+    entries = directory_entries(read_cluster(image, layout, first_cluster(music)))
+    track = find_short_entry(entries, b"TRACK   BIN")
+    assert file_size(track) == len(payload)
+    cluster = first_cluster(track)
+    data = bytearray()
+
+    for _ in range(3):
+        data.extend(read_cluster(image, layout, cluster))
+        cluster = fat_entry(image, layout, cluster)
+
+    assert cluster >= EOC_MIN
+    assert data == payload.ljust(3 * 16384, b"\x00")
+    assert struct.unpack_from("<II", read_sector(image, 1), 488) == (layout.cluster_count - 5, 7)
+
+
+def test_fixed_capacity_allows_exact_fit_and_rejects_an_extra_byte(tmp_path: Path) -> None:
+    fsroot = tmp_path / "fsimg"
+    fsroot.mkdir()
+    image = tmp_path / "card.img"
+    # 64 MiB has 131072 sectors, minus 32 reserved, two 1009-sector
+    # FATs and the root directory's single cluster.
+    available = (131072 - 32 - 2 * 1009 - 1) * 512
+    source = fsroot / "FULL.BIN"
+
+    with source.open("wb") as stream:
+        stream.seek(available - 1)
+        stream.write(b"X")
+
+    build_image(fsroot, image, "--size", "64M")
+    assert struct.unpack_from("<II", read_sector(image, 1), 488) == (0, 0xFFFFFFFF)
+    assert read_sector(image, 131071)[-1:] == b"X"
+    assert image.stat().st_blocks * 512 < 4 * 1024 * 1024
+
+    with source.open("ab") as stream:
+        stream.write(b"Y")
+
+    assert_rejected_without_overwriting(fsroot, image, "64M", "fit")
+
+
+def assert_rejected_without_overwriting(fsroot: Path, image: Path, size: str, diagnostic: str) -> None:
+    image.write_bytes(b"original")
+    result = subprocess.run([sys.executable, str(SCRIPT), "--size", size, str(fsroot), str(image)], capture_output=True, text=True)
+    assert result.returncode != 0
+    assert diagnostic in result.stderr
+    assert image.stat().st_size == 8 and image.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("size", ["63M", "32769MiB", "33G", "128", "1.5G", "1MB", "0G"])
+def test_invalid_capacity_preserves_existing_image(tmp_path: Path, size: str) -> None:
+    fsroot = tmp_path / "fsimg"
+    fsroot.mkdir()
+    assert_rejected_without_overwriting(fsroot, tmp_path / "card.img", size, "64M")
+
+
+def test_too_large_fat32_file_preserves_existing_image(tmp_path: Path) -> None:
+    fsroot = tmp_path / "fsimg"
+    fsroot.mkdir()
+
+    with (fsroot / "TOO-BIG.BIN").open("wb") as stream:
+        stream.truncate(1 << 32)
+
+    assert_rejected_without_overwriting(fsroot, tmp_path / "card.img", "8G", "TOO-BIG.BIN")
 
 
 def test_root_level_directory_dotdot_points_to_cluster_zero(tmp_path: Path) -> None:

@@ -8,6 +8,7 @@
 !*.[cSh]
 !*.cpp
 !scripts/**/*.mk
+!scripts/mksdcard.py
 !*.mk
 build/
 repo/

@@ -439,6 +439,27 @@ static void test_rename_replaces_existing_regular_file(void)
     fat32_test_disk_close();
 }
 
+static void test_long_name_spans_directory_clusters(void)
+{
+    Fat32File file;
+    assert(system("rm -rf fat32-posix-work && mkdir -p fat32-posix-work/fsimg/DIR") == 0);
+    /* Dot, dotdot and 13 short entries leave one free slot in the cluster. */
+    for (int i = 0; i < 13; i++)
+    {
+        char path[64];
+        snprintf(path, sizeof(path), "fat32-posix-work/fsimg/DIR/F%d", i);
+        write_text_file(path, "");
+    }
+
+    assert(system("python3 ../../../navy-apps/scripts/mkfat32.py --size 64M fat32-posix-work/fsimg " POSIX_IMAGE) == 0);
+    reopen_backend_image();
+    assert(fat32_backend_create("/DIR/Save Game.dat", &file) == 0);
+    assert(fat32_backend_close(&file) == 0);
+    assert(fat32_backend_open("/DIR/Save Game.dat", &file) == 0);
+    assert(fat32_backend_close(&file) == 0);
+    fat32_test_disk_close();
+}
+
 /*
  * Run all POSIX-like FAT32 backend behaviour tests.
  */
@@ -453,6 +474,7 @@ int main(void)
     test_truncate_shrinks_and_extends_with_zero_fill();
     test_rename_regular_file_preserves_data();
     test_rename_replaces_existing_regular_file();
+    test_long_name_spans_directory_clusters();
     puts("fat32_posix tests passed");
     return 0;
 }

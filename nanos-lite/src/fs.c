@@ -148,14 +148,130 @@ static int find_special_file(const char *pathname)
     return -1;
 }
 
-static FsMetadata metadata_from_file(const FsFile *file)
+/* Resolve parents before choosing a mount, so /bin/../sd enters the card
+ * and /sd/.. returns to the system root. Check each directory before
+ * dropping it: /missing/../file must not become a successful open. */
+static const char *resolve_path(const char *name, char *buf, size_t capacity)
+{
+    const char *path = fs_normalise_path(name, buf, capacity);
+    if (!path || !regular_fs_backend.volume)
+        return path;
+
+    const char *p = path;
+    while (*p)
+    {
+        if (p[0] == '/' && p[1] == '.' && p[2] == '.' && (!p[3] || p[3] == '/'))
+            break;
+
+        p++;
+    }
+
+    if (!*p)
+        return path;
+
+    /* The output never overtakes the input, including when path == buf. */
+    size_t used = 0;
+    p = path;
+    while (*p)
+    {
+        while (*p == '/')
+            p++;
+
+        const char *start = p;
+        while (*p && *p != '/')
+            p++;
+
+        size_t length = p - start;
+        if (!length || (length == 1 && start[0] == '.'))
+            continue;
+
+        if (length == 2 && start[0] == '.' && start[1] == '.')
+        {
+            if (used)
+            {
+                FsMetadata parent;
+                buf[used] = '\0';
+                if (regular_fs_backend.lookup(buf, &parent) != 0 || !parent.is_dir)
+                    return NULL;
+
+                do
+                {
+                    used--;
+                } while (used && buf[used] != '/');
+            }
+
+            continue;
+        }
+
+        if (length + 2 > capacity - used)
+            return NULL;
+
+        buf[used++] = '/';
+        memmove(buf + used, start, length);
+        used += length;
+    }
+
+    buf[used] = '\0';
+    return used ? buf : "/";
+}
+
+static FsVolume path_volume(const char *path)
+{
+    return regular_fs_backend.volume ? regular_fs_backend.volume(path) : (FsVolume){0};
+}
+
+static FsMetadata metadata_from_file(const FsFile *file, FsVolume volume)
 {
     FsMetadata metadata;
 
+    metadata.volume = volume;
     metadata.is_dir = 0;
     metadata.size = file->size;
     metadata.inode = file->u.fat32.dir_entry_offset != 0 ? file->u.fat32.dir_entry_offset : file->u.flat.disk_offset;
     return metadata;
+}
+
+static bool same_open_entry(const OpenFile *open, const FsMetadata *entry)
+{
+    return open->references && (open->kind == OPEN_REGULAR || open->kind == OPEN_DIRECTORY) &&
+           open->metadata.volume.dev == entry->volume.dev && open->metadata.is_dir == entry->is_dir && open->metadata.inode == entry->inode;
+}
+
+/* Independent opens have their own offsets but must agree on the card file's
+ * length and cluster chain, including after another handle truncates it. */
+static void publish_card_file(FsVolume volume, const FsFile *file)
+{
+    if (!volume.dev || volume.read_only)
+        return;
+
+    FsMetadata entry = metadata_from_file(file, volume);
+    for (size_t i = 0; i < FS_MAX_OPEN_DESCRIPTIONS; i++)
+    {
+        OpenFile *open = &open_files[i];
+        if (same_open_entry(open, &entry))
+        {
+            open->file = *file;
+            open->metadata.size = file->size;
+        }
+    }
+}
+
+/* FAT32 descriptors keep the physical directory slot for metadata writes.
+ * Moving or reusing that slot while it is open could overwrite another file. */
+static bool card_entry_open(FsVolume volume, const char *path)
+{
+    FsMetadata entry;
+    if (!volume.dev || regular_fs_backend.lookup(path, &entry) != 0)
+        return false;
+
+    entry.volume = volume;
+    for (size_t i = 0; i < FS_MAX_OPEN_DESCRIPTIONS; i++)
+    {
+        if (same_open_entry(&open_files[i], &entry))
+            return true;
+    }
+
+    return false;
 }
 
 /*
@@ -169,10 +285,16 @@ static void fill_stat_from_metadata(NanosStat *buf, const FsMetadata *metadata)
     memset(buf, 0, sizeof(*buf));
     buf->ino = metadata->inode;
     buf->mode = (metadata->is_dir ? NANOS_S_IFDIR : NANOS_S_IFREG) | (metadata->is_dir ? 0755u : 0644u);
+    buf->dev = metadata->volume.dev;
+    if (metadata->volume.read_only)
+    {
+        buf->mode &= ~0222u;
+    }
+
     buf->nlink = metadata->is_dir ? 2u : 1u;
     buf->size = (int64_t)metadata->size;
     buf->blksize = 512;
-    buf->blocks = (int64_t)((metadata->size + 511u) / 512u);
+    buf->blocks = (int64_t)(((uint64_t)metadata->size + 511u) / 512u);
 }
 
 /*
@@ -371,7 +493,7 @@ int fs_open(const char *pathname, int flags, int mode)
 
     if (special < 0)
     {
-        path = fs_normalise_path(pathname, path_buffer, sizeof(path_buffer));
+        path = resolve_path(pathname, path_buffer, sizeof(path_buffer));
 
         if (path == NULL)
         {
@@ -418,6 +540,11 @@ int fs_open(const char *pathname, int flags, int mode)
         return fd;
     }
 
+    /* Check the mount before O_CREAT can fall through to the system disk. */
+    const FsVolume volume = path_volume(path);
+    if (volume.read_only && (flags & (FS_O_ACCMODE | FS_O_CREAT | FS_O_TRUNC | FS_O_APPEND)))
+        return -FS_EROFS;
+
     if ((flags & FS_O_DIRECTORY) != 0)
     {
         FsDir directory;
@@ -445,6 +572,7 @@ int fs_open(const char *pathname, int flags, int mode)
             open->metadata.inode = directory.u.fat32.first_cluster;
         }
 
+        open->metadata.volume = volume;
         return fd;
     }
 
@@ -457,9 +585,14 @@ int fs_open(const char *pathname, int flags, int mode)
         return -17; /* EEXIST */
     }
 
-    if (!exists && ((flags & FS_O_CREAT) == 0 || regular_fs_backend.create(path, &file) != 0))
+    if (!exists)
     {
-        return -2; /* ENOENT */
+        if (!(flags & FS_O_CREAT))
+            return -FS_ENOENT;
+
+        int result = regular_fs_backend.create(path, &file);
+        if (result != 0)
+            return result == -1 ? -FS_ENOENT : result;
     }
 
     if ((flags & FS_O_TRUNC) != 0 &&
@@ -468,6 +601,9 @@ int fs_open(const char *pathname, int flags, int mode)
         regular_fs_backend.close(&file);
         return -FS_EINVAL;
     }
+
+    if (flags & FS_O_TRUNC)
+        publish_card_file(volume, &file);
 
     int fd = allocate_fd(OPEN_REGULAR, flags);
 
@@ -479,7 +615,7 @@ int fs_open(const char *pathname, int flags, int mode)
 
     OpenFile *open = open_file(fd);
     open->file = file;
-    open->metadata = metadata_from_file(&file);
+    open->metadata = metadata_from_file(&file, volume);
     open->offset = (flags & FS_O_APPEND) != 0 ? file.size : 0;
     return fd;
 }
@@ -518,6 +654,8 @@ size_t fs_read(int fd, void *buffer, size_t length)
     else if (open->kind == OPEN_REGULAR)
     {
         result = regular_fs_backend.read(&open->file, open->offset, buffer, length);
+        if (open->metadata.volume.dev && !result && length && open->offset < open->file.size)
+            return (size_t)-FS_EIO;
     }
     else
     {
@@ -572,6 +710,11 @@ size_t fs_write(int fd, const void *buffer, size_t length)
     else if (open->kind == OPEN_REGULAR)
     {
         result = regular_fs_backend.write(&open->file, open->offset, buffer, length);
+        if (open->metadata.volume.dev && !result && length)
+            return (size_t)-FS_EIO;
+
+        if (open->file.size != open->metadata.size)
+            publish_card_file(open->metadata.volume, &open->file);
     }
     else
     {
@@ -944,7 +1087,7 @@ int fs_stat(const char *pathname, NanosStat *buf)
         return 0;
     }
 
-    path = fs_normalise_path(pathname, path_buf, sizeof(path_buf));
+    path = resolve_path(pathname, path_buf, sizeof(path_buf));
 
     if (path == 0)
     {
@@ -968,6 +1111,7 @@ int fs_stat(const char *pathname, NanosStat *buf)
         return -1;
     }
 
+    metadata.volume = path_volume(path);
     fill_stat_from_metadata(buf, &metadata);
     return 0;
 }
@@ -1119,6 +1263,7 @@ int fs_ftruncate(int fd, size_t size)
     if (result == 0)
     {
         open->metadata.size = open->file.size;
+        publish_card_file(open->metadata.volume, &open->file);
     }
 
     return result;
@@ -1138,7 +1283,10 @@ int fs_truncate(const char *pathname, size_t size)
      * Path-based operations all normalise at the VFS boundary.  Backends keep
      * their simpler contract: they only ever receive absolute Navy paths.
      */
-    path = fs_normalise_path(pathname, path_buf, sizeof(path_buf));
+    path = resolve_path(pathname, path_buf, sizeof(path_buf));
+
+    if (path && path_volume(path).read_only)
+        return -FS_EROFS;
 
     if (path == 0 || regular_fs_backend.open(path, &file) != 0)
     {
@@ -1146,6 +1294,9 @@ int fs_truncate(const char *pathname, size_t size)
     }
 
     ret = regular_fs_backend.truncate(&file, size);
+    if (ret == 0)
+        publish_card_file(path_volume(path), &file);
+
     regular_fs_backend.close(&file);
     return ret;
 }
@@ -1156,14 +1307,18 @@ int fs_truncate(const char *pathname, size_t size)
 int fs_unlink(const char *pathname)
 {
     char path_buf[FS_NORMALISED_PATH_MAX];
-    const char *path = fs_normalise_path(pathname, path_buf, sizeof(path_buf));
+    const char *path = resolve_path(pathname, path_buf, sizeof(path_buf));
 
     if (path == 0)
     {
         return -1;
     }
 
-    return regular_fs_backend.unlink(path);
+    FsVolume volume = path_volume(path);
+    if (volume.read_only)
+        return -FS_EROFS;
+
+    return card_entry_open(volume, path) ? -FS_EBUSY : regular_fs_backend.unlink(path);
 }
 
 /*
@@ -1177,14 +1332,14 @@ int fs_mkdir(const char *pathname, int mode)
 
     (void)mode;
 
-    path = fs_normalise_path(pathname, path_buf, sizeof(path_buf));
+    path = resolve_path(pathname, path_buf, sizeof(path_buf));
 
     if (path == 0)
     {
         return -1;
     }
 
-    return regular_fs_backend.mkdir(path);
+    return path_volume(path).read_only ? -FS_EROFS : regular_fs_backend.mkdir(path);
 }
 
 /*
@@ -1193,14 +1348,18 @@ int fs_mkdir(const char *pathname, int mode)
 int fs_rmdir(const char *pathname)
 {
     char path_buf[FS_NORMALISED_PATH_MAX];
-    const char *path = fs_normalise_path(pathname, path_buf, sizeof(path_buf));
+    const char *path = resolve_path(pathname, path_buf, sizeof(path_buf));
 
     if (path == 0)
     {
         return -1;
     }
 
-    return regular_fs_backend.rmdir(path);
+    FsVolume volume = path_volume(path);
+    if (volume.read_only)
+        return -FS_EROFS;
+
+    return card_entry_open(volume, path) ? -FS_EBUSY : regular_fs_backend.rmdir(path);
 }
 
 /*
@@ -1213,16 +1372,27 @@ int fs_rename(const char *old_path, const char *new_path)
 
     /*
      * Each side of rename may be relative.  Use two buffers because
-     * fs_normalise_path() returns the caller-provided buffer for relative input;
+     * resolve_path() returns the caller-provided buffer for relative input;
      * sharing one buffer would let the second path overwrite the first.
      */
-    const char *normalised_old = fs_normalise_path(old_path, old_buf, sizeof(old_buf));
-    const char *normalised_new = fs_normalise_path(new_path, new_buf, sizeof(new_buf));
+    const char *normalised_old = resolve_path(old_path, old_buf, sizeof(old_buf));
+    const char *normalised_new = resolve_path(new_path, new_buf, sizeof(new_buf));
 
     if (normalised_old == 0 || normalised_new == 0)
     {
         return -1;
     }
+
+    const FsVolume source = path_volume(normalised_old);
+    const FsVolume target = path_volume(normalised_new);
+    if (source.read_only || target.read_only)
+        return -FS_EROFS;
+
+    if (source.dev != target.dev)
+        return -FS_EXDEV;
+
+    if (card_entry_open(source, normalised_old) || card_entry_open(target, normalised_new))
+        return -FS_EBUSY;
 
     return regular_fs_backend.rename(normalised_old, normalised_new);
 }

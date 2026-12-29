@@ -32,6 +32,7 @@ typedef struct
 
         struct
         {
+            struct Fat32Volume *volume;
             /*
              * Raw FAT directory attribute byte from DIR_Attr.  The backend uses this
              * to reject writes to read-only files and to avoid treating directories
@@ -82,6 +83,7 @@ typedef struct
     {
         struct
         {
+            const struct Fat32Volume *volume;
             /* First cluster of the directory being iterated. */
             uint32_t first_cluster;
             /* Next raw 32-byte directory slot to inspect. */
@@ -89,6 +91,14 @@ typedef struct
         } fat32;
     } u;
 } FsDir;
+
+/* Inode numbers are unique only within a volume. Device zero is the system
+ * disk, and write protection is independent of the device number. */
+typedef struct
+{
+    uint32_t dev;
+    bool read_only;
+} FsVolume;
 
 /*
  * Backend-neutral metadata for stat/fstat and getdents.  FAT32 has no inode
@@ -98,6 +108,7 @@ typedef struct
 {
     /* Non-zero for directories, zero for regular files. */
     int is_dir;
+    FsVolume volume;
     /* Logical file size.  Directories report zero, matching the FAT spec. */
     size_t size;
     /* Stable per-entry identifier derived from the on-disk directory offset. */
@@ -125,6 +136,8 @@ typedef struct
 {
     /* Mount or initialise backend-private state before the first regular open. */
     int (*init)(void);
+    /* Optional mount policy, also applicable to paths that do not yet exist. */
+    FsVolume (*volume)(const char *path);
     /*
      * Resolve an absolute Navy pathname to an FsFile snapshot.  Return 0 only for
      * regular files; directories and missing paths are reported as -1.

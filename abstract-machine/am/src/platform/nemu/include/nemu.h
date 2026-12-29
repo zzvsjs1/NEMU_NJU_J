@@ -125,6 +125,7 @@ enum
 #define NEMU_MAX_SCREEN_H 768
 #define NEMU_FB_SIZE_MAX (NEMU_MAX_SCREEN_W * NEMU_MAX_SCREEN_H * 4)
 #define AUDIO_SBUF_ADDR (MMIO_BASE + 0x1400000)
+#define SDCARD_ADDR (MMIO_BASE + 0x3000000)
 
 extern char _pmem_start;
 #define PMEM_SIZE (128 * 1024 * 1024)
@@ -135,7 +136,8 @@ extern char _pmem_start;
 #define NEMU_PADDR_SPACE \
     RANGE(&_pmem_start, PMEM_END), RANGE(FB_ADDR, FB_ADDR + NEMU_FB_SIZE_MAX), \
         RANGE(MMIO_BASE, MMIO_BASE + 0x1000),                     /* serial, rtc, screen, keyboard, audio-ctl, disk */ \
-        RANGE(AUDIO_SBUF_ADDR, AUDIO_SBUF_ADDR + AUDIO_SBUF_SIZE) /* audio sample buffer */
+        RANGE(AUDIO_SBUF_ADDR, AUDIO_SBUF_ADDR + AUDIO_SBUF_SIZE), /* audio sample buffer */ \
+        RANGE(SDCARD_ADDR, SDCARD_ADDR + 0x1000)                  /* SD host registers */
 
 typedef uintptr_t PTE;
 

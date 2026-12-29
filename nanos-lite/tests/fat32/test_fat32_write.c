@@ -530,6 +530,84 @@ static void test_backend_opens_read_only_file_but_refuses_write(void)
     fat32_test_disk_close();
 }
 
+/* Use a second image with different geometry. A missed volume selection
+ * must never direct data or allocation updates to the system disk. */
+static FILE *card;
+static uint64_t failed_offset = UINT64_MAX;
+
+static size_t read_card(void *buf, uint64_t offset, size_t len)
+{
+    if (offset == failed_offset)
+        return 0;
+
+    assert(fseek(card, (long)offset, SEEK_SET) == 0);
+    return fread(buf, 1, len, card);
+}
+
+static size_t write_card(const void *buf, uint64_t offset, size_t len)
+{
+    if (offset == failed_offset)
+        return 0;
+
+    assert(fseek(card, (long)offset, SEEK_SET) == 0);
+    return fwrite(buf, 1, len, card);
+}
+
+static void test_writable_card_uses_its_own_data_and_allocation_state(void)
+{
+    Fat32File file;
+    Fat32DirEntry entry;
+    const uint32_t sectors = 256 * 1024 * 1024 / FAT32_SECTOR_SIZE;
+    build_write_image();
+    reopen_backend_image();
+    assert(system("python3 ../../../navy-apps/scripts/mkfat32.py --size 256M "
+                  "fat32-write-work/fsimg fat32-write-work/sd.img") == 0);
+    card = fopen("fat32-write-work/sd.img", "rb+");
+    assert(card);
+    failed_offset = FAT32_SECTOR_SIZE;
+    assert(fat32_backend_mount_sd(read_card, write_card, sectors) == -1);
+    assert(fat32_backend_lookup("/sd", &entry) == -1);
+    failed_offset = UINT64_MAX;
+    assert(fat32_backend_mount_sd(read_card, write_card, sectors) == 0);
+    assert(fat32_backend_open("/sd/EMPTY.TXT", &file) == 0);
+
+    const Fat32Volume *vol = file.volume;
+    const uint32_t free_before = vol->free_cluster_count;
+    const size_t cluster_size = vol->sectors_per_cluster * FAT32_SECTOR_SIZE;
+    uint32_t second_sector;
+    assert(vol->fsinfo_valid && vol->sectors_per_cluster > 1);
+    assert(fat32_first_sector_of_cluster(vol, vol->next_free_cluster + 1, &second_sector) == 0);
+    /* Fail while clearing the second cluster. The first must be released too. */
+    failed_offset = (uint64_t)second_sector * FAT32_SECTOR_SIZE;
+    assert(fat32_backend_truncate(&file, cluster_size + 1) == -1);
+    assert(file.size == 0 && file.first_cluster == 0 && vol->free_cluster_count == free_before);
+    assert(fat32_backend_write(&file, cluster_size, "X", 1) == 0);
+    assert(file.size == 0 && file.first_cluster == 0 && vol->free_cluster_count == free_before);
+
+    failed_offset = UINT64_MAX;
+    assert(fat32_backend_write(&file, cluster_size - 1, "AB", 2) == 2);
+    assert(vol->free_cluster_count == free_before - 2);
+    assert(fat32_backend_close(&file) == 0);
+    assert(fat32_backend_lookup("/EMPTY.TXT", &entry) == 0 && entry.size == 0 && entry.first_cluster == 0);
+    assert(fat32_backend_lookup("/sd/EMPTY.TXT", &entry) == 0 && entry.size == cluster_size + 1);
+    assert(fat32_backend_rename("/sd/EMPTY.TXT", "/EMPTY.TXT") != 0);
+    assert(fat32_backend_rename("/EMPTY.TXT", "/sd/EMPTY.TXT") != 0);
+    assert(fat32_backend_unlink("/sd/EMPTY.TXT") == 0);
+    assert(vol->free_cluster_count == free_before);
+
+    /* Losing advisory FSInfo after updating the FAT must not strand the new
+     * cluster or leave a directory entry pointing into a freed chain. */
+    assert(fat32_backend_create("/sd/hint", &file) == 0);
+    failed_offset = FAT32_SECTOR_SIZE;
+    assert(fat32_backend_write(&file, 0, "X", 1) == 1);
+    assert(!vol->fsinfo_valid && vol->free_cluster_count == free_before - 1);
+    assert(fat32_backend_truncate(&file, 0) == 0 && vol->free_cluster_count == free_before);
+    assert(fat32_backend_close(&file) == 0);
+    failed_offset = UINT64_MAX;
+    assert(fclose(card) == 0);
+    fat32_test_disk_close();
+}
+
 int main(void)
 {
     test_fat_entry_write_updates_all_mirrored_fats();
@@ -544,6 +622,7 @@ int main(void)
     test_backend_extends_empty_file_with_zero_gap();
     test_backend_truncates_existing_file_to_zero();
     test_backend_opens_read_only_file_but_refuses_write();
+    test_writable_card_uses_its_own_data_and_allocation_state();
     puts("fat32_write tests passed");
     return 0;
 }

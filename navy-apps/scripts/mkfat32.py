@@ -1,25 +1,30 @@
 #!/usr/bin/env python3
-"""Build a small deterministic FAT32 disk image from a directory tree."""
+"""Build a deterministic FAT32 disk image from a directory tree."""
 
 from __future__ import annotations
 
 import argparse
 import math
 import os
+import re
 import struct
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import BinaryIO
+
+if os.name == "posix":
+    import fcntl
 
 
 BYTES_PER_SECTOR = 512
-SECTORS_PER_CLUSTER = 1
-CLUSTER_SIZE = BYTES_PER_SECTOR * SECTORS_PER_CLUSTER
+FAT_ENTRIES_PER_SECTOR = BYTES_PER_SECTOR // 4
 RESERVED_SECTORS = 32
 FAT_COUNT = 2
 ROOT_CLUSTER = 2
 MIN_FAT32_CLUSTERS = 65525
-RUNTIME_FREE_BYTES = 64 * 1024 * 1024
+MIB = 1024 * 1024
+RUNTIME_FREE_BYTES = 64 * MIB
 EOC = 0x0FFFFFFF
 
 
@@ -39,9 +44,9 @@ class Node:
     # Child nodes sorted by encoded byte name, giving deterministic directory
     # entry order independent of the host locale.
     children: list["Node"] = field(default_factory=list)
-    # Allocated FAT32 cluster numbers.  Directories receive enough clusters to
-    # hold their directory entries; files receive ceil(size / CLUSTER_SIZE).
-    clusters: list[int] = field(default_factory=list)
+    # Every object gets a contiguous chain, so even multi-GiB files only
+    # need the bounds of their allocation in memory.
+    clusters: range = range(0)
     # Generated 11-byte short 8.3 alias stored in DIR_Name.
     short_name: bytes = b""
     # True when the real name cannot be represented exactly by short_name and
@@ -51,6 +56,46 @@ class Node:
 
 def die(message: str) -> None:
     raise SystemExit(f"mkfat32.py: {message}")
+
+
+def parse_size_mib(text: str) -> int:
+    match = re.fullmatch(r"([0-9]{1,5})([MG])(?:IB)?", text.upper())
+    if match:
+        mib = int(match[1]) * (1024 if match[2] == "G" else 1)
+        if 64 <= mib <= 32 * 1024:
+            return mib
+
+    raise argparse.ArgumentTypeError("expected a whole number with M, MiB, G or GiB suffix, from 64M to 32G")
+
+
+def sectors_per_cluster(size_mib: int | None) -> int:
+    # Keep one-sector clusters for existing automatic system images.
+    # Larger cards use larger clusters to keep each FAT below 8 MiB.
+    if size_mib is None or size_mib <= 128:
+        return 1
+
+    if size_mib <= 256:
+        return 2
+
+    if size_mib <= 512:
+        return 4
+
+    if size_mib <= 8 * 1024:
+        return 8
+
+    if size_mib <= 16 * 1024:
+        return 16
+
+    return 32
+
+
+def fixed_fat_sectors(total_sectors: int, spc: int) -> int:
+    # For F sectors per FAT, the available entries must cover both reserved
+    # entries and floor((usable - FAT_COUNT * F) / spc) data clusters.
+    # Solving that inequality gives the smallest integer F strictly greater
+    # than (usable + spc) / (FAT_ENTRIES_PER_SECTOR * spc + FAT_COUNT).
+    usable = total_sectors - RESERVED_SECTORS
+    return (usable + spc) // (FAT_ENTRIES_PER_SECTOR * spc + FAT_COUNT) + 1
 
 
 def path_sort_key(path: Path) -> bytes:
@@ -100,7 +145,13 @@ def scan_tree(root: Path) -> Node:
             return Node(path=path, name=path.name, is_dir=True, children=children)
 
         if real_path.is_file():
-            return Node(path=path, name=path.name, is_dir=False, size=real_path.stat().st_size)
+            size = real_path.stat().st_size
+
+            if size > 0xFFFFFFFF:
+                die(f"file exceeds the FAT32 limit of 4 GiB minus one byte: {path}")
+
+            return Node(path=path, name=path.name, is_dir=False, size=size)
+
         die(f"unsupported file type: {path}")
 
     root_real_path = resolve_existing(root)
@@ -175,32 +226,22 @@ def directory_entry_count(node: Node, is_root: bool) -> int:
     return entries
 
 
-def directory_cluster_count(node: Node, is_root: bool) -> int:
-    return max(1, math.ceil(directory_entry_count(node, is_root) * 32 / CLUSTER_SIZE))
-
-
-def allocate_clusters(root: Node) -> int:
-    next_cluster = ROOT_CLUSTER + 1
-    root.clusters = [ROOT_CLUSTER]
-
-    def take(count: int) -> list[int]:
-        nonlocal next_cluster
-        clusters = list(range(next_cluster, next_cluster + count))
-        next_cluster += count
-        return clusters
-
-    # The root directory must start at cluster 2, but it may still need a
-    # normal FAT chain when many entries spill past the first cluster.
-    root.clusters.extend(take(directory_cluster_count(root, True) - 1))
+def allocate_clusters(root: Node, cluster_size: int) -> int:
+    next_cluster = ROOT_CLUSTER
 
     def walk(node: Node) -> None:
+        nonlocal next_cluster
+
+        if node.is_dir:
+            count = max(1, math.ceil(directory_entry_count(node, node is root) * 32 / cluster_size))
+        else:
+            count = math.ceil(node.size / cluster_size)
+
+        node.clusters = range(next_cluster, next_cluster + count)
+        next_cluster += count
+
         for child in node.children:
-            if child.is_dir:
-                child.clusters = take(directory_cluster_count(child, False))
-                walk(child)
-            else:
-                count = math.ceil(child.size / CLUSTER_SIZE)
-                child.clusters = take(count) if count else []
+            walk(child)
 
     walk(root)
     return next_cluster
@@ -261,7 +302,7 @@ def dot_short_name(name: str) -> bytes:
     return f"{name:<11}".encode("ascii")
 
 
-def serialise_directory(node: Node, parent: Node | None) -> bytes:
+def serialise_directory(node: Node, parent: Node | None, cluster_size: int) -> bytes:
     out = bytearray()
 
     if parent is not None:
@@ -278,18 +319,18 @@ def serialise_directory(node: Node, parent: Node | None) -> bytes:
         size = 0 if child.is_dir else child.size
         out.extend(short_entry(child.short_name, attr, first_cluster(child), size))
 
-    capacity = len(node.clusters) * CLUSTER_SIZE
+    capacity = len(node.clusters) * cluster_size
     if len(out) > capacity:
         die(f"directory {node.path} grew beyond its allocated clusters")
-    return bytes(out).ljust(capacity, b"\x00")
+    return bytes(out)
 
 
-def build_boot_sector(total_sectors: int, fat_size_sectors: int) -> bytes:
+def build_boot_sector(total_sectors: int, fat_size_sectors: int, spc: int) -> bytes:
     sector = bytearray(BYTES_PER_SECTOR)
     sector[0:3] = b"\xeb\x58\x90"
     sector[3:11] = b"NEMUFS  "
     struct.pack_into("<H", sector, 11, BYTES_PER_SECTOR)
-    sector[13] = SECTORS_PER_CLUSTER
+    sector[13] = spc
     struct.pack_into("<H", sector, 14, RESERVED_SECTORS)
     sector[16] = FAT_COUNT
     struct.pack_into("<H", sector, 17, 0)
@@ -325,66 +366,91 @@ def build_fsinfo(free_clusters: int, next_free: int) -> bytes:
     return bytes(sector)
 
 
-def build_fat(fat_size_sectors: int, nodes: list[Node]) -> bytes:
-    fat = bytearray(fat_size_sectors * BYTES_PER_SECTOR)
+def build_fat(root: Node, next_free: int) -> bytearray:
+    # The output starts as a sparse zeroed image. Only allocated entries
+    # need to be materialised in either FAT.
+    fat = bytearray(next_free * 4)
     struct.pack_into("<I", fat, 0, 0x0FFFFFF8)
     struct.pack_into("<I", fat, 4, EOC)
 
-    def mark_chain(clusters: list[int]) -> None:
-        for index, cluster in enumerate(clusters):
-            value = clusters[index + 1] if index + 1 < len(clusters) else EOC
+    def mark_chain(node: Node) -> None:
+        for cluster in node.clusters:
+            value = cluster + 1 if cluster + 1 < node.clusters.stop else EOC
             struct.pack_into("<I", fat, cluster * 4, value)
 
-    for node in nodes:
-        mark_chain(node.clusters)
-    return bytes(fat)
+        for child in node.children:
+            mark_chain(child)
 
-
-def flatten_nodes(root: Node) -> list[Node]:
-    out = [root]
-
-    for child in root.children:
-        out.extend(flatten_nodes(child))
-    return out
+    mark_chain(root)
+    return fat
 
 
 def sector_offset(sector: int) -> int:
     return sector * BYTES_PER_SECTOR
 
 
-def cluster_sector(first_data_sector: int, cluster: int) -> int:
-    return first_data_sector + (cluster - ROOT_CLUSTER) * SECTORS_PER_CLUSTER
+def write_file(image: BinaryIO, node: Node) -> None:
+    # Bound each copy by the size used for allocation, even if a source
+    # changes while packing. Fully zero chunks can remain sparse.
+    with node.path.open("rb") as src:
+        remaining = node.size
+
+        while remaining:
+            chunk = src.read(min(remaining, MIB))
+
+            if not chunk:
+                die(f"file shrank while packing: {node.path}")
+
+            if chunk.count(0) == len(chunk):
+                image.seek(len(chunk), os.SEEK_CUR)
+            else:
+                image.write(chunk)
+
+            remaining -= len(chunk)
+
+        if src.read(1):
+            die(f"file grew while packing: {node.path}")
 
 
-def write_cluster_chain(image, first_data_sector: int, clusters: list[int], data: bytes) -> None:
-    for index, cluster in enumerate(clusters):
-        chunk = data[index * CLUSTER_SIZE : (index + 1) * CLUSTER_SIZE]
-        image.seek(sector_offset(cluster_sector(first_data_sector, cluster)))
-        image.write(chunk.ljust(CLUSTER_SIZE, b"\x00"))
-
-
-def write_image(root: Node, output: Path) -> None:
-    next_free = allocate_clusters(root)
+def write_image(root: Node, output: Path, size_mib: int | None = None) -> None:
+    spc = sectors_per_cluster(size_mib)
+    cluster_size = spc * BYTES_PER_SECTOR
+    next_free = allocate_clusters(root, cluster_size)
     used_clusters = next_free - ROOT_CLUSTER
-    # Keep writable space for runtime state.  Large ONScripter images can be
-    # bigger than the FAT32 minimum data area; without this reserve the image is
-    # valid but completely full, so save2.dat cannot allocate its first cluster.
-    runtime_free_clusters = math.ceil(RUNTIME_FREE_BYTES / CLUSTER_SIZE)
-    data_clusters = max(MIN_FAT32_CLUSTERS, used_clusters + runtime_free_clusters)
-    # Keep the advertised data area and FAT length self-consistent: Task 2's
-    # parser requires at least cluster_count + 2 FAT entries.
-    fat_size_sectors = math.ceil((data_clusters + 2) * 4 / BYTES_PER_SECTOR)
-    total_sectors = RESERVED_SECTORS + FAT_COUNT * fat_size_sectors + data_clusters * SECTORS_PER_CLUSTER
-    first_data_sector = RESERVED_SECTORS + FAT_COUNT * fat_size_sectors
 
-    nodes = flatten_nodes(root)
-    fat = build_fat(fat_size_sectors, nodes)
-    boot = build_boot_sector(total_sectors, fat_size_sectors)
-    fsinfo = build_fsinfo(data_clusters - used_clusters, next_free if next_free <= data_clusters + 1 else EOC)
+    if size_mib is None:
+        # Keep writable space for runtime state such as ONScripter saves.
+        runtime_free_clusters = math.ceil(RUNTIME_FREE_BYTES / cluster_size)
+        data_clusters = max(MIN_FAT32_CLUSTERS, used_clusters + runtime_free_clusters)
+        fat_size_sectors = math.ceil((data_clusters + 2) / FAT_ENTRIES_PER_SECTOR)
+        total_sectors = RESERVED_SECTORS + FAT_COUNT * fat_size_sectors + data_clusters * spc
+    else:
+        total_sectors = size_mib * MIB // BYTES_PER_SECTOR
+        fat_size_sectors = fixed_fat_sectors(total_sectors, spc)
+        data_clusters = (total_sectors - RESERVED_SECTORS - FAT_COUNT * fat_size_sectors) // spc
+
+        if used_clusters > data_clusters:
+            die(f"source does not fit in {size_mib} MiB: needs {used_clusters} clusters, only {data_clusters} available")
+
+    first_data_sector = RESERVED_SECTORS + FAT_COUNT * fat_size_sectors
+    free_clusters = data_clusters - used_clusters
+
+    fat = build_fat(root, next_free)
+    boot = build_boot_sector(total_sectors, fat_size_sectors, spc)
+    fsinfo = build_fsinfo(free_clusters, next_free if free_clusters else 0xFFFFFFFF)
 
     output.parent.mkdir(parents=True, exist_ok=True)
 
-    with output.open("wb") as image:
+    # Opening with O_TRUNC would destroy the previous image before checking
+    # whether NEMU is still using it. Hold the lock through the final flush.
+    with os.fdopen(os.open(output, os.O_WRONLY | os.O_CREAT, 0o666), "wb") as image:
+        if os.name == "posix":
+            try:
+                fcntl.flock(image, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                die(f"image is in use: {output}")
+
+        image.truncate(0)
         image.truncate(total_sectors * BYTES_PER_SECTOR)
         image.seek(0)
         image.write(boot)
@@ -399,30 +465,39 @@ def write_image(root: Node, output: Path) -> None:
             image.seek(sector_offset(RESERVED_SECTORS + fat_index * fat_size_sectors))
             image.write(fat)
 
-        def write_dirs(node: Node, parent: Node | None) -> None:
-            write_cluster_chain(image, first_data_sector, node.clusters, serialise_directory(node, parent))
+        def write_node(node: Node, parent: Node | None) -> None:
+            if not node.clusters:
+                return
+
+            # All chains are contiguous. Padding at the end of an allocation
+            # already reads as zero after truncating the new image.
+            image.seek(sector_offset(first_data_sector) + (first_cluster(node) - ROOT_CLUSTER) * cluster_size)
+
+            if not node.is_dir:
+                write_file(image, node)
+                return
+
+            image.write(serialise_directory(node, parent, cluster_size))
 
             for child in node.children:
-                if child.is_dir:
-                    write_dirs(child, node)
+                write_node(child, node)
 
-        write_dirs(root, None)
-
-        for node in nodes:
-            if not node.is_dir and node.clusters:
-                with node.path.open("rb") as src:
-                    write_cluster_chain(image, first_data_sector, node.clusters, src.read())
+        write_node(root, None)
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Build a deterministic FAT32 image")
+    parser.add_argument(
+        "--size", type=parse_size_mib, metavar="SIZE",
+        help="exact capacity, 64M to 32G (M/MiB or G/GiB). Omit for automatic sizing with 64 MiB free",
+    )
     parser.add_argument("fsroot", type=Path)
     parser.add_argument("image", type=Path)
     args = parser.parse_args(argv)
 
     root = scan_tree(args.fsroot)
     assign_short_names(root)
-    write_image(root, args.image)
+    write_image(root, args.image, args.size)
     return 0
 
 

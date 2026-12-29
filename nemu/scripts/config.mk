@@ -42,9 +42,18 @@ savedefconfig: $(CONF)
 
 .PHONY: menuconfig syncconfig savedefconfig defconfig
 
+.PHONY: sdcard-image
+sdcard-image:
+ifeq ($(CONFIG_HAS_SDCARD),y)
+	@python3 -B "$${NAVY_HOME:-../navy-apps}/scripts/mksdcard.py" include/config/auto.conf
+else
+	@echo 'Enable the SD card controller in menuconfig first.' >&2; exit 1
+endif
+
 # Help text used by make help
 help:
 	@echo  '  menuconfig	  - Update current config utilising a menu based program'
+	@echo  '  sdcard-image    - Create a new FAT32 SD image, optionally populated from SDCARD_SRC'
 	@echo  '  syncconfig	  - Regenerate generated config files from .config'
 	@echo  '  savedefconfig   - Save current config as configs/defconfig (minimal config)'
 

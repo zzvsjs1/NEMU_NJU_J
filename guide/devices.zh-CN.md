@@ -124,6 +124,83 @@ NEMU 优先打开 `$NAVY_HOME/build/ramdisk.img`，失败后再尝试 `CONFIG_DI
 
 重新启动配套内核时，去掉命令中的 `update`。
 
+## SD 卡
+
+使用 `FS_MODE=fat32` 时，RV32、RV64、x86 和 MIPS32 上的 Nanos-lite
+都能在启动时将第二个镜像挂载到 `/sd`。**SD 卡默认只读**，系统盘仍可正常写入。
+
+### 通过 NEMU 菜单配置 SD 卡
+
+在仓库根目录执行以下命令，进入 **Devices → Enable SD card controller**，保留默认 MMIO 地址。
+
+```bash
+source scripts/setup-env.sh
+make -C nemu menuconfig
+```
+
+| 菜单选项 | 说明 |
+| --- | --- |
+| Default SD card image path | 填写完整的绝对路径，留空表示不插卡。 |
+| Allow SD card writes by default | 默认关闭。开启后，客户机的修改直接写入镜像。 |
+| Set a fixed SD card capacity | 默认关闭。NEMU 根据已有镜像长度识别容量，创建新卡时自动计算容量。 |
+| SD card capacity in MiB | 开启固定容量后显示。可输入 64 到 32768，例如 8192 表示 8 GiB。 |
+
+保存配置。已有镜像可跳过创建步骤。开启固定容量后，镜像大小必须与配置完全一致，
+使用环境变量指定其他镜像时也一样。大小不匹配时卡槽保持为空，NEMU 不会调整镜像大小。
+
+创建空白 FAT32 卡时，执行一次 `make -C nemu sdcard-image` 即可。命令使用配置中的镜像路径，
+拒绝覆盖已有文件。如需预装文件，可在创建时指定源目录。
+
+```bash
+mkdir -p "$HOME/nemu-card"/{music,roms,documents}
+make -C nemu sdcard-image SDCARD_SRC="$HOME/nemu-card"
+```
+
+修改菜单配置后需要重新编译 NEMU。安装好 [RV64 桌面](../README.zh-CN.md)后，
+用以下命令即可编译模拟器并按保存的配置启动客户机。
+
+```bash
+make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm FS_MODE=fat32 NEMUFLAGS=-b run
+```
+
+### 临时覆盖菜单配置
+
+也可以独立运行镜像生成脚本。**再次运行此脚本会覆盖整个镜像，包括客户机写入的存档。**
+
+```bash
+mkdir -p "$HOME/nemu-card"/{music,roms,documents}
+python3 navy-apps/scripts/mkfat32.py --size 8G "$HOME/nemu-card" "$HOME/nemu-card.img"
+```
+
+`--size` 指定镜像总容量，包含 FAT32 元数据。支持 `64M` 到 `32G` 之间的整数容量，
+按二进制单位计算，也可写成 `1500MiB` 或 `4GiB`。宿主机文件系统支持稀疏文件时，
+镜像中的空闲空间无需立即分配。省略 `--size` 时自动计算容量，至少预留 64 MiB 可用空间。
+
+即使菜单已开启写入，也可以用 `NEMU_SDCARD_MODE=ro` 临时以只读模式启动。
+例如，在客户机中运行 `/bin/NavyMusicPlayer /sd/music` 可打开卡上的音乐目录。
+
+```bash
+NEMU_SDCARD="$HOME/nemu-card.img" NEMU_SDCARD_MODE=ro \
+  make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm FS_MODE=fat32 NEMUFLAGS=-b run
+```
+
+需要将修改直接写入镜像时，关闭 NEMU 后按以下方式启动。下次启动时继续使用同一个镜像即可保留修改。
+
+```bash
+NEMU_SDCARD="$HOME/nemu-card.img" NEMU_SDCARD_MODE=rw \
+  make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm FS_MODE=fat32 NEMUFLAGS=-b run
+```
+
+- 创建镜像和启动 NEMU 时，`NEMU_SDCARD` 都优先于 `CONFIG_SDCARD_IMG_PATH`。由于 Make 会切换工作目录，请使用绝对路径。
+  设置 `NEMU_SDCARD=""` 可让卡槽保持为空。
+- `NEMU_SDCARD_MODE` 可设为 `ro` 或 `rw`，未设置时使用菜单配置。写入需要独占锁。用宿主机工具修改镜像前请先关闭 NEMU。
+  模式无效、锁冲突或指定的镜像已用作系统盘时，卡槽会保持为空。
+- 挂载期间，系统盘中原有的 `/sd` 会被暂时遮盖。删除或重命名卡上的文件、目录前请先关闭它们，
+  否则会返回 `EBUSY`。读写模式下跨卷重命名会返回 `EXDEV`。如需跨卷移动文件，请先复制，确认无误后再删除原文件。
+- 镜像应从第 0 扇区直接开始存放 FAT32 卷，每扇区 512 字节。Nanos-lite 不挂载带分区表或无效的镜像。
+  FAT32 单个文件最大为 4 GiB 减 1 字节。即使使用 32 GiB 的卡，使用有符号 32 位文件偏移量的应用
+  仍受自身寻址范围限制。
+
 ## RISC-V 设备地址
 
 [AM 平台头文件](../abstract-machine/am/src/platform/nemu/include/nemu.h)定义了客户机可见的地址。
@@ -143,6 +220,7 @@ x86 上的部分设备使用端口 I/O。
 | 串口 | `0xa00003f8` |
 | 帧缓冲区 | `0xa1000000` |
 | 音频采样缓冲区 | `0xa1400000` |
+| SD 卡控制器 | `0xa3000000` |
 
 ## 测试
 
@@ -156,6 +234,8 @@ SDL_VIDEODRIVER=dummy make -C navy-apps/tests/framebuffer-test ISA=native run
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy make -C navy-apps/tests/audio-test ISA=native run
 bash tools/check-input-devices.sh
 bash tools/check-nemu-mouse-resize-axis.sh
+make -C nemu/tests/sdcard test
+for isa in riscv64 riscv32 x86 mips32; do bash tools/check-sdcard.sh "$isa"; done
 ```
 
 要复现一组鼠标操作，可在启动 NEMU 前设置 `NEMU_MOUSE_SCRIPT='move:42,17;down:left;wheel:-1,2;up:left'`。

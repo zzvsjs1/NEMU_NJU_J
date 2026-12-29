@@ -5,9 +5,6 @@
 #include <stdint.h>
 #include <string.h>
 
-size_t disk_read(void *buf, size_t offset, size_t len);
-size_t disk_write(const void *buf, size_t offset, size_t len);
-
 #define FAT32_SECTOR_SIZE 512u
 #define FAT32_DIR_ENTRY_SIZE 32u
 #define FAT32_DIR_ENTRIES_PER_SECTOR (FAT32_SECTOR_SIZE / FAT32_DIR_ENTRY_SIZE)
@@ -417,7 +414,6 @@ static int read_directory_slot(const Fat32Volume *vol, uint32_t dir_cluster, uin
             uint32_t first_sector;
             const uint32_t sector_index = index / FAT32_DIR_ENTRIES_PER_SECTOR;
             const uint32_t slot_index = index % FAT32_DIR_ENTRIES_PER_SECTOR;
-            size_t offset;
 
             if (fat32_first_sector_of_cluster(vol, cluster, &first_sector) != 0)
             {
@@ -425,22 +421,16 @@ static int read_directory_slot(const Fat32Volume *vol, uint32_t dir_cluster, uin
             }
 
             const uint64_t real_sector = (uint64_t)first_sector + sector_index;
+            const uint64_t offset = real_sector * FAT32_SECTOR_SIZE + slot_index * FAT32_DIR_ENTRY_SIZE;
 
-            if (real_sector > SIZE_MAX / FAT32_SECTOR_SIZE)
-            {
-                return -1;
-            }
-
-            offset = (size_t)real_sector * FAT32_SECTOR_SIZE + (size_t)slot_index * FAT32_DIR_ENTRY_SIZE;
-
-            if (disk_read(raw_entry, offset, FAT32_DIR_ENTRY_SIZE) != FAT32_DIR_ENTRY_SIZE)
+            if (fat32_read_bytes(vol, raw_entry, offset, FAT32_DIR_ENTRY_SIZE) != FAT32_DIR_ENTRY_SIZE)
             {
                 return -1;
             }
 
             if (entry_offset != 0)
             {
-                *entry_offset = (uint64_t)offset;
+                *entry_offset = offset;
             }
 
             return 1;
@@ -481,12 +471,12 @@ static int write_directory_slot(const Fat32Volume *vol, uint32_t dir_cluster, ui
 
     (void)old_entry;
 
-    if (ret != 1 || offset > SIZE_MAX)
+    if (ret != 1)
     {
         return -1;
     }
 
-    return disk_write(raw_entry, (size_t)offset, FAT32_DIR_ENTRY_SIZE) == FAT32_DIR_ENTRY_SIZE ? 0 : -1;
+    return fat32_write_bytes(vol, raw_entry, offset, FAT32_DIR_ENTRY_SIZE) == FAT32_DIR_ENTRY_SIZE ? 0 : -1;
 }
 
 /*
@@ -1026,10 +1016,9 @@ static int append_directory_clusters(Fat32Volume *vol, uint32_t dir_cluster, uin
     {
         uint32_t new_cluster;
 
-        if (fat32_alloc_cluster(vol, tail, &new_cluster) != 0)
-        {
-            return -1;
-        }
+        const int result = fat32_alloc_cluster(vol, tail, &new_cluster);
+        if (result != 0)
+            return result;
 
         if (fat32_write_fat_entry(vol, tail, new_cluster) != 0)
         {
@@ -1089,7 +1078,16 @@ static int find_free_entry_run(Fat32Volume *vol, uint32_t dir_cluster, uint32_t 
         }
     }
 
-    return append_directory_clusters(vol, dir_cluster, needed_entries, out_start_index);
+    /* Continue a partial run across the cluster boundary. Leaving an unused
+     * 0x00 slot before the new name would hide it from directory readers. */
+    const int result = append_directory_clusters(vol, dir_cluster, needed_entries - run_count, out_start_index);
+    if (result != 0)
+        return result;
+
+    if (run_count)
+        *out_start_index = run_start;
+
+    return 0;
 }
 
 /*
@@ -1157,10 +1155,9 @@ static int create_entry_in_directory(Fat32Volume *vol, uint32_t parent_cluster, 
 
     needed_entries = 1u + (name_needs_lfn(name, short_name) ? lfn_entry_count_for_name(name) : 0u);
 
-    if (find_free_entry_run(vol, parent_cluster, needed_entries, &start_index) != 0)
-    {
-        return -1;
-    }
+    const int result = find_free_entry_run(vol, parent_cluster, needed_entries, &start_index);
+    if (result != 0)
+        return result;
 
     return write_entry_set(vol, parent_cluster, start_index, name, short_name, attr, first_cluster, size, out);
 }
@@ -1386,6 +1383,7 @@ int fat32_opendir_path(const Fat32Volume *vol, const char *path, Fat32Dir *out)
         return -1;
     }
 
+    out->volume = vol;
     out->first_cluster = entry.first_cluster;
     out->next_entry_index = 0;
     return 0;
@@ -1394,7 +1392,7 @@ int fat32_opendir_path(const Fat32Volume *vol, const char *path, Fat32Dir *out)
 /*
  * Return the next visible entry from a FAT32 directory iterator.
  */
-int fat32_readdir(Fat32Volume *vol, Fat32Dir *dir, Fat32Dirent *out)
+int fat32_readdir(const Fat32Volume *vol, Fat32Dir *dir, Fat32Dirent *out)
 {
     Fat32LfnState lfn;
 
@@ -1480,10 +1478,9 @@ int fat32_create_path(Fat32Volume *vol, const char *path, uint8_t attr, Fat32Dir
 
     if ((attr & FAT32_ATTR_DIRECTORY) != 0)
     {
-        if (fat32_alloc_cluster(vol, parent_cluster, &first_cluster) != 0)
-        {
-            return -1;
-        }
+        const int result = fat32_alloc_cluster(vol, parent_cluster, &first_cluster);
+        if (result != 0)
+            return result;
 
         if (initialise_directory_cluster(vol, first_cluster, parent_cluster) != 0)
         {
@@ -1492,14 +1489,15 @@ int fat32_create_path(Fat32Volume *vol, const char *path, uint8_t attr, Fat32Dir
         }
     }
 
-    if (create_entry_in_directory(vol, parent_cluster, name, attr, first_cluster, 0, out) != 0)
+    const int result = create_entry_in_directory(vol, parent_cluster, name, attr, first_cluster, 0, out);
+    if (result != 0)
     {
         if (first_cluster != 0)
         {
             (void)fat32_free_chain(vol, first_cluster);
         }
 
-        return -1;
+        return result;
     }
 
     return 0;
@@ -1607,11 +1605,10 @@ int fat32_rename_path(Fat32Volume *vol, const char *old_path, const char *new_pa
         }
     }
 
-    if (create_entry_in_directory(vol, new_parent_cluster, new_name, old_entry.entry.attr, old_entry.entry.first_cluster, old_entry.entry.size, 0) !=
-        0)
-    {
-        return -1;
-    }
+    const int result = create_entry_in_directory(vol, new_parent_cluster, new_name, old_entry.entry.attr, old_entry.entry.first_cluster,
+                                                 old_entry.entry.size, 0);
+    if (result != 0)
+        return result;
 
     if (delete_located_entry(vol, &old_entry, 0) != 0)
     {

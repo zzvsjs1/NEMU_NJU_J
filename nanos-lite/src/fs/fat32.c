@@ -3,9 +3,6 @@
 #include <stdint.h>
 #include <string.h>
 
-size_t disk_read(void *buf, size_t offset, size_t len);
-size_t disk_write(const void *buf, size_t offset, size_t len);
-
 #define FAT32_SECTOR_SIZE 512u
 #define FAT32_ENTRY_MASK 0x0fffffffu
 #define FAT32_RESERVED_CLUSTER_MIN 0x0ffffff0u
@@ -13,6 +10,7 @@ size_t disk_write(const void *buf, size_t offset, size_t len);
 #define FAT32_READ_RUN_MAX (128u * 1024u)
 
 static Fat32Volume mounted_volume;
+static Fat32Volume sd_volume;
 static int mounted;
 
 /*
@@ -91,41 +89,6 @@ static int is_unusable_chain_value(const Fat32Volume *vol, uint32_t cluster)
 }
 
 /*
- * Convert a sector number to a byte offset while checking size_t overflow.
- */
-static int checked_sector_byte_offset(uint64_t sector_number, size_t *out)
-{
-    if (sector_number > SIZE_MAX / FAT32_SECTOR_SIZE)
-    {
-        return -1;
-    }
-
-    *out = (size_t)sector_number * FAT32_SECTOR_SIZE;
-    return 0;
-}
-
-/*
- * Convert a cluster-relative byte offset to an absolute disk-image byte offset.
- */
-static int checked_cluster_byte_offset(uint32_t first_sector, size_t offset_in_cluster, size_t *out)
-{
-    size_t cluster_base;
-
-    if (checked_sector_byte_offset(first_sector, &cluster_base) != 0)
-    {
-        return -1;
-    }
-
-    if (offset_in_cluster > SIZE_MAX - cluster_base)
-    {
-        return -1;
-    }
-
-    *out = cluster_base + offset_in_cluster;
-    return 0;
-}
-
-/*
  * Round a file byte length up to the number of clusters that must remain linked.
  */
 static uint32_t clusters_for_file_size(size_t file_size, size_t cluster_size)
@@ -135,7 +98,7 @@ static uint32_t clusters_for_file_size(size_t file_size, size_t cluster_size)
         return 0;
     }
 
-    const size_t clusters = (file_size + cluster_size - 1u) / cluster_size;
+    const size_t clusters = 1u + (file_size - 1u) / cluster_size;
     return clusters > UINT32_MAX ? UINT32_MAX : (uint32_t)clusters;
 }
 
@@ -191,7 +154,7 @@ static int seek_cluster(Fat32File *file, uint32_t cluster_index, uint32_t *out_c
     uint32_t cluster = file->first_cluster;
     uint32_t index = 0;
 
-    if (!is_data_cluster(&mounted_volume, cluster))
+    if (!is_data_cluster(file->volume, cluster))
     {
         return -1;
     }
@@ -200,7 +163,7 @@ static int seek_cluster(Fat32File *file, uint32_t cluster_index, uint32_t *out_c
     {
         const uint64_t direct_cluster = (uint64_t)file->first_cluster + cluster_index;
 
-        if (direct_cluster > UINT32_MAX || !is_data_cluster(&mounted_volume, (uint32_t)direct_cluster))
+        if (direct_cluster > UINT32_MAX || !is_data_cluster(file->volume, (uint32_t)direct_cluster))
         {
             return -1;
         }
@@ -216,7 +179,7 @@ static int seek_cluster(Fat32File *file, uint32_t cluster_index, uint32_t *out_c
         const uint32_t prefix_last_index = file->contiguous_cluster_count - 1u;
         const uint64_t prefix_last_cluster = (uint64_t)file->first_cluster + prefix_last_index;
 
-        if (prefix_last_cluster <= UINT32_MAX && is_data_cluster(&mounted_volume, (uint32_t)prefix_last_cluster))
+        if (prefix_last_cluster <= UINT32_MAX && is_data_cluster(file->volume, (uint32_t)prefix_last_cluster))
         {
             cluster = (uint32_t)prefix_last_cluster;
             index = prefix_last_index;
@@ -228,7 +191,7 @@ static int seek_cluster(Fat32File *file, uint32_t cluster_index, uint32_t *out_c
      * small reads from restarting at the first cluster every time.
      */
     if (file->cached_cluster != 0 && file->cached_cluster_index <= cluster_index && file->cached_cluster_index > index &&
-        is_data_cluster(&mounted_volume, file->cached_cluster))
+        is_data_cluster(file->volume, file->cached_cluster))
     {
         cluster = file->cached_cluster;
         index = file->cached_cluster_index;
@@ -238,12 +201,12 @@ static int seek_cluster(Fat32File *file, uint32_t cluster_index, uint32_t *out_c
     {
         uint32_t next_cluster;
 
-        if (fat32_read_fat_entry(&mounted_volume, cluster, &next_cluster) != 0)
+        if (fat32_read_fat_entry(file->volume, cluster, &next_cluster) != 0)
         {
             return -1;
         }
 
-        if (is_unusable_chain_value(&mounted_volume, next_cluster))
+        if (is_unusable_chain_value(file->volume, next_cluster))
         {
             return -1;
         }
@@ -259,6 +222,13 @@ static int seek_cluster(Fat32File *file, uint32_t cluster_index, uint32_t *out_c
     return 0;
 }
 
+static int allocate_file_cluster(Fat32File *file, uint32_t after, uint32_t *cluster)
+{
+    const int result = fat32_alloc_cluster(file->volume, after, cluster);
+    file->no_space = result == FAT32_NO_SPACE;
+    return result;
+}
+
 /*
  * Ensure a logical cluster exists, allocating and linking new clusters as needed.
  */
@@ -269,7 +239,7 @@ static int ensure_cluster(Fat32File *file, uint32_t cluster_index, uint32_t *out
 
     if (file->first_cluster == 0)
     {
-        if (fat32_alloc_cluster(&mounted_volume, 0, &cluster) != 0)
+        if (allocate_file_cluster(file, 0, &cluster) != 0)
         {
             return -1;
         }
@@ -282,7 +252,7 @@ static int ensure_cluster(Fat32File *file, uint32_t cluster_index, uint32_t *out
 
     cluster = file->first_cluster;
 
-    if (!is_data_cluster(&mounted_volume, cluster))
+    if (!is_data_cluster(file->volume, cluster))
     {
         return -1;
     }
@@ -291,7 +261,7 @@ static int ensure_cluster(Fat32File *file, uint32_t cluster_index, uint32_t *out
     {
         const uint64_t direct_cluster = (uint64_t)file->first_cluster + cluster_index;
 
-        if (direct_cluster > UINT32_MAX || !is_data_cluster(&mounted_volume, (uint32_t)direct_cluster))
+        if (direct_cluster > UINT32_MAX || !is_data_cluster(file->volume, (uint32_t)direct_cluster))
         {
             return -1;
         }
@@ -307,7 +277,7 @@ static int ensure_cluster(Fat32File *file, uint32_t cluster_index, uint32_t *out
         const uint32_t prefix_last_index = file->contiguous_cluster_count - 1u;
         const uint64_t prefix_last_cluster = (uint64_t)file->first_cluster + prefix_last_index;
 
-        if (prefix_last_cluster <= UINT32_MAX && is_data_cluster(&mounted_volume, (uint32_t)prefix_last_cluster))
+        if (prefix_last_cluster <= UINT32_MAX && is_data_cluster(file->volume, (uint32_t)prefix_last_cluster))
         {
             cluster = (uint32_t)prefix_last_cluster;
             index = prefix_last_index;
@@ -315,7 +285,7 @@ static int ensure_cluster(Fat32File *file, uint32_t cluster_index, uint32_t *out
     }
 
     if (file->cached_cluster != 0 && file->cached_cluster_index <= cluster_index && file->cached_cluster_index > index &&
-        is_data_cluster(&mounted_volume, file->cached_cluster))
+        is_data_cluster(file->volume, file->cached_cluster))
     {
         cluster = file->cached_cluster;
         index = file->cached_cluster_index;
@@ -325,7 +295,7 @@ static int ensure_cluster(Fat32File *file, uint32_t cluster_index, uint32_t *out
     {
         uint32_t next_cluster;
 
-        if (fat32_read_fat_entry(&mounted_volume, cluster, &next_cluster) != 0)
+        if (fat32_read_fat_entry(file->volume, cluster, &next_cluster) != 0)
         {
             return -1;
         }
@@ -334,20 +304,20 @@ static int ensure_cluster(Fat32File *file, uint32_t cluster_index, uint32_t *out
         {
             uint32_t new_cluster;
 
-            if (fat32_alloc_cluster(&mounted_volume, cluster, &new_cluster) != 0)
+            if (allocate_file_cluster(file, cluster, &new_cluster) != 0)
             {
                 return -1;
             }
 
-            if (fat32_write_fat_entry(&mounted_volume, cluster, new_cluster) != 0)
+            if (fat32_write_fat_entry(file->volume, cluster, new_cluster) != 0)
             {
-                (void)fat32_free_chain(&mounted_volume, new_cluster);
+                (void)fat32_free_chain(file->volume, new_cluster);
                 return -1;
             }
 
             next_cluster = new_cluster;
         }
-        else if (is_unusable_chain_value(&mounted_volume, next_cluster))
+        else if (is_unusable_chain_value(file->volume, next_cluster))
         {
             return -1;
         }
@@ -378,7 +348,7 @@ static void discover_contiguous_prefix(Fat32File *file)
         return;
     }
 
-    if (cluster_size_bytes(&mounted_volume, &cluster_size) != 0)
+    if (cluster_size_bytes(file->volume, &cluster_size) != 0)
     {
         return;
     }
@@ -397,12 +367,12 @@ static void discover_contiguous_prefix(Fat32File *file)
     {
         uint32_t next_cluster;
 
-        if (fat32_read_fat_entry(&mounted_volume, cluster, &next_cluster) != 0)
+        if (fat32_read_fat_entry(file->volume, cluster, &next_cluster) != 0)
         {
             break;
         }
 
-        if (is_unusable_chain_value(&mounted_volume, next_cluster))
+        if (is_unusable_chain_value(file->volume, next_cluster))
         {
             break;
         }
@@ -462,12 +432,12 @@ static int build_read_run(Fat32File *file, uint32_t cluster_index, uint32_t clus
 
         uint32_t next_cluster;
 
-        if (fat32_read_fat_entry(&mounted_volume, current_cluster, &next_cluster) != 0)
+        if (fat32_read_fat_entry(file->volume, current_cluster, &next_cluster) != 0)
         {
             break;
         }
 
-        if (is_unusable_chain_value(&mounted_volume, next_cluster))
+        if (is_unusable_chain_value(file->volume, next_cluster))
         {
             break;
         }
@@ -492,34 +462,14 @@ static int build_read_run(Fat32File *file, uint32_t cluster_index, uint32_t clus
 }
 
 /*
- * Validate and narrow the on-disk directory-entry offset for metadata updates.
- */
-static int checked_dir_entry_offset(const Fat32File *file, size_t *out)
-{
-    if (file == 0 || out == 0 || file->dir_entry_offset == 0 || file->dir_entry_offset > SIZE_MAX)
-    {
-        return -1;
-    }
-
-    *out = (size_t)file->dir_entry_offset;
-    return 0;
-}
-
-/*
  * Write the current first-cluster and size fields back to the short directory
  * entry that owns an opened regular file.
  */
 static int update_dir_entry(const Fat32File *file)
 {
     uint8_t entry[32];
-    size_t offset;
-
-    if (checked_dir_entry_offset(file, &offset) != 0)
-    {
-        return -1;
-    }
-
-    if (disk_read(entry, offset, sizeof(entry)) != sizeof(entry))
+    const uint64_t offset = file->dir_entry_offset;
+    if (!offset || fat32_read_bytes(file->volume, entry, offset, sizeof(entry)) != sizeof(entry))
     {
         return -1;
     }
@@ -528,7 +478,7 @@ static int update_dir_entry(const Fat32File *file)
     put_le16(&entry[26], (uint16_t)file->first_cluster);
     put_le32(&entry[28], file->size);
 
-    if (disk_write(entry, offset, sizeof(entry)) != sizeof(entry))
+    if (fat32_write_bytes(file->volume, entry, offset, sizeof(entry)) != sizeof(entry))
     {
         return -1;
     }
@@ -537,101 +487,43 @@ static int update_dir_entry(const Fat32File *file)
 }
 
 /*
- * Write bytes into a FAT32 file, allocating clusters on demand and preserving
- * untouched parts of partial sectors.
+ * Write one cluster range at a time. Both backing devices preserve the
+ * untouched bytes of partial sectors and return the committed byte count.
  */
 static size_t write_bytes(Fat32File *file, size_t offset, const void *buf, size_t len)
 {
     const uint8_t *src = (const uint8_t *)buf;
     size_t cluster_size;
-    size_t remaining = len;
     size_t copied = 0;
 
-    if (file == 0 || buf == 0 || len == 0 || offset > UINT32_MAX || len > (size_t)UINT32_MAX - offset)
+    if (cluster_size_bytes(file->volume, &cluster_size) != 0)
     {
         return 0;
     }
 
-    if (cluster_size_bytes(&mounted_volume, &cluster_size) != 0)
-    {
-        return 0;
-    }
-
-    while (remaining > 0)
+    while (copied < len)
     {
         const uint32_t cluster_index = (uint32_t)(offset / cluster_size);
-        const size_t offset_in_cluster = offset % cluster_size;
-        const uint32_t first_sector_index = (uint32_t)(offset_in_cluster / FAT32_SECTOR_SIZE);
-        size_t offset_in_sector = offset_in_cluster % FAT32_SECTOR_SIZE;
-        size_t cluster_left = cluster_size - offset_in_cluster;
-        uint32_t cluster;
-        uint32_t first_sector;
+        const size_t in_cluster = offset % cluster_size;
+        uint32_t cluster, first_sector;
 
-        if (cluster_index != offset / cluster_size)
+        if (ensure_cluster(file, cluster_index, &cluster) != 0 ||
+            fat32_first_sector_of_cluster(file->volume, cluster, &first_sector) != 0)
         {
             break;
         }
 
-        if (ensure_cluster(file, cluster_index, &cluster) != 0)
-        {
+        const uint64_t byte_offset = (uint64_t)first_sector * FAT32_SECTOR_SIZE + in_cluster;
+        const size_t chunk = min_size(len - copied, cluster_size - in_cluster);
+        const size_t wrote = fat32_write_bytes(file->volume, src + copied, byte_offset, chunk);
+        copied += wrote;
+        offset += wrote;
+        if (wrote != chunk)
             break;
-        }
-
-        if (fat32_first_sector_of_cluster(&mounted_volume, cluster, &first_sector) != 0)
-        {
-            break;
-        }
-
-        for (uint32_t sector_index = first_sector_index; sector_index < mounted_volume.sectors_per_cluster && remaining > 0 && cluster_left > 0;
-             sector_index++)
-        {
-            uint8_t sector[FAT32_SECTOR_SIZE];
-            size_t byte_offset;
-            size_t chunk;
-            const uint64_t sector_number = (uint64_t)first_sector + sector_index;
-
-            if (checked_sector_byte_offset(sector_number, &byte_offset) != 0)
-            {
-                return copied;
-            }
-
-            chunk = min_size(FAT32_SECTOR_SIZE - offset_in_sector, remaining);
-            chunk = min_size(chunk, cluster_left);
-
-            if (offset_in_sector == 0 && chunk == FAT32_SECTOR_SIZE)
-            {
-                if (disk_write(&src[copied], byte_offset, chunk) != chunk)
-                {
-                    return copied;
-                }
-            }
-            else
-            {
-                if (disk_read(sector, byte_offset, sizeof(sector)) != sizeof(sector))
-                {
-                    return copied;
-                }
-
-                memcpy(&sector[offset_in_sector], &src[copied], chunk);
-
-                if (disk_write(sector, byte_offset, sizeof(sector)) != sizeof(sector))
-                {
-                    return copied;
-                }
-            }
-
-            copied += chunk;
-            offset += chunk;
-            remaining -= chunk;
-            cluster_left -= chunk;
-            offset_in_sector = 0;
-        }
     }
 
     if (copied > 0 && offset > file->size)
-    {
         file->size = (uint32_t)offset;
-    }
 
     return copied;
 }
@@ -666,9 +558,10 @@ static size_t zero_fill_gap(Fat32File *file, size_t offset, size_t len)
 /*
  * Populate an opened-file state object from a resolved FAT32 directory entry.
  */
-static int open_from_dir_entry(const Fat32DirEntry *entry, Fat32File *out)
+static int open_from_dir_entry(Fat32Volume *vol, const Fat32DirEntry *entry, Fat32File *out)
 {
     memset(out, 0, sizeof(*out));
+    out->volume = vol;
     out->attr = entry->attr;
     out->first_cluster = entry->first_cluster;
     out->size = entry->size;
@@ -676,7 +569,7 @@ static int open_from_dir_entry(const Fat32DirEntry *entry, Fat32File *out)
 
     if (entry->size != 0)
     {
-        if (!is_valid_file_data_cluster(&mounted_volume, entry->first_cluster))
+        if (!is_valid_file_data_cluster(vol, entry->first_cluster))
         {
             return -1;
         }
@@ -708,6 +601,86 @@ int fat32_backend_init(void)
     return 0;
 }
 
+/* Only publish a card whose entire volume fits the backing image. Bind
+ * both callbacks before reading allocation hints, so even a failed mount
+ * cannot use the system disk's FSInfo. Mounts last for the whole boot. */
+int fat32_backend_mount_sd(Fat32Read read, Fat32Write write, uint32_t sectors)
+{
+    uint8_t boot[FAT32_SECTOR_SIZE];
+    if (!mounted || sd_volume.read || !read || !sectors || read(boot, 0, sizeof(boot)) != sizeof(boot))
+        return -1;
+
+    if (fat32_parse_bpb(boot, sizeof(boot), &sd_volume) != 0 || sd_volume.total_sectors > sectors)
+        return -1;
+
+    sd_volume.read = read;
+    sd_volume.write = write;
+    if (write && fat32_load_fsinfo(&sd_volume) != 0)
+    {
+        sd_volume.read = NULL;
+        sd_volume.write = NULL;
+        return -1;
+    }
+
+    return 0;
+}
+
+static int sd_component(const char *name)
+{
+    return (name[0] == 's' || name[0] == 'S') && (name[1] == 'd' || name[1] == 'D') && (name[2] == '/' || !name[2]);
+}
+
+/* Match a complete FAT path component, including root aliases such as
+ * //./SD. Keep /sd-save and other similarly named system files on disk. */
+static const char *sd_path(const char *path)
+{
+    if (!sd_volume.read || !path || *path != '/')
+        return 0;
+
+    while (*path == '/')
+    {
+        path++;
+        if (path[0] == '.' && path[1] == '/')
+            path++;
+        else if (path[0] == '.' && path[1] == '.' && path[2] == '/')
+            path += 2;
+    }
+
+    if (!sd_component(path))
+        return 0;
+
+    return path[2] ? path + 2 : "/";
+}
+
+const Fat32Volume *fat32_backend_sd_volume(const char *path)
+{
+    return sd_path(path) ? &sd_volume : NULL;
+}
+
+static Fat32Volume *resolve_volume(const char **path)
+{
+    const char *relative = sd_path(*path);
+    if (!relative)
+        return &mounted_volume;
+
+    *path = relative;
+    return &sd_volume;
+}
+
+/* Resolve before mutation, including paths that do not yet exist. The
+ * mount point itself has no backing directory entry to change. */
+static Fat32Volume *writable_volume(const char **path)
+{
+    if (!*path || fat32_backend_init() != 0)
+        return NULL;
+
+    Fat32Volume *vol = resolve_volume(path);
+    if (fat32_read_only(vol) || strcmp(*path, "/") == 0)
+        return NULL;
+
+    return vol;
+}
+
 /*
  * Open an existing FAT32 regular file by path.
  */
@@ -725,7 +698,8 @@ int fat32_backend_open(const char *path, Fat32File *out)
         return -1;
     }
 
-    if (fat32_lookup_path(&mounted_volume, path, &entry) != 0)
+    Fat32Volume *vol = resolve_volume(&path);
+    if (fat32_lookup_path(vol, path, &entry) != 0)
     {
         return -1;
     }
@@ -735,7 +709,7 @@ int fat32_backend_open(const char *path, Fat32File *out)
         return -1;
     }
 
-    return open_from_dir_entry(&entry, out);
+    return open_from_dir_entry(vol, &entry, out);
 }
 
 /*
@@ -753,7 +727,8 @@ int fat32_backend_lookup(const char *path, Fat32DirEntry *out)
         return -1;
     }
 
-    return fat32_lookup_path(&mounted_volume, path, out);
+    const Fat32Volume *vol = resolve_volume(&path);
+    return fat32_lookup_path(vol, path, out);
 }
 
 /*
@@ -763,22 +738,15 @@ int fat32_backend_create(const char *path, Fat32File *out)
 {
     Fat32DirEntry entry;
 
-    if (path == 0 || out == 0)
-    {
+    Fat32Volume *vol = writable_volume(&path);
+    if (!vol || !out)
         return -1;
-    }
 
-    if (fat32_backend_init() != 0)
-    {
-        return -1;
-    }
+    int result = fat32_create_path(vol, path, FAT32_ATTR_ARCHIVE, &entry);
+    if (result != 0)
+        return result;
 
-    if (fat32_create_path(&mounted_volume, path, FAT32_ATTR_ARCHIVE, &entry) != 0)
-    {
-        return -1;
-    }
-
-    return open_from_dir_entry(&entry, out);
+    return open_from_dir_entry(vol, &entry, out);
 }
 
 /*
@@ -796,7 +764,8 @@ int fat32_backend_opendir(const char *path, Fat32Dir *out)
         return -1;
     }
 
-    return fat32_opendir_path(&mounted_volume, path, out);
+    const Fat32Volume *vol = resolve_volume(&path);
+    return fat32_opendir_path(vol, path, out);
 }
 
 /*
@@ -804,12 +773,32 @@ int fat32_backend_opendir(const char *path, Fat32Dir *out)
  */
 int fat32_backend_readdir(Fat32Dir *dir, Fat32Dirent *out)
 {
-    if (fat32_backend_init() != 0)
+    if (!dir || !out || !dir->volume)
     {
         return -1;
     }
 
-    return fat32_readdir(&mounted_volume, dir, out);
+    if (!sd_volume.read || dir->volume != &mounted_volume || dir->first_cluster != mounted_volume.root_cluster)
+        return fat32_readdir(dir->volume, dir, out);
+
+    /* Slot zero is the virtual mount point. Shift real slot offsets by one
+     * so rewinding to zero also rewinds the mount, without editing the disk. */
+    if (dir->next_entry_index == 0)
+    {
+        strcpy(out->name, "sd");
+        out->entry = (Fat32DirEntry){.attr = FAT32_ATTR_DIRECTORY, .first_cluster = sd_volume.root_cluster};
+        dir->next_entry_index++;
+        return 1;
+    }
+
+    int result;
+    dir->next_entry_index--;
+    do
+    {
+        result = fat32_readdir(dir->volume, dir, out);
+    } while (result == 1 && sd_component(out->name));
+    dir->next_entry_index++;
+    return result;
 }
 
 /*
@@ -817,17 +806,8 @@ int fat32_backend_readdir(Fat32Dir *dir, Fat32Dirent *out)
  */
 int fat32_backend_mkdir(const char *path)
 {
-    if (path == 0)
-    {
-        return -1;
-    }
-
-    if (fat32_backend_init() != 0)
-    {
-        return -1;
-    }
-
-    return fat32_create_path(&mounted_volume, path, FAT32_ATTR_DIRECTORY, 0);
+    Fat32Volume *vol = writable_volume(&path);
+    return vol ? fat32_create_path(vol, path, FAT32_ATTR_DIRECTORY, 0) : -1;
 }
 
 /*
@@ -835,17 +815,8 @@ int fat32_backend_mkdir(const char *path)
  */
 int fat32_backend_unlink(const char *path)
 {
-    if (path == 0)
-    {
-        return -1;
-    }
-
-    if (fat32_backend_init() != 0)
-    {
-        return -1;
-    }
-
-    return fat32_unlink_path(&mounted_volume, path);
+    Fat32Volume *vol = writable_volume(&path);
+    return vol ? fat32_unlink_path(vol, path) : -1;
 }
 
 /*
@@ -853,17 +824,8 @@ int fat32_backend_unlink(const char *path)
  */
 int fat32_backend_rmdir(const char *path)
 {
-    if (path == 0)
-    {
-        return -1;
-    }
-
-    if (fat32_backend_init() != 0)
-    {
-        return -1;
-    }
-
-    return fat32_rmdir_path(&mounted_volume, path);
+    Fat32Volume *vol = writable_volume(&path);
+    return vol ? fat32_rmdir_path(vol, path) : -1;
 }
 
 /*
@@ -872,17 +834,11 @@ int fat32_backend_rmdir(const char *path)
  */
 int fat32_backend_rename(const char *old_path, const char *new_path)
 {
-    if (old_path == 0 || new_path == 0)
-    {
+    Fat32Volume *vol = writable_volume(&old_path);
+    if (!vol || writable_volume(&new_path) != vol)
         return -1;
-    }
 
-    if (fat32_backend_init() != 0)
-    {
-        return -1;
-    }
-
-    return fat32_rename_path(&mounted_volume, old_path, new_path);
+    return fat32_rename_path(vol, old_path, new_path);
 }
 
 /*
@@ -905,7 +861,7 @@ static int shrink_file(Fat32File *file, uint32_t size)
     const uint32_t old_first_cluster = file->first_cluster;
     uint32_t keep_clusters;
 
-    if (cluster_size_bytes(&mounted_volume, &cluster_size) != 0)
+    if (cluster_size_bytes(file->volume, &cluster_size) != 0)
     {
         return -1;
     }
@@ -914,7 +870,7 @@ static int shrink_file(Fat32File *file, uint32_t size)
 
     if (keep_clusters == 0)
     {
-        if (old_first_cluster != 0 && fat32_free_chain(&mounted_volume, old_first_cluster) != 0)
+        if (old_first_cluster != 0 && fat32_free_chain(file->volume, old_first_cluster) != 0)
         {
             return -1;
         }
@@ -934,12 +890,12 @@ static int shrink_file(Fat32File *file, uint32_t size)
             return -1;
         }
 
-        if (fat32_read_fat_entry(&mounted_volume, last_kept, &first_freed) != 0)
+        if (fat32_read_fat_entry(file->volume, last_kept, &first_freed) != 0)
         {
             return -1;
         }
 
-        if (fat32_write_fat_entry(&mounted_volume, last_kept, FAT32_ENTRY_MASK) != 0)
+        if (fat32_write_fat_entry(file->volume, last_kept, FAT32_ENTRY_MASK) != 0)
         {
             return -1;
         }
@@ -948,7 +904,7 @@ static int shrink_file(Fat32File *file, uint32_t size)
         {
             first_freed &= FAT32_ENTRY_MASK;
 
-            if (is_data_cluster(&mounted_volume, first_freed) && fat32_free_chain(&mounted_volume, first_freed) != 0)
+            if (is_data_cluster(file->volume, first_freed) && fat32_free_chain(file->volume, first_freed) != 0)
             {
                 return -1;
             }
@@ -983,12 +939,12 @@ size_t fat32_backend_read(Fat32File *file, size_t offset, void *buf, size_t len)
         return 0;
     }
 
-    if (file->size == 0 || offset >= file->size)
+    if (file->volume == 0 || file->size == 0 || offset >= file->size)
     {
         return 0;
     }
 
-    if (cluster_size_bytes(&mounted_volume, &cluster_size) != 0)
+    if (cluster_size_bytes(file->volume, &cluster_size) != 0)
     {
         return 0;
     }
@@ -1003,7 +959,6 @@ size_t fat32_backend_read(Fat32File *file, size_t offset, void *buf, size_t len)
         uint32_t first_sector;
         uint32_t last_cluster_index;
         uint32_t last_cluster;
-        size_t byte_offset;
         size_t run_len;
 
         if (cluster_index != offset / cluster_size)
@@ -1016,15 +971,12 @@ size_t fat32_backend_read(Fat32File *file, size_t offset, void *buf, size_t len)
             break;
         }
 
-        if (fat32_first_sector_of_cluster(&mounted_volume, cluster, &first_sector) != 0)
+        if (fat32_first_sector_of_cluster(file->volume, cluster, &first_sector) != 0)
         {
             break;
         }
 
-        if (checked_cluster_byte_offset(first_sector, offset_in_cluster, &byte_offset) != 0)
-        {
-            return copied;
-        }
+        const uint64_t byte_offset = (uint64_t)first_sector * FAT32_SECTOR_SIZE + offset_in_cluster;
 
         if (build_read_run(file, cluster_index, cluster, offset_in_cluster, cluster_size, remaining, &run_len, &last_cluster_index, &last_cluster) !=
             0)
@@ -1038,9 +990,10 @@ size_t fat32_backend_read(Fat32File *file, size_t offset, void *buf, size_t len)
          * lets disk.c use its larger DMA bounce buffer, matching the old flat
          * filesystem's large-asset behaviour while still honouring the FAT chain.
          */
-        if (disk_read(&dst[copied], byte_offset, run_len) != run_len)
+        const size_t got = fat32_read_bytes(file->volume, &dst[copied], byte_offset, run_len);
+        if (got != run_len)
         {
-            return copied;
+            return copied + got;
         }
 
         file->cached_cluster_index = last_cluster_index;
@@ -1068,7 +1021,8 @@ size_t fat32_backend_write(Fat32File *file, size_t offset, const void *buf, size
         return 0;
     }
 
-    if ((file->attr & FAT32_ATTR_READ_ONLY) != 0 || file->dir_entry_offset == 0)
+    file->no_space = false;
+    if (!file->volume || fat32_read_only(file->volume) || (file->attr & FAT32_ATTR_READ_ONLY) != 0 || file->dir_entry_offset == 0)
     {
         return 0;
     }
@@ -1078,21 +1032,22 @@ size_t fat32_backend_write(Fat32File *file, size_t offset, const void *buf, size
         return 0;
     }
 
-    if (offset > file->size)
-    {
-        const size_t gap = offset - file->size;
-
-        if (zero_fill_gap(file, file->size, gap) != gap)
-        {
-            (void)update_dir_entry(file);
-            return 0;
-        }
-    }
-
-    copied = write_bytes(file, offset, buf, len);
+    const size_t gap = offset > old_size ? offset - old_size : 0;
+    if (gap && zero_fill_gap(file, old_size, gap) != gap)
+        copied = 0;
+    else
+        copied = write_bytes(file, offset, buf, len);
 
     if (file->first_cluster != old_first_cluster || file->size != old_size)
     {
+        /* Filling a gap can use the last free cluster. Do not publish that
+         * growth unless at least one byte of the caller's data was saved. */
+        if (!copied)
+        {
+            (void)shrink_file(file, old_size);
+            return 0;
+        }
+
         if (update_dir_entry(file) != 0)
         {
             return 0;
@@ -1129,7 +1084,8 @@ int fat32_backend_truncate(Fat32File *file, uint32_t size)
         return -1;
     }
 
-    if ((file->attr & FAT32_ATTR_READ_ONLY) != 0)
+    file->no_space = false;
+    if (!file->volume || fat32_read_only(file->volume) || (file->attr & FAT32_ATTR_READ_ONLY) != 0)
     {
         return -1;
     }
@@ -1145,6 +1101,11 @@ int fat32_backend_truncate(Fat32File *file, uint32_t size)
 
         if (zero_fill_gap(file, file->size, gap) != gap)
         {
+            /* No new size has been published. Release any clusters already
+             * allocated before the failed extension. */
+            if (file->size != old_size || file->first_cluster != old_first_cluster)
+                (void)shrink_file(file, old_size);
+
             return -1;
         }
     }
@@ -1182,6 +1143,7 @@ int fat32_backend_close(Fat32File *file)
 void fat32_test_reset_backend(void)
 {
     memset(&mounted_volume, 0, sizeof(mounted_volume));
+    memset(&sd_volume, 0, sizeof(sd_volume));
     mounted = 0;
 }
 #endif
