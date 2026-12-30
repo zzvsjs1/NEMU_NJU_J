@@ -9,17 +9,11 @@
 #include <unistd.h>
 #include <utime.h>
 
-#ifndef __NAVY_CXX_RUNTIME__
-#error "The POSIX adapter belongs to the optional Navy C++ runtime"
-#endif
-
 /*
- * Newlib supplies the public stat/read/write/close connectors. These remaining
- * services use libos's established Nanos ABI, so the modern runtime does not
- * duplicate syscall numbers or expose its libc structures to the kernel.
+ * Bare-metal Newlib delegates directory and filesystem operations to the
+ * target. Keep all syscall numbers and Nanos record layouts in syscall.c
+ * and nanos_abi.c so C and C++ callers see the same interface.
  */
-int _mkdir(const char *path, mode_t mode);
-int _rename(const char *old_path, const char *new_path);
 int getdents(int fd, void *buffer, int length);
 
 struct navy_directory
@@ -266,19 +260,13 @@ int _isatty(int fd)
 
 int mkdir(const char *path, mode_t mode)
 {
-    return _mkdir(path, mode);
+    return _mkdir_r(_REENT, path, mode);
 }
 
 int lstat(const char *restrict path, struct stat *restrict status)
 {
     /* Nanos has no symbolic links, so stat and lstat observe the same entry. */
     return stat(path, status);
-}
-
-int rename(const char *old_path, const char *new_path)
-{
-    /* Stock Newlib otherwise emulates this with unsupported hard links. */
-    return _rename(old_path, new_path);
 }
 
 int remove(const char *path)
@@ -292,18 +280,6 @@ int remove(const char *path)
 
     /* Newlib's generic remove only unlinks files; directories require rmdir. */
     return S_ISDIR(status.st_mode) ? rmdir(path) : unlink(path);
-}
-
-int _remove_r(struct _reent *reent, const char *path)
-{
-    const int result = remove(path);
-
-    if (result < 0)
-    {
-        _REENT_ERRNO(reent) = errno;
-    }
-
-    return result;
 }
 
 char *getcwd(char *buffer, size_t size)

@@ -27,15 +27,17 @@ if (( needs_softfloat )) && [[ ! -d nemu/tools/softfloat/repo/.git ]]; then
     exit 2
 fi
 
-# Never select a preset or create a disk in the source checkout. Keep raw
-# output and both disassemblies next to the private binaries for inspection.
+# Never select a preset or create a disk in the source checkout. Use
+# KEEP_TEST_ARTIFACTS=1 to inspect raw output and both disassemblies.
 repo=$PWD
-work=$(mktemp -d /tmp/nemu-atomics.XXXXXXXX)
-printf 'Private build and evidence under %s\n' "$work"
+source tools/test-workspace.sh
+setup_test_workspace nemu-atomics
+work=$test_dir
 cd "$work"
 unset ISA ARCH GUEST_ISA ENGINE NEMU_DEFCONFIG RV32E_A CROSS_COMPILE COMPILE_COMMANDS NEMU_EXIT_AFTER_INSTR NEMU_DISK_SNAPSHOT MAKEFLAGS MFLAGS
 export PATH="$PATH:/opt/riscv/bin" TMPDIR="$work/tmp" CCACHE_DISABLE=1
 export NAVY_HOME="$work/navy-apps"
+export AM_RUNTIME_DIR="$repo/navy-apps/scripts/runtime"
 export SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=dummy NEMU_NET=off NEMU_SLIRP=0 NEMU_SDCARD=
 export NEMU_JIT_STATS=1 NEMU_ATOMIC_STATS=1
 mkdir -p "$TMPDIR" "$NAVY_HOME/build"

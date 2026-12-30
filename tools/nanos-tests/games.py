@@ -1,9 +1,11 @@
 """Measure five real games with a private copy-on-write view of the supplied disk."""
 
 import argparse
+from contextlib import nullcontext
 import math
 import os
 import re
+import signal
 import subprocess
 import tempfile
 import time
@@ -144,15 +146,27 @@ def main():
     if args.runs < 1:
         parser.error("--runs must be positive")
 
-    work = Path(tempfile.mkdtemp(prefix="games-check.")).resolve()
-    print(f"Private test logs under {work}", flush=True)
-    shim = Path(__file__).with_name("focus.c")
-    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared",
-                    shim, "-o", work / "focus.so", "-ldl"], check=True)
-    for trial in range(1, args.runs + 1):
-        for hz in args.hz:
-            measure(args, work, hz, trial)
+    keep = os.environ.get("KEEP_TEST_ARTIFACTS") == "1"
+    directory = nullcontext(tempfile.mkdtemp(prefix="games-check.")) if keep else tempfile.TemporaryDirectory(prefix="games-check.")
+    with directory as name:
+        work = Path(name).resolve()
+        if keep:
+            print(f"Keeping test files in {work}", flush=True)
+
+        shim = Path(__file__).with_name("focus.c")
+        subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared",
+                        shim, "-o", work / "focus.so", "-ldl"], check=True)
+        for trial in range(1, args.runs + 1):
+            for hz in args.hz:
+                measure(args, work, hz, trial)
+
+
+def interrupted(signum, frame):
+    # Unwind the temporary directory context on termination as on Ctrl-C.
+    raise SystemExit(128 + signum)
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGHUP, interrupted)
+    signal.signal(signal.SIGTERM, interrupted)
     main()

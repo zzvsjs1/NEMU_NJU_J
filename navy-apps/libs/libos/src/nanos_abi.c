@@ -5,6 +5,8 @@
 #include <stdint.h>
 #include <string.h>
 
+_Static_assert(sizeof(((struct dirent *)0)->d_name) >= NANOS_NAME_MAX + 1, "dirent must hold a complete Nanos name");
+
 /*
  * Return a bounded string length.  Some freestanding/newlib configurations do
  * not provide strnlen(), so libos keeps this tiny helper local to the ABI
@@ -23,9 +25,8 @@ static size_t bounded_strlen(const char *text, size_t max_len)
 }
 
 /*
- * newlib's directory reader expects each returned record to be aligned to a
- * long boundary.  This is a libc packing rule, so it belongs in libos rather
- * than in Nanos-lite's filesystem implementation.
+ * Align each packed entry for the next struct dirent. This is a user-space
+ * packing rule, independent of the kernel's fixed-size directory records.
  */
 static size_t align_newlib_dirent_len(size_t len)
 {
@@ -89,10 +90,7 @@ int nanos_dirents_to_newlib(void *dst, int dst_len, const NanosDirent *src, int 
         newlib->d_ino = (long)nanos->ino;
         newlib->d_off = (off_t)nanos->off;
         newlib->d_reclen = (unsigned short)record_len;
-#ifdef __NAVY_CXX_RUNTIME__
-        /* The optional sysroot exposes the kernel's existing entry type tags. */
         newlib->d_type = nanos->type;
-#endif
         memcpy(newlib->d_name, nanos->name, name_len + 1u);
         used += record_len;
     }

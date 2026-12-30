@@ -1,39 +1,46 @@
-# All consumers of FILE and _reent must see the same Newlib layout.
+# Every user of FILE and _reent must agree with the runtime's layout.
 CFLAGS += -ftls-model=local-exec -include $(NAVY_HOME)/libs/libos/include/navy/pthread_config.h
 
 ifneq ($(NAVY_BUILD_GOALS),)
-ifeq ($(NAVY_CXX_PROFILE),)
-# As in cxx.mk, let GCC supply its own intrinsic headers before Newlib.
-# The pinned stdatomic.h selects Clang builtins on newer GCC releases.
-# Exclude the toolchain's default C library headers.
-INC_PATH := $(shell $(CC) -print-file-name=include) $(INC_PATH)
-CFLAGS += -nostdinc
+include $(NAVY_HOME)/scripts/runtime/versions.mk
+NAVY_PREBUILT := $(if $(NAVY_CXX_PROFILE),$(NAVY_CXX_SYSROOT))
+NAVY_RUNTIME_DIR := $(NAVY_HOME)/runtime/build/$(ISA)
+ifneq ($(NAVY_CXX_PROFILE),)
+NAVY_RUNTIME_DIR := $(or $(NAVY_CXX_BUILD_DIR),$(NAVY_HOME)/runtime/cxx/build)/pthread
+endif
+NAVY_SYSROOT := $(or $(NAVY_PREBUILT),$(NAVY_RUNTIME_DIR)/sysroot/$(NAVY_TARGET))
+NAVY_MANIFEST := $(NAVY_SYSROOT)/build-manifest.txt
 
-# Keep C++ templates and inline utilities available to C-profile clients
-# such as net-api. Navy's own C headers must precede all system paths.
-ifneq ($(filter %.cc %.cpp,$(SRCS)),)
-NAVY_CXX_HEADERS := $(shell $(CXX) -print-sysroot)/include/c++/$(shell $(CXX) -dumpfullversion)
-NAVY_CXX_TARGET := $(shell $(CXX) -dumpmachine)
-CXXFLAGS += -isystem $(NAVY_CXX_HEADERS) -isystem $(NAVY_CXX_HEADERS)/$(NAVY_CXX_TARGET)
-endif
-endif
-endif
-
-# Both Newlib versions pass the process-wide reent to fflush(NULL).
-# Libos owns the stream walk so errors reach the caller's TLS instead.
-# Intercept the matching implicit line flush in each Newlib's refill path.
-ifneq ($(MAKECMDGOALS),archive)
-LDFLAGS += --wrap=fflush --wrap=__sfp
-ifeq ($(NAVY_RUNTIME),cxx-pthread)
-# This Newlib takes the stream table lock even for per-thread stdio setup.
-LDFLAGS += --wrap=_fwalk_sglue --wrap=__sinit
+# Check the recipe before compiling, including when a nested make builds an
+# archive directly. The script serialises writers and keeps the timestamp of
+# an unchanged manifest. Explicitly supplied test sysroots are read-only.
+$(NAVY_MANIFEST): FORCE
+ifeq ($(NAVY_PREBUILT),)
+	@CROSS_COMPILE="$(CROSS_COMPILE)" bash "$(NAVY_HOME)/scripts/runtime/build.sh" "$(BUILD_ISA)"
 else
-LDFLAGS += --wrap=_fwalk
+	@grep -Fxq 'runtime=$(NAVY_RUNTIME)' "$@" && grep -Fxq 'isa=$(BUILD_ISA)' "$@" && \
+	  grep -Fxq 'newlib=$(NAVY_NEWLIB_REVISION)' "$@" && grep -Fxq 'gcc=$(NAVY_VERSION)' "$@" && \
+	  test "$$($(CC) -dumpmachine)" = "$(NAVY_TARGET)" && test "$$($(CC) -dumpfullversion)" = "$(NAVY_VERSION)" || \
+	  { echo "Incompatible Navy sysroot $(NAVY_SYSROOT)" >&2; exit 1; }
+endif
+
+$(OBJS): $(NAVY_MANIFEST)
+CFLAGS += -nostdinc -isystem $(shell $(CC) -print-file-name=include) -isystem $(NAVY_SYSROOT)/include
+NAVY_LIBRARIES = $(addprefix $(NAVY_SYSROOT)/lib/,libm.a libc.a libgcc.a)
+NAVY_ADAPTERS = $(NAVY_HOME)/libs/libos/build/libos-$(BUILD_ISA).a
+
+ifeq ($(NAVY_CXX_PROFILE),)
+# C-profile clients can use C++ templates but do not link libstdc++.
+ifneq ($(filter %.cc %.cpp,$(SRCS)),)
+NAVY_CXX_HEADERS := $(shell $(CXX) -print-sysroot)/include/c++/$(NAVY_VERSION)
+CXXFLAGS := -nostdinc++ -isystem $(NAVY_CXX_HEADERS) -isystem $(NAVY_CXX_HEADERS)/$(NAVY_TARGET) $(CXXFLAGS)
 endif
 endif
 
-ifneq ($(filter riscv32 riscv32e,$(ISA)),)
-# The overlay must precede libc's own headers. Leave CFLAGS deferred so
-# Newlib can still append its private POSIX headers in libc/compat.mk.
-INC_PATH := $(NAVY_HOME)/scripts/runtime/time64 $(INC_PATH)
+ifneq ($(MAKECMDGOALS),archive)
+# Libos owns the stream walk so failures reach the calling thread's errno.
+LDFLAGS += --wrap=fflush --wrap=__sfp --wrap=_fwalk_sglue --wrap=__sinit
+# Resolve OS adapters before Newlib can select its fallback definitions.
+NAVY_LINK_ADAPTERS = --whole-archive $(NAVY_ADAPTERS) --no-whole-archive
+endif
 endif

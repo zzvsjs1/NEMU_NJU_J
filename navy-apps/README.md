@@ -19,7 +19,8 @@ SDL_VIDEODRIVER=dummy make -C navy-apps/tests/framebuffer-test ISA=native run
 `ISA=native` uses the host libraries and loads Navy's [device adapter](libs/libos/src/native.cpp)
 through `LD_PRELOAD`. For a guest, match the application ISA to the kernel. For example,
 `ISA=riscv64` goes with `ARCH=riscv64-nemu`. The [guest toolchain](tests/toolchain-test/README.md)
-defaults to `riscv64-unknown-elf-` for both RV32 and RV64.
+uses GCC 16.1.0 with the prefix `riscv64-unknown-elf-` for both RV32 and RV64.
+The build fetches Newlib 4.6.0 and the GNU sources for libgcc automatically.
 
 | Task | Command |
 | --- | --- |
@@ -93,7 +94,8 @@ SDL_VIDEODRIVER=dummy make -C navy-apps/tests/framebuffer-test ISA=native run
 
 `ISA=native` 使用主机的运行库，通过 `LD_PRELOAD` 加载 [Navy 设备适配层](libs/libos/src/native.cpp)。
 为客户机编译时，应用与内核的指令集要匹配。例如，`ISA=riscv64` 对应 `ARCH=riscv64-nemu`。
-RV32 和 RV64 默认都使用 [`riscv64-unknown-elf-` 工具链](tests/toolchain-test/README.md)。
+RV32 和 RV64 都使用 [`riscv64-unknown-elf-` 工具链](tests/toolchain-test/README.md)中的 GCC 16.1.0。
+构建时会自动获取 Newlib 4.6.0 和 GNU 官方的 libgcc 源码。
 
 | 操作 | 命令 |
 | --- | --- |

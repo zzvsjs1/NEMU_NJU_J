@@ -1,12 +1,11 @@
-#ifndef NAVY_CXX_SYS_DIRENT_H
-#define NAVY_CXX_SYS_DIRENT_H
+#ifndef NAVY_SYS_DIRENT_H
+#define NAVY_SYS_DIRENT_H
 
 #include <sys/types.h>
 
 /*
- * This platform header is installed into the matching Newlib sysroot before
- * libstdc++ is configured. Both the C++ library and Navy's directory adapter
- * therefore agree on the public record, without importing the legacy libc.
+ * Install the same directory layout in every Newlib sysroot before building
+ * applications or configuring libstdc++'s filesystem support.
  */
 typedef struct navy_directory DIR;
 

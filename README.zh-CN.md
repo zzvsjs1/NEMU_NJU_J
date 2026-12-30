@@ -28,7 +28,8 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy make -C nemu -j4 run
 
 接下来需要能显示 SDL 窗口的图形环境、Python 3（`python` 和 `python3` 都应可用）
 和 [RISC-V 交叉编译工具链](navy-apps/tests/toolchain-test/README.md)，默认前缀为 `riscv64-unknown-elf-`。
-首次构建客户机时会从 GitHub 下载依赖，部分仓库通过 SSH 拉取。
+请使用 GCC 16.1.0。首次构建会从 GNU 下载 GCC 发布包，从 GitHub 拉取 Newlib 4.6.0。
+部分应用依赖通过 SSH 拉取。
 
 **请先备份客户机中的数据。** `update` 会替换磁盘镜像，并[重建 `navy-apps/fsimg/` 下的部分目录](navy-apps/README.md#文件系统镜像)。
 在刚才的终端中运行以下命令。FCEUX 需要一个 ROM 目录，即使暂时没有游戏也要创建它。

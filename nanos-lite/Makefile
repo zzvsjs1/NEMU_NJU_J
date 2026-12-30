@@ -133,7 +133,17 @@ ifeq ($(ARCH),native)
 NAVY_ISA = am_native
 else
 NAVY_ISA = $(ISA)
-INC_PATH += include $(NAVY_HOME)/libs/libc/include
+# The kernel uses the upstream errno constants but keeps its original
+# word-sized syscall records. It never links the user-space libraries.
+INC_PATH += include $(NAVY_HOME)/libs/libc/upstream/newlib/libc/include
+.PHONY: navy-newlib-headers
+navy-newlib-headers:
+	@bash "$(NAVY_HOME)/scripts/runtime/newlib.sh" >/dev/null
+$(OBJS): | navy-newlib-headers
+
+# Old AM dependency files list the removed, pre-configured header tree.
+# Allow make to regenerate those objects on the first build after migration.
+$(NAVY_HOME)/libs/libc/include/%: ;
 endif
 INC_PATH += $(NAVY_HOME)/libs/libos/src $(NAVY_HOME)/libs/libos/include
 

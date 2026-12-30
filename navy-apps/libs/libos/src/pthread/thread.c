@@ -383,7 +383,7 @@ void pthread_exit(void *result)
     navy_cxx_thread_exit();
 #endif
     run_destructors();
-    navy_reclaim_reent();
+    _reclaim_reent(_REENT);
     __atomic_thread_fence(__ATOMIC_RELEASE);
     if (nanos_trap(SYS_thread_exit, (intptr_t)result, 0, 0) == 1)
     {

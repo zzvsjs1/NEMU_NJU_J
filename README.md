@@ -30,8 +30,9 @@ back and exits. It needs no guest image or cross-compiler.
 
 Continue in the same shell with a working SDL display, Python 3 (available as
 `python` and `python3`) and a [RISC-V toolchain](navy-apps/tests/toolchain-test/README.md).
-The default prefix is `riscv64-unknown-elf-`. The first guest build fetches dependencies
-from GitHub, including some over SSH.
+Use GCC 16.1.0 with the prefix `riscv64-unknown-elf-`. The first guest build
+fetches the GCC source archive from GNU and Newlib 4.6.0 from GitHub.
+Some application dependencies use SSH.
 
 **Back up guest data first.** `update` replaces the disk image and
 [recreates several directories](navy-apps/README.md#file-system-image) under `navy-apps/fsimg/`.

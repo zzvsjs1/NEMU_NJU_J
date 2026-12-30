@@ -1,9 +1,5 @@
 /* Select Newlib's declarations for the underscored libos entry points. */
-#ifdef __NAVY_CXX_RUNTIME__
 #define _LIBC
-#else
-#define _COMPILING_NEWLIB
-#endif
 #include <errno.h>
 #include <reent.h>
 #include <signal.h>
@@ -97,6 +93,11 @@ int _rename_r(struct _reent *context, const char *old_path, const char *new_path
     RETURN_REENT(_rename(old_path, new_path), -1);
 }
 
+int _remove_r(struct _reent *context, const char *path)
+{
+    RETURN_REENT(remove(path), -1);
+}
+
 int _unlink_r(struct _reent *context, const char *path)
 {
     RETURN_REENT(_unlink(path), -1);
@@ -142,9 +143,7 @@ void *_sbrk_r(struct _reent *context, ptrdiff_t increment)
     RETURN_REENT(_sbrk(increment), (void *)-1);
 }
 
-#ifdef __NAVY_CXX_RUNTIME__
 int _getentropy_r(struct _reent *context, void *buf, size_t size)
 {
     RETURN_REENT(_getentropy(buf, size), -1);
 }
-#endif

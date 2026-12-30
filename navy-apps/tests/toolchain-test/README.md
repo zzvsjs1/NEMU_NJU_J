@@ -1,79 +1,71 @@
-# Guest toolchain check
+# RISC-V guest toolchain
 
-The guest check uses ripgrep (`rg`). Run the two checks in sequence from
-the repository root because they share `nemu/.config` and build outputs.
+Install **GCC 16.1.0** for `riscv64-unknown-elf`, including G++, binutils
+and the compiler headers. Put its `bin` directory on `PATH` or set
+`CROSS_COMPILE` to the absolute tool prefix. One compiler builds RV32,
+RV32E and RV64. The Linux host also needs GNU Make, GCC, G++, Git,
+curl, xz, tar, gawk, Flex, Bison, flock, and the GMP, MPFR and MPC
+development packages. The tests use rsync, ripgrep, Python 3 and the
+[normal NEMU build dependencies](../../../README.md#quick-start).
+
+From the repository root, build a single application with
+
+```bash
+source scripts/setup-env.sh
+JOBS=8 make -j8 -C navy-apps/tests/hello ISA=riscv64 app
+```
+
+## Runtime sources and cache
+
+The [version pins](../../scripts/runtime/versions.mk) select both sources.
+No neighbouring toolchain checkout or configured GCC build is required.
+
+- [newlib-navy](https://github.com/zzvsjs1/newlib-navy) contains the
+  Newlib 4.6.0 release under `upstream/`. Navy clones it into `libs/libc`
+  and automatically migrates the previous clean, detached checkout.
+  A different branch or tracked edits must be resolved by the developer.
+- [GNU GCC 16.1.0](https://ftp.gnu.org/gnu/gcc/gcc-16.1.0/gcc-16.1.0.tar.xz)
+  supplies libgcc and the optional RV64 C++ libraries. The first build
+  downloads about 98 MiB, verifies SHA-256 and generates target headers
+  and `libgcc.mvars`. It uses the installed cross compiler to compile the
+  libraries. The installed compiler and its multilibs stay unchanged.
+
+`navy-apps/runtime/build/gcc-16.1.0/` holds the archive, extracted sources
+and generated GCC headers. This cache can be removed between builds.
+The next runtime rebuild will download and prepare GCC again. Navy keeps
+installed C sysroots under `runtime/build/<ISA>/sysroot/riscv64-unknown-elf`
+and removes intermediate library builds on success. Each ABI has its own
+build lock, manifest and logs. A matching installation works offline.
+
+Navy configures Newlib and libm for local-exec TLS, retargetable locks,
+64-bit time and software floating point. Libos owns startup, syscalls
+and pthread operations. The [C++ profile](../../runtime/cxx/README.md)
+also builds the C libraries with unwind information for exceptions.
+Both profiles use libgcc built for the requested ISA and ABI. Plain
+32-bit AM kernels use a separate freestanding libgcc without A or TLS.
+The x86 and MIPS32 Navy guest ports remain future work.
+
+## Checks
 
 ```bash
 bash tools/check-guest-toolchain.sh
 bash tools/check-nwm-nanos.sh
+bash tools/check-navy-cxx.sh
 ```
 
-Both commands cover RV64, RV32 and RV32E+A. Pass `riscv64`, `riscv32` or
-`riscv32e` to select one target. The first command boots the language probe.
-The second checks audio, NWM IPC, drawing and launcher responsiveness.
-Both use private disk images, retain their logs and restore the previous NEMU
-configuration. The x86 and MIPS32 guest ports are future work.
+The first two runners cover RV64, RV32 and RV32E+A. Pass `riscv64`,
+`riscv32` or `riscv32e` to select one. The runners use private NEMU
+configurations, object directories and disk images. They remove temporary
+files on exit, including after failures. Set `KEEP_TEST_ARTIFACTS=1` to
+retain the private tree and logs for diagnosis.
 
-The probe checks GNU17, two C++23 language features (`if consteval` and multiple
-subscript arguments), C/C++ linkage, 64-bit integer division, a global
-constructor and a local destructor. On RISC-V it also rejects a compiler that
-defines `__linux__`. Success requires both `TOOLCHAIN_TEST: PASS` and a good
-NEMU trap. It does not establish complete C++23 standard-library support.
+The toolchain probe checks GNU17 and C++23 language features, linkage,
+integer division, constructors and destructors, the Newlib version,
+64-bit time, password lookup and libm numerical results. The RV32 run
+also checks the linked symbols, ELF attributes and disassembly for soft
+float. Run just that check with `bash tools/check-libc-soft-math.sh`.
+Success requires a programme marker and a good NEMU trap.
 
-The separate [optional RV64 C++ runtime](../../runtime/cxx/README.md) adds a
-matching standard-library stack, exceptions and RTTI. Its runtime milestones
-are checked with `bash tools/check-navy-cxx.sh`.
-
-## Migration boundaries
-
-The RISC-V guest default is `riscv64-unknown-elf-`. GNU17 and C++23 are explicit
-in the shared AM/Navy rules. Startup, syscall handling and the bundled
-libc/libos/compiler-rt remain in use. Navy's RISC-V targets now include the
-A extension and retain the soft-float ABI. The `riscv32e` probe runs on the
-Nanos RV32E+A preset. The plain RV32E bare-metal preset still omits A.
-The linker uses the libraries specified by Navy.
-
-The pinned generated Newlib needs internal syscall declarations enabled with
-`_COMPILING_NEWLIB` and its own private POSIX include directory. POSIX/BSD
-feature visibility is explicit for Navy clients because the bare-metal C++
-driver does not supply Linux's feature macros.
-
-Newer GCC diagnoses calls that the old compiler accepted without declarations.
-The parent build now disables optional Newlib code whose backends Navy does not
-provide: `getpass`, `posix_spawn`, the separate `stat64` ABI, and `wcstold` where
-long-double conversion is unavailable. MIPS keeps its existing conversion path
-where `long double` equals `double`. These were not working APIs before the
-migration; no placeholder implementations or Linux platform macros are added.
-The pinned generated Newlib checkout remains unmodified.
-
-Compiler identities, source lists and flags are recorded in each object
-directory. A compiler or dialect change, including switching back, invalidates
-the corresponding objects. Archives are recreated to discard removed sources.
-
-An explicit compiler override remains available for comparison, for example:
-
-```bash
-source scripts/setup-env.sh
-make -C navy-apps/tests/hello ISA=riscv64 CROSS_COMPILE=riscv64-linux-gnu-
-make -C navy-apps/tests/hello ISA=riscv64
-```
-
-The dedicated probe intentionally rejects the Linux override. Native NEMU
-keeps its host compiler; x86, MIPS and LoongArch keep their existing compiler
-prefixes. The special minirv pipeline keeps its existing Linux tools and custom
-assembly transformation wrappers.
-
-## Original compiler migration
-
-The earlier migration predates the unified pthread runtime. It used RISC-V
-GCC 16.1.0 and binutils 2.46. Its results for RV64, RV32, x86 and MIPS32
-apply only to that version.
-
-That migration also checked RV32E compilation and linking, RV64 Doom,
-ONScripter and FCEUX builds, native libos with C++23, software maths and the
-filesystem/ABI suite. To include RV32E execution with the current runtime, run
-`bash tools/check-guest-toolchain.sh riscv32e`.
-Compiler and dialect overrides rebuilt objects on both the outward and return
-switches, an unchanged build kept its object timestamps, and reducing an AM
-archive's source list removed its obsolete members before restoring the full
-library.
+The NWM runner checks audio, IPC, drawing and launcher responsiveness.
+The RV64 C++ runner validates the libraries and exercises exceptions,
+RTTI, standard library facilities and threads.

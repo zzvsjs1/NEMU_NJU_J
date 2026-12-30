@@ -37,12 +37,7 @@ LIBS += libminiSDL libSDL_mixer
 DOOM_SC55 ?= 1
 
 ifeq ($(DOOM_SC55),1)
-  # Use the RV64 C++ sysroot for floating-point timedemo output when available.
-  # The C device client also builds with the regular Navy runtime.
-  DOOM_CXX_SYSROOT = $(or $(NAVY_CXX_SYSROOT),$(NAVY_HOME)/runtime/cxx/build/pthread/sysroot/riscv64-unknown-elf)
-  ifneq ($(and $(filter riscv64,$(ISA)),$(wildcard $(DOOM_CXX_SYSROOT)/build-manifest.txt)),)
-    NAVY_RUNTIME := cxx-pthread
-  endif
+  # Both runtime profiles provide floating-point printf.
   LIBS += libscore
   SRCS += navy_music.c navy_sc55_device.c
 else

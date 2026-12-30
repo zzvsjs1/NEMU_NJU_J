@@ -408,7 +408,7 @@ static void test_exit_paths()
         prepare_exit();
         CHECK(std::atexit(check_order) == 0);
 
-        /* The GCC toolchain Newlib uses a separate global stdio exit hook.
+        /* Newlib 4.6 uses a separate global stdio exit hook.
          * Its stream walk must also skip an indefinitely blocked reader. */
         int input[2];
         CHECK(pipe(input) == 0);

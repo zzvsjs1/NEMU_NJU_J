@@ -23,8 +23,8 @@ The builder writes to `navy-apps/runtime/cxx/build/pthread/`. It accepts
 The full check validates the library archives and boots both `cpp-runtime-test`
 and `cpp-thread-test` in Nanos-lite. Each run uses a private writable disk
 image and requires the final destruction marker and a good NEMU trap. The
-runner restores the selected NEMU configuration and prints the log directory.
-Run it separately from other builds using the same NEMU checkout.
+runner uses a private NEMU configuration and removes its temporary
+directory on exit. Set `KEEP_TEST_ARTIFACTS=1` to retain the logs and images.
 
 To exercise the prepared runtime with both the interpreter and the JIT, run
 `bash tools/check-nanos-threads.sh --cxx riscv64`.
@@ -36,29 +36,23 @@ ABI flags. Its `--pthread` flag selects the default behaviour. Use
 `python3 tools/check-navy-cxx-elf.py --legacy FILE` only to inspect previously
 built RV64IM objects and executables without TLS.
 
-The builder requires a working `riscv64-unknown-elf-` GCC **16.1.0** toolchain,
-GNU build tools and the corresponding RISC-V toolchain source/build tree.
-It reads the following pinned source revisions without downloading sources
-or changing the installed compiler.
+The builder requires a working `riscv64-unknown-elf-` GCC **16.1.0** toolchain
+and GNU build tools. The first build needs network access to fetch the
+[GCC release](https://ftp.gnu.org/gnu/gcc/gcc-16.1.0/gcc-16.1.0.tar.xz)
+for libgcc and libstdc++. The build generates the target headers and
+`libgcc.mvars` locally and leaves the installed compiler unchanged.
 
-| Component | Revision |
-| --- | --- |
-| GCC, libstdc++ and libgcc | `6afcc4f6da931eb93f3ab001a0dd9650ea71d1ea` |
-| Newlib and libm | `8ba4275b83ec27529f67e0d477611fa6d8d6e6bd` |
-
-By default, the source tree is the sibling `../riscv-gnu-toolchain`, with GCC
-and Newlib checked out under `gcc` and `newlib`. The existing configured GCC
-build under `build-gcc-newlib-stage2/gcc` supplies generated target headers and
-`libgcc.mvars`. Keep the source revisions and compiler build consistent. See
-the [RISC-V toolchain build instructions](https://github.com/riscv-collab/riscv-gnu-toolchain)
-for preparing a bare-metal compiler and its build tree.
+Both Navy profiles build Newlib and libm from the same 4.6.0 release
+in the pinned [newlib-navy](https://github.com/zzvsjs1/newlib-navy)
+checkout under `navy-apps/libs/libc`. The shared
+[filesystem adapter](../../libs/libos/src/posix.c) and
+[directory record](../../libs/libos/sysroot/include/sys/dirent.h)
+provide the same ABI to both profiles.
 
 The build accepts the following environment overrides.
 
 | Variable | Purpose |
 | --- | --- |
-| `RISCV_TOOLCHAIN_SOURCE` | Toolchain tree containing the pinned `gcc` and `newlib` sources |
-| `RISCV_GCC_BUILD` | Matching configured GCC directory containing `libgcc.mvars` |
 | `CROSS_COMPILE` | Compiler/binutils prefix, default `riscv64-unknown-elf-` |
 | `NAVY_CXX_BUILD_DIR` | Parent of the generated `pthread/` directory |
 | `JOBS` | Parallel library compilation jobs, default 8 |
@@ -90,12 +84,12 @@ make -C navy-apps/apps/my-cpp-app ISA=riscv64
 The compatibility name `NAVY_RUNTIME=cxx` selects the same runtime. Both
 names produce objects, archives and executables with the `riscv64-cxx`
 suffix. Navy rebuilds the OS and application-library adapters against the
-matching headers and rejects separate `libc` and `compiler-rt` dependencies.
+matching headers. The sysroot supplies the C library and compiler runtime.
 
-For a custom build directory, set
-`NAVY_CXX_SYSROOT="$NAVY_CXX_BUILD_DIR/pthread/sysroot/riscv64-unknown-elf"`
-in the application build environment. The manifest check rejects an old
-single-thread sysroot. `check-navy-cxx.sh` sets the matching path automatically.
+The application build prepares its sysroot automatically. Set
+`NAVY_CXX_BUILD_DIR` to change the build location. To use a prepared sysroot
+read-only, set `NAVY_CXX_SYSROOT` to its `riscv64-unknown-elf` directory.
+The manifest must match the compiler, runtime profile and Newlib pin.
 
 ## Runtime ownership
 

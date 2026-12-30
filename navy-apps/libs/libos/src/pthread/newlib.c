@@ -9,30 +9,13 @@
 
 extern void __sinit(struct _reent *);
 
-/* The loader copies this template before any constructor or user entry. The
- * _REENT_GLOBAL_STDIO_STREAMS configuration points every copy at __sf[]. */
+/* The loader copies this template before any constructor or user entry.
+ * Newlib's initialiser points every copy at the process-wide __sf[]. */
 static _Thread_local struct _reent local_reent = _REENT_INIT(local_reent);
 
 struct _reent *__getreent(void)
 {
     return &local_reent;
-}
-
-void navy_reclaim_reent(void)
-{
-    struct _reent *context = _REENT;
-#ifndef __NAVY_CXX_RUNTIME__
-    /* Navy's older Newlib reclaims the multiprecision free lists but omits
-     * the separate cached powers of five used by strtod. The GCC toolchain
-     * Newlib already frees this chain in _reclaim_reent. */
-    while (_REENT_MP_P5S(context))
-    {
-        struct _Bigint *power = _REENT_MP_P5S(context);
-        _REENT_MP_P5S(context) = power->_next;
-        free(power);
-    }
-#endif
-    _reclaim_reent(context);
 }
 
 long sysconf(int option)
@@ -91,7 +74,6 @@ struct __lock
 };
 
 /* Static locks, including malloc's own lock, cannot depend on allocation. */
-struct __lock __lock___sinit_recursive_mutex;
 struct __lock __lock___sfp_recursive_mutex;
 struct __lock __lock___atexit_recursive_mutex;
 struct __lock __lock___at_quick_exit_mutex;
@@ -115,7 +97,7 @@ enum FlushMode
 static bool lock_stream_table(NavyLock *table, enum FlushMode mode)
 {
     /* An input refill may be needed to drain a pipe whose writer holds
-     * the stream lock, or even the table lock during a C++ Newlib close.
+     * the stream lock, or even the table lock during fclose.
      * Only an explicit fflush(NULL) can wait for those locks. */
     if (mode != FLUSH_ALL)
     {
@@ -164,8 +146,8 @@ static bool lock_for_flush(NavyLock *table, FILE *stream, enum FlushMode mode)
         ++lock->waiters;
         navy_unlock(table);
 
-        /* The two Newlibs take these locks in opposite orders in fclose.
-         * Never block on one while holding the other. On wake, retry
+        /* Never block on the stream lock while holding the table lock.
+         * A writer may need the table lock to close its stream. Retry
          * under the table lock only if this is still the same stream. */
         navy_lock(&lock->lock);
         navy_unlock(&lock->lock);
@@ -187,12 +169,6 @@ static bool lock_for_flush(NavyLock *table, FILE *stream, enum FlushMode mode)
 
 static int flush_streams(enum FlushMode mode)
 {
-#ifdef __NAVY_CXX_RUNTIME__
-    struct _glue *first = &__sglue;
-#else
-    struct _glue *first = &_GLOBAL_REENT->__sglue;
-#endif
-
     /* Only the list is process-wide. Passing the global reent to a public
      * flush would send write errors there and restore the caller's errno. */
     struct _reent *context = mode == FLUSH_EXIT ? _GLOBAL_REENT : _REENT;
@@ -212,7 +188,7 @@ static int flush_streams(enum FlushMode mode)
 
     /* Newlib only appends to this list. Drop the table lock during I/O
      * to let another thread open or close an unrelated file. */
-    for (struct _glue *group = first; group; group = group->_next)
+    for (struct _glue *group = &__sglue; group; group = group->_next)
     {
         for (int i = 0; i < group->_niobs; ++i)
         {
@@ -255,7 +231,6 @@ int __wrap_fflush(FILE *stream)
  * line-buffered read. Its unlocked walk can select a FILE while fclose
  * is retiring the lock. Route just that implicit walk through the same
  * protected selection as fflush(NULL). */
-#ifdef __NAVY_CXX_RUNTIME__
 typedef int (*StreamVisitor)(struct _reent *, FILE *);
 
 extern int __real__fwalk_sglue(struct _reent *, StreamVisitor, struct _glue *);
@@ -277,22 +252,6 @@ static void flush_at_exit(void)
 {
     flush_streams(FLUSH_EXIT);
 }
-#else
-extern int __real__fwalk(struct _reent *, int (*)(FILE *));
-
-int __wrap__fwalk(struct _reent *context, int (*visit)(FILE *))
-{
-    /* Only refill walks the global list in the pinned C Newlib.
-     * Its lock/unlock walks pass the calling thread's reent. */
-    return context == _GLOBAL_REENT ? flush_streams(FLUSH_LINES) : __real__fwalk(context, visit);
-}
-
-static void flush_at_exit(struct _reent *context)
-{
-    (void)context;
-    flush_streams(FLUSH_EXIT);
-}
-#endif
 
 void navy_init_stdio(void)
 {
@@ -307,19 +266,14 @@ void navy_init_stdio(void)
 
     /* Preserve Newlib's callback ordering. Only the final process-wide
      * stream walk changes. The kernel closes descriptors after _exit. */
-#ifdef __NAVY_CXX_RUNTIME__
     __stdio_exit_handler = flush_at_exit;
-#else
-    _GLOBAL_REENT->__cleanup = flush_at_exit;
-#endif
 }
 
-#ifdef __NAVY_CXX_RUNTIME__
 extern void __real___sinit(struct _reent *);
 
 void __wrap___sinit(struct _reent *context)
 {
-    /* After startup the C++ Newlib's __sinit only installs cleanup_stdio
+    /* After startup Newlib's __sinit only installs cleanup_stdio
      * in each thread. Taking the stream table lock for this assignment can
      * block a pipe reader behind the writer's fclose on its first fgetc. */
     if (context != &local_reent || !_GLOBAL_REENT->__cleanup)
@@ -331,7 +285,6 @@ void __wrap___sinit(struct _reent *context)
         context->__cleanup = _GLOBAL_REENT->__cleanup;
     }
 }
-#endif
 
 extern FILE *__real___sfp(struct _reent *);
 

@@ -108,8 +108,9 @@ Pass ISA names to run a subset.
 bash tools/check-nwm-nanos.sh riscv32 riscv64
 ```
 
-The check uses a temporary filesystem image, retains its logs and restores the
-previous NEMU configuration and corresponding build. It uses interpreter
+The check builds NEMU and the guest in a private directory. It removes
+that directory on exit. Set `KEEP_TEST_ARTIFACTS=1` to keep the logs and
+temporary filesystem image. It uses interpreter
 execution to test the shared OS behaviour. The IPC test covers fork isolation,
 descriptor inheritance, shared-memory lifetime, pipe behaviour, partial unmap
 and repeated allocation totalling more than guest RAM. The NWM smoke test checks

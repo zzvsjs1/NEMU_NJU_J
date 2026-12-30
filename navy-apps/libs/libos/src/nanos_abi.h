@@ -21,7 +21,7 @@ void nanos_stat_to_newlib(struct stat *dst, const NanosStat *src);
 
 /*
  * Pack one or more fixed-size Nanos directory records into the variable-size
- * BSD dirent records consumed by this newlib readdir() implementation.
+ * BSD dirent records consumed by libos's directory adapter.
  */
 int nanos_dirents_to_newlib(void *dst, int dst_len, const NanosDirent *src, int src_len);
 

@@ -32,7 +32,9 @@ POSIX_SRCS := test_fat32_posix.c \
 	../../src/fs/fat32_cluster.c \
 	../../src/fs/fat32_bpb.c
 ABI_SRCS := test_nanos_syscall_abi.c ../../../navy-apps/libs/libos/src/nanos_abi.c
-ABI_CFLAGS := $(CFLAGS) -I../../../navy-apps/libs/libc/include -I../../../navy-apps/libs/libos/src
+NAVY := ../../../navy-apps
+NEWLIB_INCLUDE := $(NAVY)/libs/libc/upstream/newlib/libc/include
+ABI_CFLAGS := $(CFLAGS) -I$(NAVY)/libs/libos/sysroot/include -I$(NEWLIB_INCLUDE) -I../../../navy-apps/libs/libos/src
 PAGEWALK_SRCS := test_nanos_pagewalk.c ../../src/pagewalk.c
 PAGEWALK_CFLAGS := $(CFLAGS)
 PAGEWALK_LOW_CFLAGS := $(PAGEWALK_CFLAGS) -fno-pie -no-pie
@@ -43,12 +45,12 @@ LOADER_CFLAGS := $(CFLAGS) -I../../include \
 	-I../../../navy-apps/libs/libos/src -fno-pie -no-pie -U__LP64__
 TIME_ABI_RV_CC ?= riscv64-unknown-elf-gcc
 TIME_ABI_RV_CFLAGS := -std=c11 -Wall -Wextra -Werror -march=rv32im_zicsr -mabi=ilp32 \
-	-DARCH_H='"arch/riscv.h"' -I../../../navy-apps/libs/libc/include -I../../include \
+	-DARCH_H='"arch/riscv.h"' -I$(NEWLIB_INCLUDE) -I../../include \
 	-I../../../abstract-machine/am/include -I../../../abstract-machine/klib/include
 TIME_ABI_MIPS32_CC ?= mips-linux-gnu-gcc
 TIME_ABI_MIPS32_CFLAGS := -std=c11 -Wall -Wextra -Werror -march=mips32 -mabi=32 -EL \
 	-D__ISA_MIPS32__ -DARCH_H='"arch/mips32-nemu.h"' -U__LP64__ \
-	-I../../../navy-apps/libs/libc/include -I../../include \
+	-I$(NEWLIB_INCLUDE) -I../../include \
 	-I../../../abstract-machine/am/include -I../../../abstract-machine/klib/include
 
 .PHONY: all test test-riscv clean
@@ -97,7 +99,12 @@ test_fat32_write: $(WRITE_SRCS) ../../src/fs/fat32.h
 test_fat32_posix: $(POSIX_SRCS) ../../src/fs/fat32.h
 	$(CC) $(CFLAGS) -DFAT32_HOST_TEST -o $@ $(POSIX_SRCS)
 
-test_nanos_syscall_abi: $(ABI_SRCS)
+.PHONY: newlib-headers
+newlib-headers:
+	@bash $(NAVY)/scripts/runtime/newlib.sh >/dev/null
+
+test_nanos_time_abi_rv32.o test_nanos_time_abi_mips32.o test_nanos_syscall_abi: | newlib-headers
+test_nanos_syscall_abi: $(ABI_SRCS) $(NAVY)/libs/libos/sysroot/include/sys/dirent.h
 	$(CC) $(ABI_CFLAGS) -o $@ $(ABI_SRCS)
 
 test_nanos_pagewalk_sv39: $(PAGEWALK_SRCS)

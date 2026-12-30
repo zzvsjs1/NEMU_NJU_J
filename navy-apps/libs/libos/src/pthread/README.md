@@ -3,8 +3,8 @@
 RV32, RV32E+A and RV64 Nanos programs include pthread
 support by default. `legacy` and `pthread` are aliases for the same C build.
 RV64 also has a [C++ sysroot](../../../../runtime/cxx/README.md) selected by
-`cxx` or `cxx-pthread`. Build from the repository root with the pinned
-Navy Newlib checkout present. Guest x86 and MIPS32 support is future work.
+`cxx` or `cxx-pthread`. Build from the repository root. Guest x86 and MIPS32
+support is future work.
 
 ```bash
 source scripts/setup-env.sh
@@ -29,16 +29,13 @@ live thread on this path calls `exit(0)`. Returning from `main` or calling
 `exit` ends the whole process without waiting for sibling threads to run
 their cleanup handlers and destructors.
 
-Both Newlib checkouts provide the same public pthread handle and lock layouts.
-The C build uses the Navy pin in [the shared Makefile](../../../../Makefile).
-The C++ build uses the separate GCC toolchain pin. Both compile this adapter
-against their own Newlib headers and share
-[the configuration switches](../../include/navy/pthread_config.h).
-Both runtimes support `long long` in formatted input and output,
-including on 32-bit targets where it occupies two words.
-They use a 64-bit `time_t`. The C profile selects this layout in
-[Newlib's configuration](../../../../scripts/runtime/time64/sys/config.h)
-on ILP32 and applies two timezone corrections to private build copies.
+The C and C++ builds use the same Newlib 4.6.0 sources from
+`navy-apps/libs/libc` and share the
+[pthread configuration](../../include/navy/pthread_config.h).
+Newlib provides the public pthread types, reentrancy records and locking
+hooks. The implementation in this directory maps those interfaces to
+Nanos-lite threads, waits and TLS. Both builds support `long long` in
+formatted input and output and use 64-bit `time_t` on all three ABIs.
 Keep all translation units in one program on the same runtime profile.
 
 Per-thread `__getreent` provides `errno` and Newlib scratch space. The heap,
@@ -50,8 +47,8 @@ enables atomic locking before either `pthread_create` or a direct Navy thread
 request can start a worker. This preserves a stream lock held across creation
 and avoids counting live threads or guessing when it is safe to switch back.
 
-The C adapter also releases the per-thread powers of five cached by `strtod`.
-The toolchain Newlib already does this in `_reclaim_reent`.
+On thread exit, Newlib's `_reclaim_reent` releases the thread's scratch
+space, including the powers of five cached by `strtod`.
 
 An explicit `fflush(NULL)` flushes the process's writable streams, including
 memory streams, and reports the first failure in the caller's `errno`.
@@ -86,7 +83,7 @@ before exit when the application needs to guarantee delivery.
 | Creation and exit | Join, detach, return values, early main-thread exit, caller-owned aligned stacks and kernel-managed guards |
 | Locks | Normal, recursive and error-checking mutexes, reader/writer locks and spin locks |
 | Coordination | Barriers, condition variables, once and thread keys |
-| Waiting | Absolute realtime and monotonic deadlines. Include `<navy/pthread_clock.h>` for the explicit-clock functions on the older Newlib |
+| Waiting | Absolute realtime and monotonic deadlines. Include `<navy/pthread_clock.h>` for explicit-clock functions outside GNU and POSIX Issue 8 modes |
 | Cancellation | Deferred only. Cleanup handlers run in reverse order before key destructors. A cancelled condition wait first reacquires its mutex |
 | Cancellation points | Explicit test, join, condition waits, file and socket operations, poll, sleep and child wait |
 | Fork | Prepare handlers run in reverse order, parent and child handlers in registration order. Only the caller survives in the child |
@@ -143,8 +140,8 @@ The 4,096-slot limit is a test boundary, independent of the game's usage.
 
 ## Implementation references
 
-The adapters use Newlib's [pthread layouts](../../../libc/include/sys/_pthreadtypes.h)
-and [retargetable lock contract](../../../libc/include/sys/lock.h) directly.
+The adapters use Newlib's [pthread layouts](../../../libc/upstream/newlib/libc/include/sys/_pthreadtypes.h)
+and [retargetable lock contract](../../../libc/upstream/newlib/libc/include/sys/lock.h) directly.
 The following musl 1.2.6 sources informed the synchronisation design. The Navy
 implementation uses its own syscall ABI and the existing Newlib types.
 

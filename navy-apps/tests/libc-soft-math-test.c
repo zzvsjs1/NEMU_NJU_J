@@ -1,25 +1,11 @@
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 
 /*
- * This test is intentionally independent from the host libm.  It links against
- * Navy's math.c directly, then checks fixed reference values and identities
- * that ONScripter depends on.  Compile it with -fno-builtin so the compiler
- * cannot silently replace calls such as sin() with host-library assumptions.
+ * Run against the guest's Newlib libm and libgcc. Navy's -fno-builtin keeps
+ * calls such as sin() from folding to constants on the build host.
  */
-
-double fabs(double);
-double sin(double);
-double cos(double);
-double tan(double);
-double sqrt(double);
-double pow(double, double);
-double log(double);
-double round(double);
-double floor(double);
-double ceil(double);
-
 static int failures;
 
 static uint64_t bits_of_double(double x)
@@ -173,7 +159,7 @@ static void test_log_pow_smoke(void)
     expect_nan("pow(-2, 0.5)", pow(-2.0, 0.5));
 }
 
-int main(void)
+int check_soft_math(void)
 {
     test_trig_reference_values();
     test_onscripter_scaled_trig();

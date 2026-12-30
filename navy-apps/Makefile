@@ -66,8 +66,7 @@ endif
 endif
 export NAVY_RUNTIME
 
-# The C++ sysroot uses a different Newlib. Retain the public output names
-# expected by the image builder and keep the two libraries' headers apart.
+# Keep object files with and without exception tables separate.
 BUILD_ISA = $(ISA)$(if $(NAVY_CXX_PROFILE),-cxx)
 
 ### Create the destination directory (`build/$ISA`)
@@ -83,19 +82,9 @@ ARCHIVE  = $(WORK_DIR)/build/$(NAME)-$(BUILD_ISA).a
 ### Add default libraries for ISA != native
 ifneq ($(ISA), native)
 LIBS += libos
-ifeq ($(NAVY_CXX_PROFILE),)
-LIBS += libc
-endif
 CFLAGS += -U_FORTIFY_SOURCE  # fix compile error in Newlib on ubuntu
 else
 WL = -Wl,
-endif
-
-### Bare-metal targets may need compiler-rt for soft-float and wide integer helpers.
-ifeq ($(NAVY_CXX_PROFILE),)
-ifneq ($(findstring $(ISA), x86|mips32|riscv32|riscv32e|riscv64|loongarch32r),)
-LIBS += compiler-rt
-endif
 endif
 
 ### Native apps also use libos's shared device headers via the preload backend.
@@ -113,9 +102,6 @@ endif
 ### Files to be linked: object files (`.o`) and libraries (`.a`)
 OBJS      = $(addprefix $(DST_DIR)/, $(addsuffix .o, $(basename $(SRCS))))
 LIBS     := $(sort $(LIBS)) # lazy evaluation ("=") causes infinite recursions
-# libos supplies working POSIX entry points such as fcntl.  Resolve these before
-# the pinned newlib archive can select its optional ENOSYS fallback objects.
-LIBS     := $(filter libos,$(LIBS)) $(filter-out libos,$(LIBS))
 LINKAGE   = $(OBJS)  # library archives are added by LIB_TEMPLATE below
 
 ## 3. General Compilation Flags
@@ -164,10 +150,6 @@ endif
 
 ifneq ($(NAVY_CXX_PROFILE),)
 include $(NAVY_HOME)/scripts/runtime/cxx.mk
-endif
-
-ifeq ($(NAME),libc)
-include $(NAVY_HOME)/scripts/libc/compat.mk
 endif
 
 include $(dir $(realpath $(NAVY_HOME)/Makefile))../scripts/guest-build-config.mk
@@ -227,15 +209,25 @@ $(NAVY_CXX_ADAPTER): FORCE
 	@mkdir -p "$(@D)"
 	+@flock "$@.lock" $(MAKE) -s -C $(NAVY_HOME)/runtime/cxx archive
 
-LINKAGE += $(NAVY_CXX_ADAPTER) $(NAVY_CXX_LIBRARIES)
+LINKAGE += $(NAVY_CXX_ADAPTER)
 endif
+endif
+endif
+
+ifneq ($(NAVY_MANIFEST),)
+ifneq ($(MAKECMDGOALS),archive)
+# The shared runtime recipe installs these products together.
+$(NAVY_LIBRARIES) $(NAVY_CXX_CRT_BEGIN) $(NAVY_CXX_CRT_END): $(NAVY_MANIFEST)
+	@test -f "$@"
+
+LINKAGE += $(NAVY_LIBRARIES)
 endif
 endif
 
 ### Rule (link): objects (`*.o`) and libraries (`*.a`) -> `$(APP)`, the final ELF binary to be packed into application (ld)
 $(APP): $(LINKAGE) $(NAVY_CXX_CRT_BEGIN) $(NAVY_CXX_CRT_END)
 	@echo + LD "->" $(shell realpath $@ --relative-to .)
-	@$(LD) $(LDFLAGS) -o $@ $(NAVY_CXX_CRT_BEGIN) $(NAVY_CXX_LINK_ADAPTERS) $(WL)--start-group $(filter-out $(NAVY_CXX_OWNED_ARCHIVES),$(LINKAGE)) $(WL)--end-group $(NAVY_CXX_CRT_END)
+	@$(LD) $(LDFLAGS) -o $@ $(NAVY_CXX_CRT_BEGIN) $(NAVY_LINK_ADAPTERS) $(WL)--start-group $(filter-out $(NAVY_ADAPTERS),$(LINKAGE)) $(WL)--end-group $(NAVY_CXX_CRT_END)
 	@echo + OBJDUMP "->" $(shell realpath $@ --relative-to .)
 	@$(OBJDUMP) -d $@ > $@.txt
 	@cp $@ ramdisk.img
@@ -252,31 +244,6 @@ $(ARCHIVE): $(LINKAGE)
 -include $(addprefix $(DST_DIR)/, $(addsuffix .d, $(basename $(SRCS))))
 
 ## 6. Miscellaneous
-
-### Navy C builds use the unmodified, pinned Newlib sources.
-ifeq ($(NAVY_CXX_PROFILE),)
-ifneq ($(ISA),native)
-LIBC_UPSTREAM_REVISION := d14546936d65f79f8f67661b9f1cfa44b21829cc
-
-ifeq ($(wildcard $(NAVY_HOME)/libs/libc/Makefile),)
-  LIBC_CLONED := $(shell cd $(NAVY_HOME)/libs && git clone git@github.com:zzvsjs1/newlib-navy.git libc >/dev/null 2>&1 && git -C libc checkout --detach $(LIBC_UPSTREAM_REVISION) >/dev/null 2>&1 && echo yes)
-  ifneq ($(LIBC_CLONED),yes)
-    $(error failed to clone the pinned Navy newlib revision $(LIBC_UPSTREAM_REVISION))
-  endif
-endif
-
-### Reject a stale MT-enabled checkout instead of silently rebuilding it
-LIBC_CURRENT_REVISION := $(shell git -C $(NAVY_HOME)/libs/libc rev-parse HEAD 2>/dev/null)
-ifneq ($(LIBC_CURRENT_REVISION),$(LIBC_UPSTREAM_REVISION))
-  $(error generated newlib is at $(LIBC_CURRENT_REVISION), expected $(LIBC_UPSTREAM_REVISION))
-endif
-
-LIBC_TRACKED_CHANGES := $(shell git -C $(NAVY_HOME)/libs/libc diff --quiet HEAD -- >/dev/null 2>&1 || echo yes)
-ifneq ($(LIBC_TRACKED_CHANGES),)
-  $(error generated newlib has tracked changes; restore or regenerate it at $(LIBC_UPSTREAM_REVISION))
-endif
-endif
-endif
 
 ### Build order control
 app: $(APP)

@@ -3,9 +3,9 @@
 
 #include <pthread.h>
 
-#ifdef __NAVY_PTHREAD__
-/* The pinned Navy Newlib predates POSIX Issue 8. Its newer sibling already
- * declares these entry points in <pthread.h> when GNU extensions are enabled. */
+#if defined(__NAVY_PTHREAD__) && !__GNU_VISIBLE && __POSIX_VISIBLE < 202405
+/* Newlib exposes these in GNU and POSIX Issue 8 modes. Keep the same
+ * declarations available to existing callers using the default dialect. */
 #ifdef __cplusplus
 extern "C"
 {

@@ -34,7 +34,6 @@ bool navy_cancel_pending(void);
 intptr_t navy_fork(void);
 void navy_sync_after_fork(void);
 void navy_init_stdio(void);
-void navy_reclaim_reent(void);
 #ifdef __NAVY_CXX_RUNTIME__
 void navy_cxx_thread_exit(void);
 #endif

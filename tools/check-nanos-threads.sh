@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Build actual userspace programs, then boot each one from its own FAT32 disk.
-# The optional C++ check consumes a prepared, read-only RV64 threaded sysroot.
+# Keep the runtime cache outside the disposable build directories.
 set -Eeuo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+export PATH="$PATH:/opt/riscv/bin"
 with_cxx=0
 after_2038=0
 while (( $# )); do
@@ -26,40 +27,22 @@ for isa in "$@"; do
     esac
 done
 
-if (( with_cxx )); then
-    if [[ " $* " != *" riscv64 "* ]]; then
-        printf '%s\n' '--cxx requires riscv64 in the target list' >&2
-        exit 2
-    fi
-
-    sysroot=${NAVY_CXX_SYSROOT:-"$PWD/navy-apps/runtime/cxx/build/pthread/sysroot/riscv64-unknown-elf"}
-    # Reject single-thread builds before copying a sysroot or rebuilding
-    # the C libraries for targets that precede RV64 in the test list.
-    if [[ ! -f $sysroot/build-manifest.txt ]] || ! grep -Fxq 'runtime=cxx-pthread' "$sysroot/build-manifest.txt"; then
-        printf 'Expected a threaded sysroot at %s. Run bash tools/build-navy-cxx-runtime.sh --pthread first.\n' "$sysroot" >&2
-        exit 2
-    fi
+if (( with_cxx )) && [[ " $* " != *" riscv64 "* ]]; then
+    printf '%s\n' '--cxx requires riscv64 in the target list' >&2
+    exit 2
 fi
 
-for dep in nemu/tools/softfloat/repo/.git navy-apps/libs/libc/.git navy-apps/libs/compiler-rt/repo/LICENSE.TXT; do
-    if [[ ! -e $dep ]]; then
-        printf 'Missing local dependency %s\n' "$dep" >&2
-        exit 2
-    fi
-done
+if [[ ! -e nemu/tools/softfloat/repo/.git ]]; then
+    echo 'Missing local SoftFloat checkout' >&2
+    exit 2
+fi
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/nanos-threads.XXXXXXXX")
-printf 'Private build and test logs under %s\n' "$work"
-rsync -aR --exclude='build/' --exclude='*.o' --exclude='*.d' \
-    --exclude='nemu/include/config/' --exclude='nemu/include/generated/' --exclude='nanos-lite/src/syscall.h' \
-    nemu/{Makefile,Kconfig,configs,src,include,scripts,tools/{fixdep,kconfig,difftest.mk}} \
-    abstract-machine/{Makefile,scripts,am,klib} scripts/guest-build-config.mk \
-    nanos-lite/{Makefile,src,include,resources} \
-    navy-apps/{Makefile,scripts,libs/{libos,libc,compiler-rt,libndl,libminiSDL},runtime/cxx} \
+source tools/test-workspace.sh
+setup_test_workspace nanos-threads
+work=$test_dir
+prepare_guest_workspace navy-apps/libs/{libndl,libminiSDL} \
     navy-apps/tests/{single-test,thread-test,wait-test,group-test,miniSDL-thread-test,cpp-thread-test} \
-    tools/{check-navy-cxx-elf.py,nanos-tests/report.py} "$work/"
-# SoftFloat tracks files below its own upstream build/ directory.
-rsync -aR --exclude='nemu/tools/softfloat/build/' nemu/tools/softfloat "$work/"
+    tools/{check-navy-cxx-elf.py,nanos-tests/report.py}
 
 if (( after_2038 )); then
     # Only the private guest RTC advances. Host time, scheduler charging
@@ -70,17 +53,10 @@ if (( after_2038 )); then
         > "$work/nemu/src/test-rtc/filelist.mk"
 fi
 
-if (( with_cxx )); then
-    mkdir -p "$work/navy-apps/runtime/cxx/build/pthread/sysroot"
-    cp -a "$sysroot" "$work/navy-apps/runtime/cxx/build/pthread/sysroot/riscv64-unknown-elf"
-fi
-
 cd -- "$work"
 unset ISA ARCH GUEST_ISA ENGINE NEMU_DEFCONFIG CROSS_COMPILE COMPILE_COMMANDS NEMU_EXIT_AFTER_INSTR NEMU_X86_JIT
-unset NAVY_RUNTIME NAVY_CXX_SYSROOT NANOS_INIT NANOS_NET_TEST NWM_APP MAKEFLAGS MFLAGS STRACE
-export PATH="$PATH:/opt/riscv/bin" TMPDIR="$work/tmp" CCACHE_DISABLE=1
-export AM_HOME="$work/abstract-machine" NEMU_HOME="$work/nemu" NAVY_HOME="$work/navy-apps"
-export SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=dummy NEMU_NET=off NEMU_SLIRP=0 NEMU_SDCARD=
+unset NAVY_RUNTIME NANOS_INIT NANOS_NET_TEST NWM_APP MAKEFLAGS MFLAGS STRACE
+export TMPDIR="$work/tmp" CCACHE_DISABLE=1
 export NEMU_JIT_STATS=1 NEMU_ATOMIC_STATS=1 NEMU_SCHED_HZ=${NEMU_SCHED_HZ:-250}
 mkdir -p "$TMPDIR" "$NAVY_HOME"/{build,fsimg/bin} nanos-lite/build
 ulimit -c 0

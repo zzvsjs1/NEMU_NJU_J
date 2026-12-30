@@ -157,6 +157,18 @@ endef
 
 ### Rule (recursive make): build a dependent library (am, klib, ...)
 $(foreach lib, $(LIBS), $(eval $(call LIB_TEMPLATE,$(lib))))
+
+# On RV32 the compiler emits calls for 64-bit division. The default installed
+# multilib can be an RV64 hard-float archive, especially for the E ABI.
+ifneq ($(filter riscv32-nemu riscv32e-nemu riscv32e-npc,$(ARCH)),)
+AM_RUNTIME_DIR ?= $(dir $(realpath $(AM_HOME)/Makefile))../navy-apps/scripts/runtime
+AM_LIBGCC := $(AM_RUNTIME_DIR)/../../runtime/build/bare-$(ARCH)/libgcc.a
+$(AM_LIBGCC): force
+	@CROSS_COMPILE="$(CROSS_COMPILE)" bash "$(AM_RUNTIME_DIR)/bare.sh" "$(ARCH)"
+LINKAGE += $(AM_LIBGCC)
+else ifneq ($(filter x86 mips32 loongarch32r,$(ISA)),)
+LINKAGE += $(shell $(CC) $(CFLAGS) -print-libgcc-file-name)
+endif
 endif
 
 ### Rule (link): objects (`*.o`) and libraries (`*.a`) -> `IMAGE.elf`, the final ELF binary to be packed into image (ld)

@@ -33,12 +33,12 @@ issuing an atomic read-modify-write. The runtime preserves lock depth across
 the transition. A program can hold a stream lock while starting a worker.
 
 The C build writes `build/<name>-<isa>` and the C++ build adds `-cxx`.
-The two Newlib versions have different headers and separate archives.
-Link all objects in one program against the same version. Old static
+Both profiles use Newlib 4.6.0 and GCC 16.1.0. The C++ build includes
+unwind tables, so link all objects against the same profile. Old static
 executables without a TLS segment can run alongside new builds if they
 match the target ABI and leave the stack guard page free. Recursive
 library builds use `flock` from util-linux to serialise writers to the same
-archive. The compiler and Newlib pins are unchanged. See the
+archive. See the
 [pthread interface and limits](../navy-apps/libs/libos/src/pthread/README.md)
 and the [RV64 C++ sysroot instructions](../navy-apps/runtime/cxx/README.md).
 
@@ -96,8 +96,7 @@ for the background group. A lone ready group has the entire CPU.
    is no separate kernel or reaped-child breakdown. The original raw
    `SYS_times(buf, 0, 0)` still returns a wrapping word of microseconds.
 
-Both Newlib versions use a signed 64-bit `time_t`. On 32-bit targets the
-C profile selects Newlib's wide type and requests the
+Newlib uses a signed 64-bit `time_t`. On 32-bit targets libos requests the
 [`NANOS_TIME64` layout](../navy-apps/libs/libos/src/nanos_syscall_abi.h)
 for `gettimeofday` and `clock_gettime`. The kernel writes eight bytes of
 seconds and one native `long` of microseconds or nanoseconds. The ABI
@@ -307,8 +306,8 @@ For future guest ports, the relevant references are
 
 In both runners, `all` selects RISC-V only. The atomic checks also cover
 plain RV32E without A. Run from the repository root with the cross-compilers,
-SDL2 development files, Python 3.10 or later, rsync and the locally prepared
-Navy and NEMU dependencies. The first two runners use private source copies,
+SDL2 development files, Python 3.10 or later, rsync and the prepared
+NEMU SoftFloat checkout. The first two runners use private source copies,
 build directories, disk images and logs. They check the selected engine, the
 guest markers and the final trap. The atomic runner also checks host and
 guest disassembly. The thread runner checks the TLS program header and
@@ -326,9 +325,11 @@ JOBS=2 bash tools/check-nanos-threads.sh --cxx riscv64
 JOBS=2 bash tools/check-nanos-threads.sh --cxx --after-2038 all
 ```
 
-The C++ builder needs the matching local GCC and Newlib source trees. It
-writes its libraries under `navy-apps/runtime/cxx/build/pthread`. To test
-all C and C++ targets together after preparing it, use
+The [runtime builder](../navy-apps/tests/toolchain-test/README.md) fetches
+the pinned sources and caches the installed libraries across runs.
+The runners delete their private build trees, images and logs when they
+exit. Set `KEEP_TEST_ARTIFACTS=1` to keep these files for diagnosis.
+To test all C and C++ targets together, use
 `JOBS=2 bash tools/check-nanos-threads.sh --cxx all`.
 The `--after-2038` option advances only the private emulator's calendar clock
 by 7,300 days. The test checks for positive calendar seconds above

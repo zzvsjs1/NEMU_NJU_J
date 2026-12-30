@@ -14,8 +14,13 @@ build/native.so: src/native.cpp src/host_cursor.h include/sys/audio.h include/sy
 
 else
 NAME = libos
-SRCS = src/syscall.c src/nanos_abi.c src/inet.c src/wait.c src/crt0/crt0.c src/crt0/start.S
+SRCS = src/syscall.c src/nanos_abi.c src/posix.c src/inet.c src/wait.c src/crt0/crt0.c src/crt0/start.S
 SRCS += src/pthread/lock.c src/pthread/thread.c src/pthread/attributes.c \
         src/pthread/sync.c src/pthread/newlib.c src/pthread/reentrant.c
+# Games using the C profile need just allocation operators and a DSO handle.
+# The C++ profile gets these from libstdc++ and GCC's crtbegin.o.
+ifeq ($(filter cxx cxx-pthread,$(NAVY_RUNTIME)),)
+SRCS += src/cpp.cpp
+endif
 include $(NAVY_HOME)/Makefile
 endif

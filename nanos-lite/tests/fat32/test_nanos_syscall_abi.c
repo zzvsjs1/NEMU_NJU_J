@@ -98,6 +98,7 @@ static int test_dirent_translation_packs_newlib_dirents(void)
     first = (const struct dirent *)output;
     CHECK(first->d_ino == (long)source[0].ino);
     CHECK(first->d_off == (off_t)source[0].off);
+    CHECK(first->d_type == DT_REG);
     CHECK(first->d_reclen > 0);
     CHECK(strcmp(first->d_name, "alpha.txt") == 0);
 
@@ -105,6 +106,7 @@ static int test_dirent_translation_packs_newlib_dirents(void)
     CHECK((const unsigned char *)second < output + written);
     CHECK(second->d_ino == (long)source[1].ino);
     CHECK(second->d_off == (off_t)source[1].off);
+    CHECK(second->d_type == DT_DIR);
     CHECK(second->d_reclen > 0);
     CHECK(strcmp(second->d_name, "save slots") == 0);
     CHECK(first->d_reclen + second->d_reclen == written);

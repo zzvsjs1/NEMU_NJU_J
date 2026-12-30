@@ -218,8 +218,6 @@ def am_specs() -> list[CaptureSpec]:
 def navy_specs() -> list[CaptureSpec]:
     env = project_env()
     libs = (
-        "compiler-rt",
-        "libc",
         "libos",
         "libndl",
         "libminiSDL",

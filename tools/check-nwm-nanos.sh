@@ -6,58 +6,12 @@ set -euo pipefail
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo_root"
 
-check_dir=$(mktemp -d "${TMPDIR:-/tmp}/nwm-nanos-check.XXXXXX")
-export AM_HOME="$repo_root/abstract-machine"
-export NEMU_HOME="$repo_root/nemu"
-export NAVY_HOME="$check_dir/navy"
-unset NEMU_DISK_SNAPSHOT NAVY_RUNTIME
-export NEMU_DISABLE_JIT=1
-export SDL_VIDEODRIVER=dummy
-export SDL_AUDIODRIVER=dummy
-
-mkdir -p "$NAVY_HOME/fsimg/share" "$check_dir/config"
-
-for entry in Makefile scripts libs apps tests; do
-    ln -s "$repo_root/navy-apps/$entry" "$NAVY_HOME/$entry"
-done
-
+source tools/test-workspace.sh
+setup_test_workspace nwm-nanos-check
+prepare_guest_workspace navy-apps/{apps/{nwm,nterm},libs/{libndl,libbdf,libminiSDL}} \
+    navy-apps/tests/{nwm-client-test,nwm-ipc-test,nwm-launcher-test,audio-test}
 ln -s "$repo_root/navy-apps/fsimg/share/fonts" "$NAVY_HOME/fsimg/share/fonts"
-
-for entry in .config .config.old .config.defconfig; do
-    if [[ -f "$NEMU_HOME/$entry" ]]; then
-        cp -p "$NEMU_HOME/$entry" "$check_dir/config/$entry"
-    fi
-done
-
-restore_config() {
-    local result=$?
-    trap - EXIT
-
-    # Restore generated configuration and rebuild the originally selected NEMU.
-    # Keep the test logs even on failure so the exact guest output is reviewable.
-    if [[ -f "$check_dir/config/.config" ]]; then
-        cp -p "$check_dir/config/.config" "$NEMU_HOME/.config"
-
-        if ! make -s -C "$NEMU_HOME" syncconfig > "$check_dir/restore.log" 2>&1 ||
-           ! make -s -C "$NEMU_HOME" -j"${JOBS:-4}" >> "$check_dir/restore.log" 2>&1; then
-            printf 'Failed to rebuild the original NEMU configuration; see %s\n' "$check_dir/restore.log" >&2
-            result=1
-        fi
-    fi
-
-    for entry in .config .config.old .config.defconfig; do
-        if [[ -f "$check_dir/config/$entry" ]]; then
-            cp -p "$check_dir/config/$entry" "$NEMU_HOME/$entry"
-        else
-            rm -f "$NEMU_HOME/$entry"
-        fi
-    done
-
-    printf 'Verification logs: %s\n' "$check_dir"
-    exit "$result"
-}
-
-trap restore_config EXIT
+export NEMU_DISABLE_JIT=1
 
 if (( $# == 0 )); then
     set -- riscv32 riscv32e riscv64
@@ -69,15 +23,16 @@ for guest_isa in "$@"; do
         riscv32) defconfig=riscv32-am-headless-jit_defconfig ;;
         riscv32e) defconfig=riscv32e-nanos-headless_defconfig; emulator_isa=riscv32 ;;
         riscv64) defconfig=riscv64-am-headless_defconfig ;;
-        x86) defconfig=x86-am_defconfig ;;
-        mips32) defconfig=mips32-am-headless_defconfig ;;
         *) printf 'Unsupported guest ISA: %s\n' "$guest_isa" >&2; exit 2 ;;
     esac
 
+    build_log="$test_dir/$guest_isa-nemu-build.log"
+    trap 'tail -45 "$build_log" >&2' ERR
     printf 'Building NEMU for %s\n' "$guest_isa"
-    make -s -C "$NEMU_HOME" "$defconfig" > "$check_dir/$guest_isa-nemu-build.log" 2>&1
-    make -s -C "$NEMU_HOME" -j"${JOBS:-4}" >> "$check_dir/$guest_isa-nemu-build.log" 2>&1
+    make -s -C "$NEMU_HOME" "$defconfig" > "$build_log" 2>&1
+    make -s -C "$NEMU_HOME" -j"${JOBS:-4}" SC55_PREPARED=0 SCEMU_PREPARED=0 app >> "$build_log" 2>&1
 
+    trap - ERR
     for workload in audio-test nwm-ipc-test nwm-smoke nwm-launcher-test; do
         if [[ "$workload" == audio-test ]]; then
             apps=
@@ -99,15 +54,17 @@ for guest_isa in "$@"; do
             marker='NWM_LAUNCHER_TEST: PASS'
         fi
 
-        build_log="$check_dir/$guest_isa-$workload-build.log"
-        run_log="$check_dir/$guest_isa-$workload-run.log"
+        build_log="$test_dir/$guest_isa-$workload-build.log"
+        run_log="$test_dir/$guest_isa-$workload-run.log"
         printf 'Checking %s on %s\n' "$workload" "$guest_isa"
+        trap 'tail -45 "$build_log" >&2' ERR
         make -s -C "$NAVY_HOME" ISA="$guest_isa" FS_MODE=fat32 APPS="$apps" TESTS="$tests" ramdisk > "$build_log" 2>&1
-        make -s -C "$repo_root/nanos-lite" ARCH="$guest_isa-nemu" NANOS_INIT="$workload" FS_MODE=fat32 \
+        make -s -C "$test_dir/nanos-lite" ARCH="$guest_isa-nemu" NANOS_INIT="$workload" FS_MODE=fat32 \
             -j"${JOBS:-4}" image >> "$build_log" 2>&1
 
+        trap - ERR
         if ! timeout "${NWM_TEST_TIMEOUT:-180}s" "$NEMU_HOME/build/$emulator_isa-nemu-interpreter" -b \
-            "$repo_root/nanos-lite/build/nanos-lite-$guest_isa-nemu.bin" > "$run_log" 2>&1; then
+            "$test_dir/nanos-lite/build/nanos-lite-$guest_isa-nemu.bin" > "$run_log" 2>&1; then
             tail -n 45 "$run_log" >&2
             exit 1
         fi
