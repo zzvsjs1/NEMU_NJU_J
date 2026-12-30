@@ -179,7 +179,7 @@ void map(AddrSpace *as, void *va, void *pa, int prot)
     assert((v & PAGE_MASK) == 0);
     assert((p & PAGE_MASK) == 0);
 
-#if __riscv_xlen == 64
+#if __riscv_xlen == 64 && !defined(NDEBUG)
     // Sv39 virtual addresses are canonical: bits [63:39] must all match bit
     // 38. The current AM/NEMU layout uses low addresses for user memory,
     // physical memory, and devices, but this assertion catches accidental Sv48
