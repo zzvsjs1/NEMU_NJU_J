@@ -322,13 +322,19 @@ JIT runs must also report a positive machine-wide JIT instruction count.
 - With the gateway enabled, the client connects to a temporary host loopback
   port via `10.0.2.2`. It checks a binary UDP echo and three TCP connections.
   Each connection checks 6144 bytes in both directions, reads to EOF and
-  verifies descriptor closure after the C++ owner is destroyed. Normal exit
+  verifies descriptor closure after the C++ owner is destroyed.
+- The same online boot tests cancellation during C++ socket cleanup and
+  holds DNS replies until three queries overlap. Two threads open distinct
+  TCP streams and each reads the other's reply. UDP tests cover a cancelled
+  reader, descriptor reuse and two staggered reads on one socket. The first
+  times out after ten seconds and the second receives its reply. Normal exit
   must produce one `HIT GOOD TRAP`.
 
 See [Nanos-lite networking](../nanos-lite/README.md#ipv4-client-networking)
 for the optional lwIP dependency and Navy's C and C++23 client interfaces.
 `bash tools/prepare-net-client.sh riscv64` builds the emulator, kernel and
-private client disk without starting the guest. All three RISC-V targets use
+private client disk without starting the guest. This standalone package
+uses DHCP for DNS and runs only the sequential client. All three RISC-V targets use
 the same C datagram test and C++23 TCP client. RV64 links the full C++
 runtime. RV32 and RV32E+A use the C runtime with inline C++ utilities.
 

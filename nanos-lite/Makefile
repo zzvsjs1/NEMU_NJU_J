@@ -84,7 +84,10 @@ INC_PATH += src/net $(LWIP_SRC)/include
 SRCS += src/net/net.c src/net/socket.c $(LWIP_SRCS)
 ifeq ($(NANOS_NET_TEST),1)
 SRCS += tests/net-stack/main.c
-CFLAGS += -DNANOS_NET_TEST -DNET_TEST_PORT=$(NET_TEST_PORT) -DNET_TEST_DNS_PORT=$(NET_TEST_DNS_PORT)
+CFLAGS += -DNANOS_NET_TEST -DNET_TEST_PORT=$(NET_TEST_PORT)
+endif
+ifneq ($(strip $(NET_TEST_DNS_PORT)),)
+CFLAGS += -DNET_TEST_DNS_PORT=$(NET_TEST_DNS_PORT)
 endif
 else ifeq ($(NANOS_NET_TEST),1)
 $(error NANOS_NET_TEST=1 requires NANOS_NET=1)
@@ -155,6 +158,8 @@ $(NANOS_CONFIG_STAMP): force
 		printf '%s\n' 'NANOS_INIT=$(NANOS_INIT)'; \
 		printf '%s\n' 'NANOS_SCHED=$(NANOS_SCHED)'; \
 		printf '%s\n' 'NANOS_SCHED_STATS=$(NANOS_SCHED_STATS)'; \
+		printf '%s\n' 'NANOS_NET=$(NANOS_NET)' 'NANOS_NET_TEST=$(NANOS_NET_TEST)'; \
+		printf '%s\n' 'NET_TEST_PORT=$(NET_TEST_PORT)' 'NET_TEST_DNS_PORT=$(NET_TEST_DNS_PORT)'; \
 		printf '%s\n' 'FS_MODE=$(FS_MODE)'; \
 		printf '%s\n' 'NAVY_APPS=$(NAVY_APPS)'; \
 		printf '%s\n' 'NAVY_TESTS=$(NAVY_TESTS)'; \

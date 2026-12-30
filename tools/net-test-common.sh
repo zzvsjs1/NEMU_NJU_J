@@ -163,8 +163,16 @@ start_net_test_server() {
 }
 
 build_net_client() {
-    local runtime=pthread app
-    build_net_kernel NANOS_INIT=net-api NANOS_NET_TEST=0
+    local runtime=pthread app test_dns_port=${2:-}
+    local -a options=(NET_THREAD_TEST=0)
+
+    # Only the automated run has a matching, short-lived DNS peer. Preserve
+    # DHCP settings and the ordinary client in the standalone package.
+    if [[ -n $test_dns_port ]]; then
+        options=(NET_THREAD_TEST=1 NET_TEST_PORT="$1")
+    fi
+
+    build_net_kernel NANOS_INIT=net-api NANOS_NET_TEST=0 NET_TEST_DNS_PORT="$test_dns_port"
 
     profile=$isa
 
@@ -176,10 +184,10 @@ build_net_client() {
     # The selected peer port is compiled into main.o. Build in a fresh directory
     # so a previous port cannot leak into the executable via the Navy cache.
     mkdir "$work/client"
-    ln -s "$root/navy-apps/tests/net-api"/{Makefile,main.c,socket.cpp} "$work/client/"
+    ln -s "$root/navy-apps/tests/net-api"/{Makefile,main.c,socket.cpp,thread_*} "$work/client/"
 
     if ! NAVY_HOME="$root/navy-apps" make -s -j"${JOBS:-4}" -C "$work/client" ISA="$isa" \
-            NAVY_RUNTIME="$runtime" "$@" app >>"$work/build.log" 2>&1; then
+            NAVY_RUNTIME="$runtime" "${options[@]}" app >>"$work/build.log" 2>&1; then
         tail -80 "$work/build.log" >&2
         return 1
     fi

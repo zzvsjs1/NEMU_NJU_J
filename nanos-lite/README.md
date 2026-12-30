@@ -61,6 +61,12 @@ with `NANOS_INIT=net-api` and `NANOS_NET_TEST=0`. Each engine boots the same
 client from a fresh FAT32 disk twice. The first boot checks `ENETDOWN` with
 the network off. The second enables host loopback for the test emulator and
 connects to a temporary `127.0.0.1` service via the gateway's IPv4 address.
+The automated client also starts pthreads. Its private kernel uses the
+fixture's DNS port so replies can be held until several lookups overlap.
+The test cancels one lookup before its reply, exchanges two TCP streams
+concurrently and checks independent receive deadlines on a shared UDP
+socket. It also replaces a descriptor while threads wait in `recv` and
+`poll`, which must report `EBADF` and `POLLNVAL`, respectively.
 The kernel check exercises DNS, abandoned lookups, send-buffer pressure and
 timeouts as well. A blocked sender waits for credit on its own connection.
 Exhausting a shared buffer pool without an outstanding acknowledgement
@@ -115,6 +121,21 @@ to a client opening a socket.
 - C++23 clients can use [`navy::Socket`](../navy-apps/libs/libos/include/navy/socket.h)
   for move-only ownership. The [network test client](../navy-apps/tests/net-api)
   covers C datagrams, C++ short writes and segmented stream reads.
+
+### Socket ownership and thread cancellation
+
+In Navy, `Socket::close()` releases its descriptor before honouring a pending
+cancellation. Destruction and move assignment finish their cleanup without
+a cancellation point and preserve `errno`. Arrange for one owner to establish
+the connection. When another thread borrows the socket, join it before
+moving or destroying the owner.
+
+Navy's [pthread runtime](../navy-apps/runtime/cxx/README.md#regression-coverage-and-current-limits)
+runs cleanup handlers on cancellation but does not unwind automatic C++
+objects. Prefer returning normally from a worker. If a cancellable worker
+owns a local socket, register a handler with `pthread_cleanup_push` before
+the first cancellation point and pair it with `pthread_cleanup_pop` in the
+same scope. See [the owning worker example](../navy-apps/tests/net-api/thread_socket.cpp).
 
 This interface covers outbound IPv4 clients. Listening sockets, IPv6 and TLS
 are outside its scope.

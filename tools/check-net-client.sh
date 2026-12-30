@@ -2,8 +2,8 @@
 # Boot the regular Nanos-lite kernel and run the Navy C/C++ client from FAT32.
 set -euo pipefail
 
-if (( $# > 1 )); then
-    printf 'Usage: %s [all|riscv32|riscv32e|riscv64|x86|mips32]\n' "$0" >&2
+if (( $# > 1 )) || [[ $# == 1 && ! $1 =~ ^(all|riscv32|riscv32e|riscv64)$ ]]; then
+    printf 'Usage: %s [all|riscv32|riscv32e|riscv64]\n' "$0" >&2
     exit 2
 fi
 
@@ -18,12 +18,12 @@ fi
 source "$(dirname -- "${BASH_SOURCE[0]}")/net-test-common.sh"
 setup_net_test "$@" --slirp
 start_net_test_server --report "$work/peer.log"
-build_net_client NET_TEST_PORT="$port"
+build_net_client "$port" "$dns_port"
 
 check_client_boot() (
     local engine=$1 mode=$2 status=0
     local log="$work/$engine-$mode.log" serial="$work/$engine-$mode.serial"
-    local expected_status expected_trap messages report description
+    local expected_status expected_trap messages report description i
     select_net_engine "$engine"
 
     if [[ $mode == off ]]; then
@@ -38,10 +38,22 @@ check_client_boot() (
         export NEMU_NET_HOST_LOOPBACK=1
         expected_status=0
         expected_trap='HIT GOOD TRAP'
-        messages=$'NAVY UDP PASS\nNAVY TCP PASS'
+        messages=$'NAVY UDP PASS\nNAVY TCP PASS\nNAVY SOCKET CANCEL PASS'
+        messages+=$'\nNAVY THREAD DNS PASS\nNAVY THREAD TCP PASS\nNAVY THREAD UDP TIMEOUT PASS'
+
         # The UDP payload is the C array "navy\0udp", including its terminator.
         report=$'UDP 6e6176790075647000\nTCP 6144\nTCP 6144\nTCP 6144'
-        description='UDP, 3 x 6144-byte TCP exchanges, EOF'
+        report+=$'\nDNS CANCEL NXDOMAIN OK\nTCP PAIR 6144 6144'
+
+        # The peer records the exact bytes of "shared", ten "cancel" probes,
+        # "reuse" and "timeout" so stale or duplicated datagrams fail the run.
+        report+=$'\nUDP 736861726564'
+        for ((i = 0; i < 10; ++i)); do
+            report+=$'\nUDP 63616e63656c'
+        done
+
+        report+=$'\nUDP 7265757365\nUDP 74696d656f7574'
+        description='UDP, TCP, EOF, pthread cancellation, concurrent DNS/TCP, fd reuse, independent timeouts'
     fi
 
     # Each child gets private dirty pages on the same read-only image.

@@ -7,6 +7,11 @@
 #include <unistd.h>
 #include <utility>
 
+#ifdef __NAVY_PTHREAD__
+#include <pthread.h>
+#include <reent.h>
+#endif
+
 namespace navy
 {
 /* A live Socket owns one descriptor. Moving or closing it sets fd_ to -1,
@@ -69,16 +74,42 @@ class Socket
 
     int close() noexcept
     {
-        return fd_ < 0 ? 0 : ::close(std::exchange(fd_, -1));
+        if (fd_ < 0)
+        {
+            return 0;
+        }
+
+        const int result = close_descriptor();
+#ifdef __NAVY_PTHREAD__
+        // Honour a pending request only after ownership and the kernel agree.
+        pthread_testcancel();
+#endif
+        return result;
     }
 
   private:
+    int close_descriptor() noexcept
+    {
+        const int fd = std::exchange(fd_, -1);
+#ifdef __NAVY_PTHREAD__
+        // Navy's public close checks cancellation before entering the kernel.
+        // Use Newlib's non-cancelling entry while relinquishing ownership.
+        return ::_close_r(_REENT, fd);
+#else
+        return ::close(fd);
+#endif
+    }
+
     void close_preserving_errno() noexcept
     {
-        // Implicit cleanup must preserve the error from connect, send or recv.
-        const int saved_errno = errno;
-        close();
-        errno = saved_errno;
+        // Destruction and move assignment must finish without a cancellation
+        // point and preserve the error from connect, send or recv.
+        if (fd_ >= 0)
+        {
+            const int saved_errno = errno;
+            close_descriptor();
+            errno = saved_errno;
+        }
     }
 
     int fd_;

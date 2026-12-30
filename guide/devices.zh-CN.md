@@ -277,12 +277,16 @@ bash tools/check-net-client.sh all
   只有这个用例预期出现一次 `HIT BAD TRAP`。
 - 启用网关时，客户端通过 `10.0.2.2` 直连宿主回环服务的临时端口。它检查一次含零字节的 UDP 回显和
   三次独立的 TCP 连接，每条连接双向校验 6144 字节、确认 EOF，并在 C++ 对象析构后检查描述符已关闭。
+- 同一次联网启动还会检查取消线程时 C++ 套接字的清理。宿主等待三个 DNS 查询全部到达后才开始应答，
+  其中一个查询会在回复前被取消。两个线程分别建立 TCP 连接并交叉读取回显。UDP 测试覆盖取消接收、
+  描述符复用和同一套接字上的两次错峰接收。第一个线程在 10 秒后超时，第二个线程仍能收到回显。
   正常退出须出现一次 `HIT GOOD TRAP`。
 
 关于可选的 lwIP 依赖和 Navy 的 C 与 C++23 接口，请参阅
 [Nanos-lite 网络说明](../nanos-lite/README.md#ipv4-client-networking)。
 运行 `bash tools/prepare-net-client.sh riscv64` 可以生成可启动的独立目录，
-包含 `nemu`、`kernel.bin` 和 `build/ramdisk.img`，不会启动客户机。替换架构名即可
+包含 `nemu`、`kernel.bin` 和 `build/ramdisk.img`，不会启动客户机。
+独立包沿用 DHCP 下发的 DNS 设置，只运行顺序收发用例。替换架构名即可
 准备其他两个目标的镜像。三个 RISC-V 目标都使用 C 收发 UDP、C++23 管理 TCP 连接。
 RV64 使用完整的 C++ 运行库。RV32 和 RV32E+A 使用 C 运行库及 C++ 内联工具。
 

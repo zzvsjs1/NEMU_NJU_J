@@ -7,6 +7,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#ifdef NET_THREAD_TEST
+#include "thread_test.h"
+#endif
+
 _Static_assert(sizeof(struct sockaddr_in) == 16, "IPv4 socket address size");
 _Static_assert(offsetof(struct sockaddr_in, sin_port) == 2, "IPv4 port offset");
 _Static_assert(offsetof(struct sockaddr_in, sin_addr) == 4, "IPv4 address offset");
@@ -101,5 +105,17 @@ int main(int argc, char **argv)
     }
 
     printf("NAVY TCP PASS\n");
+
+#ifdef NET_THREAD_TEST
+    test_socket_cancel(&peer);
+    puts("NAVY SOCKET CANCEL PASS");
+    test_thread_dns(&peer);
+    puts("NAVY THREAD DNS PASS");
+    test_thread_tcp(&peer);
+    puts("NAVY THREAD TCP PASS");
+    test_thread_udp(&peer);
+    puts("NAVY THREAD UDP TIMEOUT PASS");
+#endif
+
     return 0;
 }

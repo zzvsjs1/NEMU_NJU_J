@@ -33,9 +33,22 @@
 #define TCP_OOSEQ_MAX_PBUFS 2
 #define TCP_SND_BUF (4 * TCP_MSS)
 
-/* Only the kernel self-test talks to the private, ephemeral DNS fixture. */
-#ifdef NANOS_NET_TEST
+/* The kernel self-test checks the DHCP option before redirecting its own
+ * queries. The Navy test uses the normal user ABI, so select its private
+ * resolver at boot and keep DHCP from replacing it on lease renewal. */
+#ifdef NET_TEST_DNS_PORT
 #define DNS_SERVER_PORT NET_TEST_DNS_PORT
+#ifndef NANOS_NET_TEST
+#include <stdint.h>
+#define NEMU_PLATFORM_CONSTANTS_ONLY
+#include <nemu.h>
+#undef NEMU_PLATFORM_CONSTANTS_ONLY
+#define LWIP_DHCP_MAX_DNS_SERVERS 0
+#define DNS_SERVER_ADDRESS(address) ip_addr_set_ip4_u32(address, lwip_htonl(NEMU_NET_GATEWAY))
+#endif
+#endif
+
+#ifdef NANOS_NET_TEST
 #define MEMP_NUM_SYS_TIMEOUT (LWIP_NUM_SYS_TIMEOUT_INTERNAL + 1)
 #endif
 
