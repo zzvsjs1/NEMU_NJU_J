@@ -1,6 +1,8 @@
 #ifndef NANOS_LWIPOPTS_H
 #define NANOS_LWIPOPTS_H
 
+#include <nanos_socket_limits.h>
+
 /*
  * Nanos-lite serialises the raw API in its trap handler. The kernel owns
  * the socket descriptors and runs lwIP without a separate tcpip_thread.
@@ -27,6 +29,8 @@
 
 #define MEMP_NUM_UDP_PCB 16
 #define MEMP_NUM_TCP_PCB 16
+#define MEMP_NUM_TCP_PCB_LISTEN NANOS_MAX_SOCKETS
+#define TCP_LISTEN_BACKLOG 1
 #define MEMP_NUM_TCP_SEG 64
 
 #define TCP_MSS 1460

@@ -268,8 +268,16 @@ extern "C" void net_update(void)
 
 extern "C" void init_net(void)
 {
-#ifndef CONFIG_TARGET_AM
+#if !defined(CONFIG_TARGET_AM) && !defined(CONFIG_NET_PROBE_ONLY)
     const char *option = getenv("NEMU_NET");
+
+#ifdef CONFIG_NET_DEFAULT
+    // An explicitly empty NEMU_NET disables even a configured default.
+    if (!option)
+    {
+        option = CONFIG_NET_DEFAULT;
+    }
+#endif
 
     if (option && strcmp(option, "loopback") == 0)
     {
@@ -304,13 +312,27 @@ extern "C" void init_net(void)
     else if (option && strcmp(option, "tap") == 0)
     {
 #ifdef NEMU_HAS_TAP
-        if (!configure_mac(getenv("NEMU_NET_MAC")))
+        const char *name = getenv("NEMU_TAP");
+        const char *address = getenv("NEMU_NET_MAC");
+
+#ifdef CONFIG_NET_DEFAULT_TAP
+        if (!name)
+        {
+            name = CONFIG_NET_TAP;
+        }
+
+        if (!address && CONFIG_NET_MAC[0])
+        {
+            address = CONFIG_NET_MAC;
+        }
+#endif
+
+        if (!configure_mac(address))
         {
             fprintf(stderr, "Set NEMU_NET_MAC to a nonzero unicast address such as 02:00:00:00:00:01\n");
             exit(EXIT_FAILURE);
         }
 
-        const char *name = getenv("NEMU_TAP");
         if (!net_tap::init(name))
         {
             exit(EXIT_FAILURE);

@@ -20,7 +20,7 @@ root. The preset replaces `nemu/.config`. The first build fetches Berkeley SoftF
 ```bash
 source scripts/setup-env.sh
 make -C nemu riscv64-am-sdl_defconfig
-SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy make -C nemu -j4 run
+SDL_VIDEODRIVER=dummy make -C nemu -j4 run
 ```
 
 Look for **HIT GOOD TRAP**. The built-in RV64 test writes a value to memory, reads it
@@ -46,13 +46,19 @@ make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm FS_MODE=fat32 NEMUFLAGS=
 Select **Terminal**, **FCEUX** or [NavyMusicPlayer](navy-apps/apps/NavyMusicPlayer/README.md).
 Press **Alt+R** to reopen the launcher. To restart without replacing the image, omit `update`.
 
+To reuse these settings, run `make -C nanos-lite menuconfig`, choose **RV64**,
+**NWM desktop** and **FAT32**, then use `make -C nanos-lite run` with the existing
+disk. Check the effective settings with `make -C nanos-lite showconfig`.
+The [kernel configuration](nanos-lite/README.md#kernel-configuration) is independent
+of NEMU. Enable lwIP in the kernel and select the Ethernet backend in NEMU.
+
 ## Documentation
 
 | Guide | What you'll find |
 | --- | --- |
 | [CPU and JIT](guide/execution.md) | Instruction sets, floating point, exceptions and JIT settings |
 | [Scheduling and threads](nanos-lite/THREADS.md) | Foreground and background CPU shares, pthread, TLS and single-process checks |
-| [Devices](guide/devices.md) | Display, input, clocks, sound and disk access |
+| [Devices](guide/devices.md) | Display, input, clocks, sound, disks and Ethernet |
 | [Navy](navy-apps/README.md) | Build an application, run it on Linux or install it in a guest |
 | [Window manager](navy-apps/apps/nwm/README.md) | Keyboard shortcuts and the client protocol |
 | [Benchmarks](guide/benchmarks.md) | Reproduce and interpret the recorded measurements |

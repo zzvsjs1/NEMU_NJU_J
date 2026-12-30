@@ -9,6 +9,7 @@
 #define IPPROTO_TCP 6
 #define IPPROTO_UDP 17
 #define INET_ADDRSTRLEN 16
+#define INADDR_ANY ((in_addr_t)0)
 
 #ifndef _IN_ADDR_T_DECLARED
 typedef uint32_t in_addr_t;

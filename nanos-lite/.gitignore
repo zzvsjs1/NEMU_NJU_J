@@ -2,6 +2,7 @@
 *
 !*/
 !Makefile*
+!/Kconfig
 !*.[cSh]
 !.gitignore
 !README.md
@@ -9,3 +10,4 @@
 !THREADS.md
 !resources/logo.txt
 /vendor/lwip/
+/build/

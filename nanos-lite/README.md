@@ -13,6 +13,49 @@ while another has focus.
 - [Navy images](../navy-apps/README.md#file-system-image) describes the files
   replaced by `update`. Back up guest data before using that target.
 
+## Kernel configuration
+
+From the repository root, open the Nanos-lite menu and save your choices.
+The menu reuses the host Kconfig tools in NEMU. It needs Flex, Bison and
+the ncurses development headers.
+
+```bash
+source scripts/setup-env.sh
+cd nanos-lite
+make menuconfig
+make showconfig
+```
+
+Choose the same architecture as the emulated CPU. The menu defaults to
+RV64, the games launcher, FAT32 and networking disabled. For a single
+programme, select **Boot programme → Single Navy application or test**
+and enter its directory name, such as `hello`. **Scheduling and diagnostics**
+controls the scheduling policy, timer frequency, statistics and syscall trace.
+
+The menu saves `nanos-lite/.config` locally. It leaves `nemu/.config`
+and the Navy disk alone. To use networking, enable **IPv4 networking
+(lwIP and sockets)** here and configure Ethernet and its backend in
+NEMU separately. Enabling lwIP does not create a host TAP interface.
+
+After changing the architecture, boot programme or file system, back up
+any guest data and rebuild the disk before starting the kernel. Run the
+two commands in sequence so the kernel sees the finished disk.
+
+```bash
+make -j12 update && make -j12 run
+```
+
+For kernel-only changes such as enabling lwIP, use `make -j12 run` with
+the existing matching disk. Command-line assignments take precedence
+over saved choices for one invocation, e.g. `make NANOS_NET=0 run`.
+Without a saved configuration, the existing environment defaults apply,
+including the RV32 target from `setup-env.sh`.
+
+`make clean` keeps the configuration. Use `make olddefconfig` to fill in
+new settings with defaults or `make defconfig` to reset all menu choices.
+Run `bash tools/check-nanos-config.sh` from the repository root to check
+configuration handling in a temporary directory.
+
 ## Running ONScripter
 
 Put the unpacked data in `navy-apps/apps/onscripter/game/`. Its top level
@@ -37,7 +80,7 @@ F5 for Flappy Bird. The focused group has weight four. Each other group has
 weight one and keeps its display contents while it runs. Only the focused
 group sends sound to the host.
 
-## IPv4 client networking
+## IPv4 networking
 
 Networking is opt-in. The first `NANOS_NET=1` build fetches
 [lwIP 2.2.1](https://github.com/lwip-tcpip/lwip/tree/77dcd25a72509eb83f72b033d219b1d40cd8eb95)
@@ -54,6 +97,7 @@ prepared [RV64 C++ runtime](../navy-apps/runtime/cxx/README.md).
 ```bash
 bash tools/check-net-stack.sh riscv64
 bash tools/check-net-client.sh all
+bash tools/check-net-tap.sh all
 ```
 
 The kernel check runs without a user filesystem. The client check builds
@@ -103,7 +147,7 @@ on the kernel event path, including timer interrupts and syscall retries.
 A missing controller or a kernel built without the stack reports `ENETDOWN`
 to a client opening a socket.
 
-### Client interface
+### Socket interface
 
 - Include `<sys/socket.h>`, `<netinet/in.h>`, `<arpa/inet.h>` and `<unistd.h>`.
   Use `inet_pton` for IPv4 literals or `resolve_ipv4(name, &address)` for a DNS
@@ -117,7 +161,7 @@ to a client opening a socket.
   a non-empty TCP receive means EOF. UDP preserves one pending datagram per
   socket. A short receive discards the remainder. IPv4 fragmentation is
   disabled, so a UDP payload of more than 1472 bytes returns `EMSGSIZE`.
-- Blocking operations retry through the scheduler with a ten-second deadline
+- Blocking connect, send, receive and DNS operations retry through the scheduler with a ten-second deadline
   per call. A timeout returns `ETIMEDOUT` and leaves the handle open. With
   `O_NONBLOCK`, `EAGAIN` means retry later and `EINPROGRESS` means a TCP
   connection is pending. Retry `connect` with the same peer to observe the
@@ -125,6 +169,38 @@ to a client opening a socket.
 - C++23 clients can use [`navy::Socket`](../navy-apps/libs/libos/include/navy/socket.h)
   for move-only ownership. The [network test client](../navy-apps/tests/net-api)
   covers C datagrams, C++ short writes and segmented stream reads.
+
+### Serving connections
+
+Use `bind` with a local IPv4 address or `INADDR_ANY` and a port in network
+byte order. Wildcard binding works before DHCP completes. A non-local
+address returns `EADDRNOTAVAIL`. Port zero selects an ephemeral port. A
+bound UDP socket can receive datagrams before `connect`. To send a reply
+with `send`, first connect to a known peer. There is no `recvfrom` or
+`sendto` interface yet.
+
+For TCP, call `listen(fd, backlog)`, then `accept(fd, address, length)`.
+Listening without a preceding bind selects a wildcard address and an
+ephemeral port. The backlog is clamped to 1 through `SOMAXCONN` (7).
+Listeners, pending connections and accepted sockets share the system-wide
+pool of eight sockets. A full pool can prevent new connections.
+
+- Use `poll` with `POLLIN` to wait for a pending connection. Blocking
+  `accept` waits indefinitely and supports thread cancellation.
+  A non-blocking listener returns `EAGAIN` when the queue is empty.
+- Supply a `socklen_t` containing the buffer capacity. On success the kernel
+  copies the available prefix and returns the full peer address length.
+  Pass two null pointers to skip the peer address. Invalid output buffers
+  and descriptor exhaustion leave the connection queued.
+- Each successful call returns an independent blocking descriptor.
+  Closing the last listener descriptor discards only unaccepted connections.
+  In C++, `listener.accept(&peer)` returns a new owning `navy::Socket`.
+  Check the returned object before using it.
+
+The [isolated TAP test](../navy-apps/tests/net-api/thread_server.cpp)
+exercises both directions. The standalone TAP package stays idle and
+opens no service. For inbound LAN connections use a bridged TAP and
+start your own server application. The slirp gateway has no port forwards.
 
 ### Socket ownership and thread cancellation
 
@@ -141,5 +217,4 @@ owns a local socket, register a handler with `pthread_cleanup_push` before
 the first cancellation point and pair it with `pthread_cleanup_pop` in the
 same scope. See [the owning worker example](../navy-apps/tests/net-api/thread_socket.cpp).
 
-This interface covers outbound IPv4 clients. Listening sockets, IPv6 and TLS
-are outside its scope.
+The socket interface currently supports IPv4. IPv6 and TLS are unavailable.

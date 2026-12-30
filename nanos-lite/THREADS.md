@@ -360,7 +360,7 @@ python3 -B tools/nanos-tests/test_games.py
 ```
 
 See [NWM verification](NWM.md#verification) and
-[network verification](README.md#ipv4-client-networking) for additional
+[network verification](README.md#ipv4-networking) for additional
 multi-application checks. Run shared builds sequentially.
 
 ## Measure a workload

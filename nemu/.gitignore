@@ -8,6 +8,7 @@
 !.gitignore
 !README.md
 !src/softfloat/README.nemu.md
+!tests/net/test_config.sh
 !tools/spike-diff/patches/rv64-fd.patch
 !LICENSE
 !Kconfig

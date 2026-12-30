@@ -8,6 +8,10 @@ ifeq ($(NET_THREAD_TEST),1)
 SRCS += thread_socket.cpp thread_udp.c thread_tcp.c thread_dns.c
 CFLAGS += -DNET_THREAD_TEST
 endif
+ifeq ($(NET_SERVER_TEST),1)
+SRCS += thread_server.cpp
+CFLAGS += -DNET_SERVER_TEST
+endif
 NET_TEST_PORT ?= 18080
 NET_TEST_HOST ?= 10.0.2.2
 CFLAGS += -DNET_TEST_PORT=$(NET_TEST_PORT) -DNET_TEST_HOST=\"$(NET_TEST_HOST)\"

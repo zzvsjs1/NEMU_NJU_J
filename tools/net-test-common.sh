@@ -12,13 +12,16 @@ cleanup_net_test() {
 }
 
 setup_net_test() {
-    local preset nemu_isa profile=nanos expected_a='CONFIG_RV32E_A=y'
+    local preset nemu_isa profile=nanos expected_a='CONFIG_RV32E_A=y' standalone=0
     root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
     isa=riscv64
 
     if [[ ${1:-} == --bare ]]; then
         profile=am
         expected_a='# CONFIG_RV32E_A is not set'
+        shift
+    elif [[ ${1:-} == --standalone ]]; then
+        standalone=1
         shift
     fi
 
@@ -28,6 +31,9 @@ setup_net_test() {
     fi
 
     suite=${1:-}
+    if (( standalone )) && [[ -z $suite ]]; then
+        suite=--slirp
+    fi
 
     if [[ $profile == am && $suite == --tap ]]; then
         echo "Use tools/check-net-tap.sh for TAP guest tests" >&2
@@ -40,9 +46,9 @@ setup_net_test() {
     fi
 
     unset ISA ARCH GUEST_ISA ENGINE RV32E_A NAVY_RUNTIME NEMU_NET NEMU_NET_HOST_LOOPBACK NEMU_NET_MAC NEMU_TAP
-    unset NEMU_DEFCONFIG COMPILE_COMMANDS NEMU_X86_JIT NEMU_DISK_SNAPSHOT NET_LAN_STANDBY NET_TEST_HOST
+    unset NEMU_DEFCONFIG COMPILE_COMMANDS NEMU_X86_JIT NEMU_DISK_SNAPSHOT NET_LAN_STANDBY NET_TEST_HOST NET_SERVER_TEST
     export PATH="$PATH:/opt/riscv/bin"
-    export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy NEMU_SDCARD=
+    export SDL_VIDEODRIVER=dummy NEMU_SDCARD=
 
     if [[ $suite == --slirp ]]; then
         # An explicit gateway test must never silently skip a missing dependency.
@@ -98,6 +104,16 @@ setup_net_test() {
 
     prepare_net_sources
 
+    if (( standalone )); then
+        # A standalone emulator uses the headless CPU preset, but takes
+        # the normal SDL audio default from Kconfig. Only edit a local copy.
+        mkdir "$NEMU_HOME/configs"
+        sed '/^CONFIG_AUDIO_DUMMY=/d' "$root/nemu/configs/$preset" > "$NEMU_HOME/configs/$preset"
+    else
+        ln -s "$root/nemu/configs" "$NEMU_HOME/"
+        export SDL_AUDIODRIVER=dummy
+    fi
+
     if ! make -s -C "$NEMU_HOME" "$preset" >"$work/build.log" 2>&1 ||
         ! make -s -C "$NEMU_HOME" -j"${JOBS:-4}" SC55_PREPARED=0 SCEMU_PREPARED=0 app >>"$work/build.log" 2>&1; then
         cat "$work/build.log" >&2
@@ -119,7 +135,7 @@ prepare_net_sources() {
     # Recursive builds write under tools/ as well as the main build directory.
     # Reuse source inputs, including an existing SoftFloat checkout, but no outputs.
     mkdir -p "$NEMU_HOME/tools" "$AM_HOME"/{am,klib}
-    ln -s "$root"/nemu/{Makefile,Kconfig,configs,scripts,src} "$NEMU_HOME/"
+    ln -s "$root"/nemu/{Makefile,Kconfig,scripts,src} "$NEMU_HOME/"
     ln -s "$root/nemu/tools/difftest.mk" "$NEMU_HOME/tools/"
 
     for dir in include tools/kconfig tools/fixdep tools/softfloat; do
@@ -179,7 +195,7 @@ build_net_client() {
     # must not send test traffic to an arbitrary machine on the real LAN.
     if [[ $suite == --tap ]]; then
         if (( $# )); then
-            options+=(NET_TEST_HOST="$1" NET_TEST_PORT=18080)
+            options+=(NET_TEST_HOST="$1" NET_TEST_PORT=18080 NET_SERVER_TEST=1)
         else
             options+=(NET_LAN_STANDBY=1)
         fi

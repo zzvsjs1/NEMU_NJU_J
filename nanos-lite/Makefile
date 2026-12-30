@@ -1,12 +1,76 @@
-HAS_NAVY = 1
-RAMDISK_FILE = build/ramdisk.img
+NANOS_CONFIG_GOALS := menuconfig defconfig olddefconfig
+ifneq ($(filter $(NANOS_CONFIG_GOALS) showconfig,$(MAKECMDGOALS)),)
+ifneq ($(words $(MAKECMDGOALS)),1)
+$(error Run configuration and build targets separately)
+endif
+endif
+
+# Share only the host Kconfig tools. Keep their generated headers and
+# dependency files out of both the kernel headers and the NEMU tree.
+ifneq ($(filter $(NANOS_CONFIG_GOALS),$(MAKECMDGOALS)),)
+KCONFIG_ROOT := $(abspath $(or $(NEMU_HOME),../nemu))
+KCONFIG_TOOLS := $(KCONFIG_ROOT)/tools/kconfig
+KCONFIG_TOOL := $(if $(filter menuconfig,$(MAKECMDGOALS)),mconf,conf)
+defconfig: KCONFIG_ARGS := --defconfig=/dev/null
+olddefconfig: KCONFIG_ARGS := --olddefconfig
+
+.PHONY: $(NANOS_CONFIG_GOALS)
+$(NANOS_CONFIG_GOALS):
+	@$(MAKE) -s -C "$(KCONFIG_TOOLS)" NEMU_HOME="$(KCONFIG_ROOT)" NAME=$(KCONFIG_TOOL)
+	@mkdir -p build/kconfig
+	@cd build/kconfig && CONFIG_=CONFIG_ KCONFIG_CONFIG="$(CURDIR)/.config" \
+		KCONFIG_AUTOCONFIG=include/config/auto.conf KCONFIG_AUTOHEADER=include/generated/autoconf.h \
+		"$(KCONFIG_TOOLS)/build/$(KCONFIG_TOOL)" $(KCONFIG_ARGS) "$(CURDIR)/Kconfig"
+else
+
+# A saved architecture takes precedence over setup-env.sh. Command-line
+# assignments still win, including in recursive AM and Navy builds.
+ifneq ($(wildcard .config),)
+include .config
+
+ARCH := $(if $(CONFIG_NANOS_ARCH_RV32),riscv32-nemu,$(if $(CONFIG_NANOS_ARCH_RV32E),riscv32e-nemu,riscv64-nemu))
+FS_MODE := $(if $(CONFIG_NANOS_FS_FLAT),flat,fat32)
+NANOS_NET := $(if $(CONFIG_NANOS_NET),1,0)
+NANOS_SCHED := $(if $(CONFIG_NANOS_SCHED_FOREGROUND),foreground,fair)
+NANOS_SCHED_STATS := $(if $(CONFIG_NANOS_SCHED_STATS),1,0)
+STRACE := $(if $(CONFIG_NANOS_STRACE),1,0)
+NEMU_SCHED_HZ := $(if $(CONFIG_NANOS_HZ_60),60,$(if $(CONFIG_NANOS_HZ_125),125,250))
+
+ifeq ($(CONFIG_NANOS_BOOT_SINGLE),y)
+# Accept only a basename before passing free-form input to a shell or -D.
+NANOS_INIT := $(shell LC_ALL=C sed -n 's/^CONFIG_NANOS_PROGRAM="\([A-Za-z0-9_][A-Za-z0-9_.+-]*\)"$$/\1/p' .config)
+ifeq ($(NANOS_INIT),)
+$(error Invalid NANOS_PROGRAM name in .config. Check the single programme in make menuconfig)
+endif
+else
+NANOS_INIT := $(if $(CONFIG_NANOS_BOOT_NWM),nwm,$(if $(CONFIG_NANOS_BOOT_NWM_SMOKE),nwm-smoke,games))
+endif
+
+else
+ARCH ?= riscv64-nemu
 NANOS_INIT ?= games
+FS_MODE ?= fat32
+NANOS_NET ?= 0
 NANOS_SCHED ?= fair
 NANOS_SCHED_STATS ?= 0
+STRACE ?= 0
+NEMU_SCHED_HZ ?= 250
+endif
 
-# A shorter quantum helps interactive applications share a CPU. Only Nanos
-# launches override the emulator's general-purpose guest timer default.
-export NEMU_SCHED_HZ ?= 250
+# AM builds its libraries recursively. The timer override applies only
+# to emulators launched by this kernel build.
+export ARCH NEMU_SCHED_HZ
+
+ifeq ($(MAKECMDGOALS),showconfig)
+NANOS_SETTINGS := ARCH NANOS_INIT FS_MODE NANOS_NET NANOS_SCHED NANOS_SCHED_STATS STRACE NEMU_SCHED_HZ
+.PHONY: showconfig
+showconfig:
+	$(foreach key,$(NANOS_SETTINGS),$(info $(key)=$($(key))))
+	@:
+else
+
+HAS_NAVY = 1
+RAMDISK_FILE = build/ramdisk.img
 
 # Nanos user programmes use word atomics. A bare RV32E AM build still uses
 # its own preset, which deliberately omits A.
@@ -72,7 +136,6 @@ SRCS = $(shell find -L ./src/ -name "*.c" -o -name "*.cpp" -o -name "*.S")
 SRCS := $(filter-out ./src/fs/%.c ./src/net/%.c,$(SRCS))
 
 # Keep normal builds offline and free of networking dependencies.
-NANOS_NET ?= 0
 ifeq ($(NANOS_NET),1)
 CFLAGS += -DNANOS_NET
 LWIP_SRC := vendor/lwip/src
@@ -93,7 +156,6 @@ else ifeq ($(NANOS_NET_TEST),1)
 $(error NANOS_NET_TEST=1 requires NANOS_NET=1)
 endif
 
-FS_MODE ?= fat32
 SUPPORTED_FS_MODES = flat fat32
 FS_MODE_HELPER_GOALS = clean clean-all html init
 FS_MODE_CHECK_GOALS := $(if $(MAKECMDGOALS),$(filter-out $(FS_MODE_HELPER_GOALS),$(MAKECMDGOALS)),__default__)
@@ -158,6 +220,7 @@ $(NANOS_CONFIG_STAMP): force
 		printf '%s\n' 'NANOS_INIT=$(NANOS_INIT)'; \
 		printf '%s\n' 'NANOS_SCHED=$(NANOS_SCHED)'; \
 		printf '%s\n' 'NANOS_SCHED_STATS=$(NANOS_SCHED_STATS)'; \
+		printf '%s\n' 'STRACE=$(STRACE)'; \
 		printf '%s\n' 'NANOS_NET=$(NANOS_NET)' 'NANOS_NET_TEST=$(NANOS_NET_TEST)'; \
 		printf '%s\n' 'NET_TEST_PORT=$(NET_TEST_PORT)' 'NET_TEST_DNS_PORT=$(NET_TEST_DNS_PORT)'; \
 		printf '%s\n' 'FS_MODE=$(FS_MODE)'; \
@@ -202,3 +265,5 @@ endif
 
 .PHONY: update
 endif
+endif # showconfig
+endif # Kconfig

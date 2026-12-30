@@ -60,7 +60,10 @@ enum
     SYS_poll,
     SYS_spawn_group,
     SYS_focus_group,
-    SYS_group_alive
+    SYS_group_alive,
+    SYS_bind,
+    SYS_listen,
+    SYS_accept
 };
 
 #endif

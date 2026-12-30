@@ -200,12 +200,13 @@ int _close(int fd)
 }
 
 /*
- * connect() passes the caller's address straight to Nanos-lite. Check each
+ * The socket calls pass addresses straight to Nanos-lite. Check each
  * field used by the kernel so an ABI mismatch fails at compile time, before
  * the kernel could interpret the port or address at the wrong offset.
  */
 _Static_assert(AF_INET == NANOS_AF_INET && SOCK_STREAM == NANOS_SOCK_STREAM && SOCK_DGRAM == NANOS_SOCK_DGRAM, "socket ABI");
 _Static_assert(IPPROTO_TCP == NANOS_IPPROTO_TCP && IPPROTO_UDP == NANOS_IPPROTO_UDP, "IPv4 protocol ABI");
+_Static_assert(sizeof(socklen_t) == sizeof(uint32_t), "socket address length ABI");
 _Static_assert(sizeof(struct sockaddr_in) == sizeof(NanosSockAddr4), "IPv4 socket address size");
 _Static_assert(offsetof(struct sockaddr_in, sin_family) == offsetof(NanosSockAddr4, family), "IPv4 family offset");
 _Static_assert(offsetof(struct sockaddr_in, sin_port) == offsetof(NanosSockAddr4, port), "IPv4 port offset");
@@ -215,6 +216,23 @@ _Static_assert(sizeof(struct in_addr) == sizeof(uint32_t), "IPv4 address size");
 int socket(int domain, int type, int protocol)
 {
     return syscall_result(_syscall_(SYS_socket, domain, type, protocol));
+}
+
+int bind(int fd, const struct sockaddr *address, socklen_t length)
+{
+    return syscall_result(_syscall_(SYS_bind, fd, (intptr_t)address, length));
+}
+
+int listen(int fd, int backlog)
+{
+    return syscall_result(_syscall_(SYS_listen, fd, backlog, 0));
+}
+
+int accept(int fd, struct sockaddr *address, socklen_t *length)
+{
+    /* The kernel checks cancellation before dequeuing a connection. Once a
+     * descriptor has been returned, the caller must first take ownership. */
+    return syscall_result(nanos_cancellable_trap(SYS_accept, fd, (intptr_t)address, (intptr_t)length));
 }
 
 int connect(int fd, const struct sockaddr *address, socklen_t length)

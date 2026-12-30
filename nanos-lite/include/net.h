@@ -2,6 +2,7 @@
 #define NANOS_NET_H
 
 #include <common.h>
+#include <nanos_socket_limits.h>
 #include <nanos_syscall_abi.h>
 
 typedef struct NetSocket NetSocket;
@@ -9,7 +10,6 @@ typedef struct NetLookup NetLookup;
 
 enum
 {
-    NANOS_MAX_SOCKETS = 8,
     NANOS_NET_TIMEOUT_US = 10 * 1000 * 1000,
 };
 
@@ -30,6 +30,9 @@ bool net_lookup_ready(const NetLookup *lookup);
  * non-empty TCP receive means EOF.
  */
 int net_socket(int domain, int type, int protocol, NetSocket **out);
+int net_bind(NetSocket *socket, const NanosSockAddr4 *address);
+int net_listen(NetSocket *socket, int backlog);
+int net_accept(NetSocket *listener, NanosSockAddr4 *peer, NetSocket **out);
 int net_connect(NetSocket *socket, const NanosSockAddr4 *address);
 intptr_t net_send(NetSocket *socket, const void *data, size_t length);
 intptr_t net_recv(NetSocket *socket, void *data, size_t length);

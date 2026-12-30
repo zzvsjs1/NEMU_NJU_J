@@ -7,6 +7,7 @@ import runpy
 import socket
 import struct
 import subprocess
+from contextlib import ExitStack
 from pathlib import Path
 
 
@@ -116,6 +117,61 @@ def exchange_stream(listener, report):
         connection.sendall(b"second part")
 
 
+def check_guest_server(udp, interface, report):
+    # UDP commands identify the guest's bound port and order the handshakes.
+    # In particular, B cannot start until Navy has observed A in the queue.
+    endpoint = (GUEST, udp.getsockname()[1])
+    command, source = udp.recvfrom(16)
+    if command != b"U" or source[0] != GUEST or source == endpoint:
+        raise RuntimeError(f"unexpected UDP trigger from {source}")
+    udp.sendto(b"U", endpoint)
+
+    with ExitStack() as clients:
+        def connect(tag):
+            command, sender = udp.recvfrom(16)
+            if command != tag or sender != endpoint:
+                raise RuntimeError(f"expected {tag!r} from {endpoint}, got {command!r} from {sender}")
+
+            stream = clients.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+            stream.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode() + b"\0")
+            stream.settimeout(10)
+            stream.connect(endpoint)
+            if tag in (b"W", b"A", b"B"):
+                stream.sendall(tag)
+                stream.shutdown(socket.SHUT_WR)
+            return stream
+
+        waiting = connect(b"W")
+        reset = connect(b"R")
+        if udp.recvfrom(16) != (b"X", endpoint):
+            raise RuntimeError("guest did not observe the pending connection")
+        # Close abortively only after Navy confirms that the child is queued.
+        reset.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        reset.close()
+        udp.sendto(b"X", endpoint)
+
+        first = connect(b"A")
+        second = connect(b"B")
+        ports = struct.pack("!HH", first.getsockname()[1], second.getsockname()[1])
+        udp.sendto(ports, endpoint)
+
+        # Closing the listening descriptor must discard D while preserving
+        # the accepted streams, even after their clients have sent FIN.
+        discarded = connect(b"D")
+        try:
+            if discarded.recv(1):
+                raise RuntimeError("received data from an unaccepted connection")
+        except ConnectionResetError:
+            pass
+
+        for stream, tag in ((waiting, b"W"), (first, b"A"), (second, b"B")):
+            if stream.recv(1) != tag or stream.recv(1) != b"":
+                raise RuntimeError(f"unexpected Navy server response on {tag!r}")
+
+        print("SERVER", endpoint[1], "W A B", file=report, flush=True)
+        udp.sendto(b"+", endpoint)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--interface", required=True)
@@ -154,6 +210,7 @@ def main():
         echo_datagram(udp, args.interface, mac, report)
         for _ in range(3):
             exchange_stream(tcp, report)
+        check_guest_server(udp, args.interface, report)
 
 
 if __name__ == "__main__":

@@ -136,6 +136,64 @@ static void check_pending_lease(void)
     assert(fs_close(fd) == 0);
 }
 
+static void check_listeners(void)
+{
+    const uintptr_t addr = user_address(buffers + 1);
+    const uintptr_t addrlen = user_address(buffers + 33);
+    const uintptr_t read_only = user_address(buffers + 2 * PGSIZE);
+    NanosSockAddr4 local = {.family = NANOS_AF_INET, .port = lwip_htons(18081)};
+    const uint32_t length = sizeof(local);
+    const int listener = fs_socket(NANOS_AF_INET, NANOS_SOCK_STREAM, 0);
+    assert(listener == 3 && fs_fcntl(listener, F_SETFL, O_NONBLOCK) == 0);
+
+    /* Unaligned ABI buffers are valid. Invalid output ranges must fail
+     * before the kernel consumes a connection or waits for a new one. */
+    memcpy(buffers + 1, &local, length);
+    memcpy(buffers + 33, &length, sizeof(length));
+    assert(nanos_trap(SYS_bind, listener, addr, length) == 0);
+    assert(nanos_trap(SYS_bind, listener, addr, length) == -EINVAL);
+    assert(nanos_trap(SYS_accept, listener, 0, 0) == -EINVAL);
+    assert(nanos_trap(SYS_listen, listener, 1, 0) == 0);
+    assert(nanos_trap(SYS_listen, listener, 1000, 0) == 0);
+    assert(nanos_trap(SYS_accept, listener, addr, read_only) == -EFAULT);
+    assert(nanos_trap(SYS_accept, listener, read_only - length + 1, addrlen) == -EFAULT);
+    assert(nanos_trap(SYS_accept, listener, addr, addrlen) == -EAGAIN);
+    assert(nanos_trap(SYS_accept, listener, 0, read_only) == -EAGAIN);
+    assert(fs_poll_events(&current->files, listener, POLLIN | POLLOUT, 1, 0, 0) == 0);
+
+    /* Duplicating a listener keeps the local port reserved to the last close. */
+    int copy = fs_dup(listener);
+    assert(copy == 4 && fs_close(listener) == 0);
+    int other = fs_socket(NANOS_AF_INET, NANOS_SOCK_STREAM, 0);
+    assert(other == listener);
+    assert(nanos_trap(SYS_bind, other, addr, length - 1) == -EINVAL);
+    assert(nanos_trap(SYS_bind, other, addr, length) == -EADDRINUSE);
+    assert(fs_close(copy) == 0);
+    local.address = lwip_htonl(NEMU_NET_GATEWAY);
+    memcpy(buffers + 1, &local, length);
+    assert(nanos_trap(SYS_bind, other, addr, length) == -EADDRNOTAVAIL);
+    local.address = lwip_htonl(NEMU_NET_GUEST_IP);
+    memcpy(buffers + 1, &local, length);
+    assert(nanos_trap(SYS_bind, other, addr, length) == 0);
+    assert(fs_close(other) == 0);
+
+    /* Each unbound listener needs a distinct ephemeral port and must free
+     * its lightweight listen PCB even if no remote peer has ever connected. */
+    for (int i = 0; i < NANOS_MAX_SOCKETS; ++i)
+    {
+        int fd = fs_socket(NANOS_AF_INET, NANOS_SOCK_STREAM, 0);
+        assert(fd == i + 3);
+        assert(nanos_trap(SYS_listen, fd, 0, 0) == 0);
+    }
+
+    for (int i = 0; i < NANOS_MAX_SOCKETS; ++i)
+    {
+        assert(fs_close(i + 3) == 0);
+    }
+
+    printf("NET LISTENERS PASS\n");
+}
+
 static void wait_for_lease(void)
 {
     const uint32_t start = sys_now();
@@ -473,6 +531,7 @@ void net_test_thread(void *arg)
     NanosSockAddr4 peer = {.family = NANOS_AF_INET, .port = lwip_htons(NET_TEST_PORT), .address = check_resolver(buffers)};
 
     check_descriptors(&peer);
+    check_listeners();
     check_udp(&peer, buffers);
     check_tcp(&peer, buffers);
 

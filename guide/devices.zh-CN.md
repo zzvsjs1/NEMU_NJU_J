@@ -213,14 +213,21 @@ NEMU_SDCARD="$HOME/nemu-card.img" NEMU_SDCARD_MODE=rw \
 
 启用 `CONFIG_DEVICE` 的原生 NEMU 通过 AM 收发以太网帧。
 x86、MIPS32、RV32、RV32E 和 RV64 共用 `0xa0001000` 处的 MMIO 页。
-启动 NEMU 时可用环境变量 `NEMU_NET` 选择模式。
+在仓库根目录执行 `make -C nemu menuconfig`，进入 **Devices → Enable Ethernet controller**。
+控制器默认编入，**Default Ethernet backend** 默认为 **Off**。
+取消勾选控制器会省略宿主网络后端，AM 探测始终报告网卡缺席，环境变量也不能重新启用。
+启用控制器时，启动参数 `NEMU_NET` 可覆盖菜单中的默认模式，未设置时沿用配置。
 
 | 设置 | 行为 |
 | --- | --- |
-| 未设置、空值或 `off` | 控制器报告网卡缺席。 |
+| 空值或 `off` | 控制器报告网卡缺席。 |
 | `loopback` | 发送的帧会原样返回，收取后才能发送下一帧。 |
 | `slirp` | 由用户态 IPv4 网关处理帧，无需 TAP 接口。 |
 | `tap` | 通过 Linux TAP 接入以太网，客户机使用独立的 MAC 和局域网 DHCP 租约。 |
+
+选择 **Linux TAP** 时还可设置端口名和客户机 MAC，默认端口为 `nemu0`，MAC 留空时每次启动随机生成。
+`NEMU_TAP` 和 `NEMU_NET_MAC` 可单独覆盖这两项。手动切换到 TAP 时需提供端口名。
+Nanos-lite 的 lwIP 仍由内核构建参数 `NANOS_NET=1` 启用。
 
 构建时通过 `pkg-config` 探测 libslirp 4.7 或更高版本。Ubuntu 上可安装
 `pkg-config` 和 `libslirp-dev` 后重新构建 NEMU。向 Make 传入 `NEMU_SLIRP=1`
@@ -269,7 +276,7 @@ sudo bash tools/nemu-tap.sh up br0 nemu0
 ```bash
 NEMU_NET=tap NEMU_TAP=nemu0 NEMU_NET_MAC=02:4e:45:4d:55:01 \
     NEMU_DISK_SNAPSHOT="$PWD/build/ramdisk.img" NEMU_SDCARD= \
-    SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./nemu -b kernel.bin
+    SDL_VIDEODRIVER=dummy ./nemu -b kernel.bin
 ```
 
 每个实例需独占一个持久 TAP 端口和一个单播 MAC。省略 `NEMU_NET_MAC` 时，NEMU 每次启动随机生成本地管理地址。
@@ -284,13 +291,14 @@ NEMU_NET=tap NEMU_TAP=nemu0 NEMU_NET_MAC=02:4e:45:4d:55:01 \
 测试使用临时网桥和独立网络命名空间中的对端，DHCP 报文仅在测试网段流动。
 
 ```bash
-make -C nemu/tests/net test-tap
+make -C nemu/tests/net test-config test-tap
 bash tools/test-nemu-tap.sh
 bash tools/check-net-tap.sh all
 ```
 
-[端到端测试](../tools/check-net-tap.sh)关闭 libslirp，核对 DHCP 租约、ARP、对端主动发起的 ping、
-Navy 的 UDP 回显及三条 TCP 连接。测试地址 `192.0.2.15` 仅在隔离网段内生效。
+[端到端测试](../tools/check-net-tap.sh)关闭 libslirp，核对 DHCP、ARP、入站 ping、UDP 回显和三条出站 TCP 连接。
+随后由 [Navy 服务端测试](../navy-apps/tests/net-api/thread_server.cpp)绑定 UDP 和 TCP 端口，接收对端主动发起的连接。
+测试覆盖阻塞与取消、非阻塞、排队顺序和关闭监听器后的连接生命周期。测试地址 `192.0.2.15` 仅在隔离网段内生效。
 
 ### 不启动用户程序的网络验证
 
@@ -340,7 +348,7 @@ bash tools/check-net-client.sh all
   正常退出须出现一次 `HIT GOOD TRAP`。
 
 关于可选的 lwIP 依赖和 Navy 的 C 与 C++23 接口，请参阅
-[Nanos-lite 网络说明](../nanos-lite/README.md#ipv4-client-networking)。
+[Nanos-lite 网络说明](../nanos-lite/README.md#ipv4-networking)。
 运行 `bash tools/prepare-net-client.sh riscv64` 可以生成可启动的独立目录，
 包含 `nemu`、`kernel.bin` 和 `build/ramdisk.img`，不会启动客户机。
 独立包沿用 DHCP 下发的 DNS 设置，只运行顺序收发用例。替换架构名即可
@@ -377,8 +385,9 @@ x86 上的部分设备使用端口 I/O。
 ## 测试
 
 在仓库根目录运行以下命令。SDL 的 `dummy` 驱动让主机无需打开窗口或音频设备。
-在 NEMU 中，`CONFIG_VGA_SHOW_SCREEN` 控制窗口显示，`CONFIG_AUDIO_DUMMY` 会丢弃待播放的音频。
-交互使用时请打开窗口并关闭虚拟音频输出。
+在 NEMU 中，`CONFIG_VGA_SHOW_SCREEN` 控制窗口显示。普通构建和独立网络包默认使用 SDL 音频输出。
+**Devices → Enable audio → Use dummy audio backend** 默认关闭，启用后会丢弃待播放的音频。
+无窗口测试预设可以显式启用它。实际播放时还需确保没有设置 `SDL_AUDIODRIVER=dummy`。
 
 ```bash
 source scripts/setup-env.sh

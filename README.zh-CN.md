@@ -18,7 +18,7 @@
 ```bash
 source scripts/setup-env.sh
 make -C nemu riscv64-am-sdl_defconfig
-SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy make -C nemu -j4 run
+SDL_VIDEODRIVER=dummy make -C nemu -j4 run
 ```
 
 看到 **HIT GOOD TRAP** 就说明自测通过了。内置的 RV64 程序会向内存写入一个值，读回后退出。
@@ -42,13 +42,16 @@ make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm FS_MODE=fat32 NEMUFLAGS=
 在启动器中选择 **Terminal**、**FCEUX** 或 [NavyMusicPlayer](navy-apps/apps/NavyMusicPlayer/README.zh-CN.md)。
 按 **Alt+R** 可重新打开启动器。下次沿用已有镜像时，去掉命令中的 `update` 即可。
 
+要保存常用选项，运行 `make -C nanos-lite menuconfig`。在菜单中选择 **RV64**、**NWM desktop** 和 **FAT32**，之后可直接用 `make -C nanos-lite run` 启动已有镜像。
+用 `make -C nanos-lite showconfig` 查看生效的设置。[Nanos-lite 内核配置](nanos-lite/README.md#kernel-configuration)与 NEMU 独立，内核的 lwIP 和模拟器的网卡后端分别启用。
+
 ## 文档
 
 | 指南 | 内容 |
 | --- | --- |
 | [CPU 和 JIT](guide/execution.zh-CN.md) | 指令集、浮点运算、异常处理与 JIT 配置 |
 | [调度与线程](nanos-lite/THREADS.md) | 前后台 CPU 份额、pthread、线程局部存储与单进程检查 |
-| [设备](guide/devices.zh-CN.md) | 显示、输入、时钟、音频与磁盘 |
+| [设备](guide/devices.zh-CN.md) | 显示、输入、时钟、音频、磁盘和以太网 |
 | [Navy 应用](navy-apps/README.md#中文) | 编译应用、在 Linux 上运行、安装到客户机 |
 | [窗口管理器](navy-apps/apps/nwm/README.md) | 快捷键与应用通信协议 |
 | [基准测试](guide/benchmarks.md) | 如何复测和解读已有的性能数据 |

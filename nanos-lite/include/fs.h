@@ -64,6 +64,9 @@ int fs_poll_events(const FsProcess *process, int fd, int events, size_t length, 
  */
 int fs_socket(int domain, int type, int protocol);
 int fs_check_socket(int fd);
+int fs_bind(int fd, const NanosSockAddr4 *address, size_t length);
+int fs_listen(int fd, int backlog);
+int fs_accept(int fd, NanosSockAddr4 *peer);
 int fs_connect(int fd, const NanosSockAddr4 *address, size_t length);
 intptr_t fs_send(int fd, const void *buffer, size_t length);
 intptr_t fs_recv(int fd, void *buffer, size_t length);

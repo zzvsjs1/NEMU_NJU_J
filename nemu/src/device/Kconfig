@@ -119,9 +119,9 @@ config AUDIO_DUMMY
   bool "Use dummy audio backend"
   default n
   help
-    Keep the guest audio MMIO interface visible, but do not open a host SDL
-    audio device. NEMU will discard queued samples immediately, which is useful
-    for headless or benchmark runs that should not block on real playback.
+    Leave this off for normal SDL audio playback. Enable it for headless
+    or benchmark runs to discard queued samples immediately while keeping
+    the guest audio MMIO interface visible.
 
 config SB_ADDR
   hex "Physical address of the audio stream buffer"
@@ -140,6 +140,64 @@ config AUDIO_CTL_MMIO
   hex "MMIO address of the audio controller"
   default 0xa0000200
 endif # HAS_AUDIO
+
+menuconfig HAS_NET
+  bool "Enable Ethernet controller"
+  default y
+  help
+    Build Ethernet support. The default backend is off until selected
+    below or at launch. Disabling the controller omits the host backends
+    and always reports the device as absent, even if NEMU_NET is set.
+
+if HAS_NET
+choice
+  prompt "Default Ethernet backend"
+  default NET_DEFAULT_OFF
+  help
+    NEMU_NET overrides this default for one run. An empty value or off
+    reports no device. Loopback returns each frame to the guest. Slirp
+    requires libslirp 4.7 or later. TAP needs a persistent Linux TAP port.
+
+config NET_DEFAULT_OFF
+  bool "Off"
+config NET_DEFAULT_LOOPBACK
+  bool "Loopback"
+config NET_DEFAULT_SLIRP
+  bool "User-mode IPv4 gateway (slirp)"
+config NET_DEFAULT_TAP
+  bool "Linux TAP"
+endchoice
+
+config NET_DEFAULT
+  string
+  default "loopback" if NET_DEFAULT_LOOPBACK
+  default "slirp" if NET_DEFAULT_SLIRP
+  default "tap" if NET_DEFAULT_TAP
+  default "off"
+
+if NET_DEFAULT_TAP
+config NET_TAP
+  string "TAP interface name"
+  default "nemu0"
+  help
+    Choose an existing, active TAP interface. NEMU_TAP overrides the name.
+    Set up the bridge and interface before starting NEMU.
+
+config NET_MAC
+  string "Guest MAC address (empty for random)"
+  default ""
+  help
+    Use a unique unicast address such as 02:00:00:00:00:01 to retain a
+    DHCP identity. An empty setting generates a locally administered
+    address at each boot. NEMU_NET_MAC overrides the configured address.
+endif # NET_DEFAULT_TAP
+endif # HAS_NET
+
+# Old generated configurations lack HAS_NET. Only an explicit opt-out
+# should remove their existing support for NEMU_NET at launch.
+config NET_PROBE_ONLY
+  bool
+  default y if !HAS_NET
 
 menuconfig HAS_DISK
   bool "Enable disk"

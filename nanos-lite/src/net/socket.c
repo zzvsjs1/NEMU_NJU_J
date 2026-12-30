@@ -24,8 +24,14 @@ struct NetSocket
             uint8_t bytes[TCP_WND];
             size_t head;
             size_t used;
+
+            /* Only a completed connection awaiting accept has a listener.
+             * It can already receive data, FIN or a reset in this state. */
+            NetSocket *listener;
+            NetSocket *next;
         } stream;
 
+        NetSocket *pending;
         struct pbuf *datagram;
     };
 
@@ -43,6 +49,24 @@ struct NetSocket
  */
 static NetSocket sockets[NANOS_MAX_SOCKETS];
 
+static NetSocket *free_socket(void)
+{
+    for (size_t i = 0; i < LENGTH(sockets); ++i)
+    {
+        if (!sockets[i].type)
+        {
+            return &sockets[i];
+        }
+    }
+
+    return NULL;
+}
+
+static bool is_listener(const NetSocket *socket)
+{
+    return socket->type == NANOS_SOCK_STREAM && socket->tcp && socket->tcp->state == LISTEN;
+}
+
 static bool tcp_writable(const NetSocket *socket)
 {
     /* A sequence of small writes can exhaust the pbuf queue before the
@@ -55,6 +79,11 @@ int net_poll_events(const NetSocket *socket)
     if (socket->type == NANOS_SOCK_DGRAM)
     {
         return (socket->datagram != NULL ? POLLIN : 0) | (net_ready() ? POLLOUT : 0);
+    }
+
+    if (is_listener(socket))
+    {
+        return socket->pending ? POLLIN : 0;
     }
 
     int events = socket->stream.used ? POLLIN : 0;
@@ -112,9 +141,32 @@ static int socket_error(err_t error)
     }
 }
 
+/* The queue contains at most NANOS_MAX_SOCKETS - 1 children. A reset can
+ * remove any one of them before a thread has acquired its descriptor. */
+static void unlink_pending(NetSocket *child)
+{
+    NetSocket **link = &child->stream.listener->pending;
+    while (*link != child)
+    {
+        link = &(*link)->stream.next;
+    }
+
+    *link = child->stream.next;
+    child->stream.listener = NULL;
+    child->stream.next = NULL;
+}
+
 static void tcp_failure(void *arg, err_t error)
 {
     NetSocket *socket = arg;
+
+    if (socket->stream.listener)
+    {
+        /* lwIP releases backlog credit when purging the failed PCB. */
+        unlink_pending(socket);
+        memset(socket, 0, sizeof(*socket));
+        return;
+    }
 
     /* lwIP has already freed the PCB. Queued bytes remain readable before the error is reported. */
     socket->tcp = NULL;
@@ -195,6 +247,50 @@ static void udp_receive(void *arg, struct udp_pcb *pcb, struct pbuf *packet, con
     }
 }
 
+static void attach_stream(NetSocket *socket, struct tcp_pcb *pcb)
+{
+    socket->tcp = pcb;
+    socket->type = NANOS_SOCK_STREAM;
+    tcp_arg(pcb, socket);
+    tcp_err(pcb, tcp_failure);
+    tcp_recv(pcb, tcp_receive);
+    tcp_sent(pcb, tcp_acknowledged);
+}
+
+static err_t queue_connection(void *arg, struct tcp_pcb *pcb, err_t error)
+{
+    NetSocket *listener = arg;
+    if (error != ERR_OK)
+    {
+        /* lwIP also calls the listener with a null PCB on memory pressure. */
+        return error;
+    }
+
+    NetSocket *child = free_socket();
+    if (!child)
+    {
+        /* Returning an error lets lwIP abort this connection itself. */
+        return ERR_MEM;
+    }
+
+    /* Install callbacks before returning to lwIP. The final handshake
+     * packet may already carry application data. Keep the backlog charge
+     * until a user thread accepts the child or the connection is dropped. */
+    attach_stream(child, pcb);
+    child->connected = true;
+    child->stream.listener = listener;
+    tcp_backlog_delayed(pcb);
+
+    NetSocket **tail = &listener->pending;
+    while (*tail)
+    {
+        tail = &(*tail)->stream.next;
+    }
+
+    *tail = child;
+    return ERR_OK;
+}
+
 int net_socket(int domain, int type, int protocol, NetSocket **out)
 {
     if (domain != NANOS_AF_INET)
@@ -215,47 +311,143 @@ int net_socket(int domain, int type, int protocol, NetSocket **out)
         return -ENETDOWN;
     }
 
-    for (size_t i = 0; i < LENGTH(sockets); ++i)
+    NetSocket *socket = free_socket();
+    if (!socket)
     {
-        NetSocket *socket = &sockets[i];
+        return -ENOBUFS;
+    }
 
-        if (socket->type)
+    if (tcp)
+    {
+        struct tcp_pcb *pcb = tcp_new();
+        if (!pcb)
         {
-            continue;
+            return -ENOBUFS;
         }
 
-        if (tcp)
+        attach_stream(socket, pcb);
+    }
+    else
+    {
+        socket->udp = udp_new();
+        if (!socket->udp)
         {
-            socket->tcp = tcp_new();
-
-            if (!socket->tcp)
-            {
-                return -ENOBUFS;
-            }
-
-            tcp_arg(socket->tcp, socket);
-            tcp_err(socket->tcp, tcp_failure);
-            tcp_recv(socket->tcp, tcp_receive);
-            tcp_sent(socket->tcp, tcp_acknowledged);
-        }
-        else
-        {
-            socket->udp = udp_new();
-
-            if (!socket->udp)
-            {
-                return -ENOBUFS;
-            }
-
-            udp_recv(socket->udp, udp_receive, socket);
+            return -ENOBUFS;
         }
 
         socket->type = type;
-        *out = socket;
+        udp_recv(socket->udp, udp_receive, socket);
+    }
+
+    *out = socket;
+    return 0;
+}
+
+int net_bind(NetSocket *socket, const NanosSockAddr4 *address)
+{
+    if (address->family != NANOS_AF_INET)
+    {
+        return -EAFNOSUPPORT;
+    }
+
+    if (socket->error)
+    {
+        return socket->error;
+    }
+
+    const bool tcp = socket->type == NANOS_SOCK_STREAM;
+    if (tcp ? socket->tcp->local_port : socket->udp->local_port)
+    {
+        return -EINVAL;
+    }
+
+    /* Wildcard listeners can start before DHCP. The raw API also permits
+     * binding arbitrary IPv4 addresses, so check explicit ones here. */
+    if (address->address && (!net_ready() || address->address != ip4_addr_get_u32(netif_ip4_addr(netif_default))))
+    {
+        return -EADDRNOTAVAIL;
+    }
+
+    ip_addr_t ip;
+    ip4_addr_set_u32(&ip, address->address);
+    const u16_t port = lwip_ntohs(address->port);
+    return socket_error(tcp ? tcp_bind(socket->tcp, &ip, port) : udp_bind(socket->udp, &ip, port));
+}
+
+int net_listen(NetSocket *socket, int backlog)
+{
+    if (socket->type != NANOS_SOCK_STREAM)
+    {
+        return -EOPNOTSUPP;
+    }
+
+    if (socket->error)
+    {
+        return socket->error;
+    }
+
+    const u8_t limit = LWIP_MIN(LWIP_MAX(backlog, 1), NANOS_MAX_SOCKETS - 1);
+    if (is_listener(socket))
+    {
+        tcp_backlog_set(socket->tcp, limit);
         return 0;
     }
 
-    return -ENOBUFS;
+    if (socket->connected || socket->connecting)
+    {
+        return -EINVAL;
+    }
+
+    if (!socket->tcp->local_port)
+    {
+        const err_t result = tcp_bind(socket->tcp, IP_ADDR_ANY, 0);
+        if (result != ERR_OK)
+        {
+            return socket_error(result);
+        }
+    }
+
+    /* Successful conversion frees the original PCB. A listening PCB has
+     * no stream callbacks and keeps only the original callback argument. */
+    err_t error;
+    struct tcp_pcb *listener = tcp_listen_with_backlog_and_err(socket->tcp, limit, &error);
+    if (!listener)
+    {
+        return socket_error(error);
+    }
+
+    socket->tcp = listener;
+    socket->pending = NULL;
+    tcp_accept(listener, queue_connection);
+    return 0;
+}
+
+int net_accept(NetSocket *listener, NanosSockAddr4 *peer, NetSocket **out)
+{
+    if (!is_listener(listener))
+    {
+        return listener->type == NANOS_SOCK_STREAM ? -EINVAL : -EOPNOTSUPP;
+    }
+
+    NetSocket *child = listener->pending;
+    if (!child)
+    {
+        return -EAGAIN;
+    }
+
+    unlink_pending(child);
+    tcp_backlog_accepted(child->tcp);
+    if (peer)
+    {
+        *peer = (NanosSockAddr4){
+            .family = NANOS_AF_INET,
+            .port = lwip_htons(child->tcp->remote_port),
+            .address = ip4_addr_get_u32(&child->tcp->remote_ip),
+        };
+    }
+
+    *out = child;
+    return 0;
 }
 
 int net_connect(NetSocket *socket, const NanosSockAddr4 *address)
@@ -265,7 +457,7 @@ int net_connect(NetSocket *socket, const NanosSockAddr4 *address)
         return -EAFNOSUPPORT;
     }
 
-    if (!address->port || !address->address)
+    if (!address->port || !address->address || is_listener(socket))
     {
         return -EINVAL;
     }
@@ -286,7 +478,7 @@ int net_connect(NetSocket *socket, const NanosSockAddr4 *address)
 
     if (socket->type == NANOS_SOCK_DGRAM)
     {
-        const bool peer_changed = socket->connected && (socket->udp->remote_port != port || !ip_addr_eq(&socket->udp->remote_ip, &ip));
+        const bool peer_changed = !socket->connected || socket->udp->remote_port != port || !ip_addr_eq(&socket->udp->remote_ip, &ip);
         err_t result = udp_connect(socket->udp, &ip, port);
 
         if (result == ERR_OK)
@@ -416,6 +608,11 @@ intptr_t net_recv(NetSocket *socket, void *data, size_t length)
 {
     const bool tcp = socket->type == NANOS_SOCK_STREAM;
 
+    if (is_listener(socket))
+    {
+        return -ENOTCONN;
+    }
+
     if (tcp && !length)
     {
         return 0;
@@ -465,6 +662,11 @@ intptr_t net_recv(NetSocket *socket, void *data, size_t length)
         return socket->error;
     }
 
+    if (!tcp && socket->udp->local_port)
+    {
+        return -EAGAIN;
+    }
+
     if (!socket->connected && !socket->connecting)
     {
         return -ENOTCONN;
@@ -483,6 +685,22 @@ void net_close(NetSocket *socket)
         {
             pbuf_free(socket->datagram);
         }
+    }
+    else if (is_listener(socket))
+    {
+        /* Children already returned by accept are independently owned.
+         * Abort only queued connections, releasing their backlog credit
+         * before lwIP frees the listening PCB. */
+        while (socket->pending)
+        {
+            NetSocket *child = socket->pending;
+            unlink_pending(child);
+            tcp_err(child->tcp, NULL);
+            tcp_abort(child->tcp);
+            memset(child, 0, sizeof(*child));
+        }
+
+        tcp_close(socket->tcp);
     }
     else if (socket->tcp)
     {

@@ -24,8 +24,10 @@ echo "  ARCH=${ARCH}"
 echo
 echo "Common commands:"
 echo "  cd ${_nemu_env_repo_root}/nanos-lite"
-echo "  make ARCH=${ARCH} update"
-echo "  make ARCH=${ARCH} run"
+echo "  make menuconfig  # optional, saved settings override the environment"
+echo "  make showconfig"
+echo "  make update      # replaces the Navy disk image"
+echo "  make run"
 echo
 echo "Cleanup:"
 echo "  ${_nemu_env_repo_root}/scripts/clean-build.sh"

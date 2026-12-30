@@ -79,14 +79,15 @@ LAN
         ! grep -Fxq 'Network IPv4 192.0.2.15' "$serial" ||
         ! grep -Fq 'Load exec filename = /bin/net-api' "$serial" ||
         ! grep -Fxq 'NAVY UDP PASS' "$serial" || ! grep -Fxq 'NAVY TCP PASS' "$serial" ||
-        ! diff -u <(printf 'DHCP 192.0.2.15 %s\nARP 192.0.2.15 %s\nICMP 192.0.2.15\nUDP 6e6176790075647000\nTCP 6144\nTCP 6144\nTCP 6144\n' \
-                "$NEMU_NET_MAC" "$NEMU_NET_MAC") "$report"; then
+        ! grep -Fxq 'NAVY SERVER PASS' "$serial" ||
+        ! diff -u <(printf '%s\n' "DHCP 192.0.2.15 $NEMU_NET_MAC" "ARP 192.0.2.15 $NEMU_NET_MAC" 'ICMP 192.0.2.15' \
+                'UDP 6e6176790075647000' 'TCP 6144' 'TCP 6144' 'TCP 6144' 'SERVER 18080 W A B') "$report"; then
         printf 'FAIL %s %s TAP verification\n' "$isa" "$engine" >&2
         cat "$serial" "$report" >&2
         exit 1
     fi
 
-    printf 'PASS %s %s tap (DHCP, ARP, inbound ICMP, UDP, TCP)\n' "$isa" "$engine"
+    printf 'PASS %s %s tap (DHCP, ARP, inbound ICMP, UDP, TCP, bind, listen, accept)\n' "$isa" "$engine"
     cat "$report"
     if [[ $engine == jit ]]; then
         grep -oE 'JIT instructions = [0-9]+' "$log"

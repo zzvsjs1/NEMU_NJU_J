@@ -4,7 +4,7 @@ NET_TEST_FLAGS = -std=c++17 -Wall -Wextra -Werror -Wno-unused-parameter $(CXXFLA
 NET_DEVICE = ../../src/device/net.cc
 PKG_CONFIG ?= pkg-config
 
-.PHONY: test test-slirp
+.PHONY: test test-config test-slirp
 test:
 	@set -eu; work=$$(mktemp -d); trap 'rm -rf -- "$$work"' EXIT; \
 	  mkdir "$$work/generated"; touch "$$work/generated/autoconf.h"; \
@@ -26,6 +26,9 @@ test:
 	  fi; \
 	  grep -q 'NEMU_NET=tap.*Linux' "$$work/missing.log" || { cat "$$work/missing.log" >&2; exit 1; }; \
 	  echo "NET DEVICE PASS"
+
+test-config:
+	@bash test_config.sh
 
 # The test supplies the libslirp entry points and drives the real callbacks.
 test-slirp:

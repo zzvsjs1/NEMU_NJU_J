@@ -31,8 +31,12 @@ ifeq ($(CONFIG_DEVICE)$(CONFIG_TARGET_AM),y)
 include $(NEMU_HOME)/scripts/synth.mk
 endif
 
-ifeq ($(CONFIG_DEVICE)$(CONFIG_TARGET_NATIVE_ELF),yy)
+ifeq ($(CONFIG_DEVICE)$(CONFIG_TARGET_NATIVE_ELF)$(CONFIG_NET_PROBE_ONLY),yy)
+# Selecting a new configuration must work even when the previous one
+# requested a gateway library that is no longer installed.
+ifneq ($(filter-out menuconfig syncconfig %defconfig,$(or $(MAKECMDGOALS),app)),)
 include $(NEMU_HOME)/scripts/net.mk
+endif
 endif
 
 COMPILE_COMMANDS_SCRIPT ?= $(abspath $(NEMU_HOME)/../scripts/update_compile_commands.py)

@@ -7,7 +7,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#ifdef NET_THREAD_TEST
+#if defined(NET_THREAD_TEST) || defined(NET_SERVER_TEST)
 #include "thread_test.h"
 #endif
 
@@ -105,6 +105,11 @@ int main(int argc, char **argv)
     }
 
     printf("NAVY TCP PASS\n");
+
+#ifdef NET_SERVER_TEST
+    test_thread_server(&peer);
+    puts("NAVY SERVER PASS");
+#endif
 
 #ifdef NET_THREAD_TEST
     test_socket_cancel(&peer);

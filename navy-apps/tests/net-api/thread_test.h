@@ -27,6 +27,7 @@ extern "C"
     void test_thread_udp(const struct sockaddr_in *peer);
     void test_thread_tcp(const struct sockaddr_in *peer);
     void test_thread_dns(const struct sockaddr_in *peer);
+    void test_thread_server(const struct sockaddr_in *peer);
 
 #ifdef __cplusplus
 }

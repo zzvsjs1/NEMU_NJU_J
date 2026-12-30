@@ -74,7 +74,7 @@ static int resolve_user_ipv4(uintptr_t name, size_t length, uintptr_t destinatio
     return result;
 }
 
-static int connect_user_socket(int fd, uintptr_t peer, size_t length)
+static int socket_address_call(uintptr_t operation, int fd, uintptr_t source, size_t length)
 {
     NanosSockAddr4 address;
 
@@ -83,14 +83,57 @@ static int connect_user_socket(int fd, uintptr_t peer, size_t length)
         return -NANOS_EINVAL;
     }
 
-    if (!user_buffer_valid(peer, sizeof(address), MMAP_READ))
+    if (!user_buffer_valid(source, sizeof(address), MMAP_READ))
     {
         return -NANOS_EFAULT;
     }
 
     // The caller's byte buffer need not have native struct alignment.
-    memcpy(&address, (const void *)peer, sizeof(address));
-    return fs_connect(fd, &address, sizeof(address));
+    memcpy(&address, (const void *)source, sizeof(address));
+    return operation == SYS_bind ? fs_bind(fd, &address, sizeof(address)) : fs_connect(fd, &address, sizeof(address));
+}
+
+static int accept_user_socket(int fd, uintptr_t peer, uintptr_t length)
+{
+    NanosSockAddr4 address = {0};
+
+    // A caller that declines the peer address need not supply a length.
+    if (!peer)
+    {
+        return fs_accept(fd, &address);
+    }
+
+    /* Validate both outputs on every retry, before consuming the connection.
+     * Another thread can change the capacity or unmap either buffer while
+     * this thread waits. The length slot may be unaligned on a raw trap. */
+    uint32_t capacity;
+    if (!user_buffer_valid(length, sizeof(capacity), MMAP_READ | MMAP_WRITE))
+    {
+        return -NANOS_EFAULT;
+    }
+
+    memcpy(&capacity, (const void *)length, sizeof(capacity));
+    const uint32_t actual = sizeof(address);
+    const size_t copied = capacity < actual ? capacity : actual;
+    if (!user_buffer_valid(peer, copied, MMAP_WRITE))
+    {
+        return -NANOS_EFAULT;
+    }
+
+    const int accepted = fs_accept(fd, &address);
+    if (accepted < 0)
+    {
+        return accepted;
+    }
+
+    if (copied != 0)
+    {
+        memcpy((void *)peer, &address, copied);
+    }
+
+    // Even a truncated result reports the full size of the peer address.
+    memcpy((void *)length, &actual, sizeof(actual));
+    return accepted;
 }
 
 static intptr_t network_call(uintptr_t operation, uintptr_t arg1, uintptr_t arg2, uintptr_t arg3)
@@ -119,9 +162,19 @@ static intptr_t network_call(uintptr_t operation, uintptr_t arg1, uintptr_t arg2
         return error;
     }
 
-    if (operation == SYS_connect)
+    if (operation == SYS_connect || operation == SYS_bind)
     {
-        return connect_user_socket(fd, arg2, arg3);
+        return socket_address_call(operation, fd, arg2, arg3);
+    }
+
+    if (operation == SYS_listen)
+    {
+        return fs_listen(fd, (int)arg2);
+    }
+
+    if (operation == SYS_accept)
+    {
+        return accept_user_socket(fd, arg2, arg3);
     }
 
     const bool sending = operation == SYS_send;
@@ -141,7 +194,7 @@ static bool network_should_retry(uintptr_t operation, uintptr_t arg1, intptr_t r
         return false;
     }
 
-    if (current == NULL || operation == SYS_socket)
+    if (current == NULL || operation == SYS_socket || operation == SYS_bind || operation == SYS_listen)
     {
         return false;
     }
@@ -385,6 +438,7 @@ static bool cancellation_point(uintptr_t operation)
     case SYS_poll:
     case SYS_nanosleep:
     case SYS_thread_join:
+    case SYS_accept:
     case SYS_connect:
     case SYS_send:
     case SYS_recv:
@@ -452,6 +506,12 @@ static const char *syscall_name(uintptr_t num)
         return "write";
     case SYS_socket:
         return "socket";
+    case SYS_bind:
+        return "bind";
+    case SYS_listen:
+        return "listen";
+    case SYS_accept:
+        return "accept";
     case SYS_connect:
         return "connect";
     case SYS_send:
@@ -714,6 +774,9 @@ void do_syscall(Context *c, uintptr_t restart_pc)
     }
 
     case SYS_socket:
+    case SYS_bind:
+    case SYS_listen:
+    case SYS_accept:
     case SYS_connect:
     case SYS_send:
     case SYS_recv:
@@ -724,7 +787,8 @@ void do_syscall(Context *c, uintptr_t restart_pc)
 
         if (network_should_retry(operation, arg1, result))
         {
-            if (current_thread->net_deadline_us == 0)
+            // An idle listener may wait indefinitely for its next client.
+            if (operation != SYS_accept && current_thread->net_deadline_us == 0)
             {
                 current_thread->net_deadline_us = monotonic_us() + NANOS_NET_TIMEOUT_US;
             }
@@ -735,7 +799,7 @@ void do_syscall(Context *c, uintptr_t restart_pc)
             }
             else
             {
-                int events = operation == SYS_recv ? POLLIN : POLLOUT;
+                int events = (operation == SYS_recv || operation == SYS_accept) ? POLLIN : POLLOUT;
                 wait_for_io((int)arg1, events, 1, current_thread->net_deadline_us);
             }
 

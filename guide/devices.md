@@ -247,14 +247,25 @@ NEMU_SDCARD="$HOME/nemu-card.img" NEMU_SDCARD_MODE=rw \
 
 Native NEMU builds with `CONFIG_DEVICE` expose a raw Ethernet interface to AM.
 The controller uses the same MMIO page at `0xa0001000` on x86, MIPS32,
-RV32, RV32E and RV64. Set `NEMU_NET` when starting NEMU.
+RV32, RV32E and RV64. Run `make -C nemu menuconfig` from the repository root
+and open **Devices → Enable Ethernet controller**. The controller is built by
+default with **Default Ethernet backend** set to **Off**. Disabling the
+controller omits the host backends and always reports an absent device.
+With the controller enabled, `NEMU_NET` overrides the configured default
+for one launch. Leave the variable unset to use the menu selection.
 
 | Setting | Behaviour |
 | --- | --- |
-| Unset, empty or `off` | The controller reports no device. |
+| Empty or `off` | The controller reports no device. |
 | `loopback` | Each frame returns unchanged. Read it before sending another. |
 | `slirp` | A user-mode IPv4 gateway handles frames. No TAP interface is needed. |
 | `tap` | A Linux TAP carries Ethernet frames. The guest has its own MAC and can obtain a LAN DHCP lease. |
+
+Selecting **Linux TAP** also exposes the interface name (default `nemu0`)
+and guest MAC (empty generates a fresh address at boot). `NEMU_TAP` and
+`NEMU_NET_MAC` override these settings. Supply the interface name when
+switching to TAP from another default. Build Nanos-lite with `NANOS_NET=1`
+to enable lwIP separately.
 
 The build uses `pkg-config` to detect libslirp 4.7 or later. On Ubuntu, install
 `pkg-config` and `libslirp-dev` and rebuild NEMU. Pass `NEMU_SLIRP=1` to Make
@@ -316,7 +327,7 @@ your ordinary user and reserve the example MAC for just one guest.
 ```bash
 NEMU_NET=tap NEMU_TAP=nemu0 NEMU_NET_MAC=02:4e:45:4d:55:01 \
     NEMU_DISK_SNAPSHOT="$PWD/build/ramdisk.img" NEMU_SDCARD= \
-    SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./nemu -b kernel.bin
+    SDL_VIDEODRIVER=dummy ./nemu -b kernel.bin
 ```
 
 Use one persistent TAP and a unique unicast MAC per guest. Omitting
@@ -337,13 +348,17 @@ temporary bridge and put the peer in its own network namespace. DHCP traffic
 stays on the test segment.
 
 ```bash
-make -C nemu/tests/net test-tap
+make -C nemu/tests/net test-config test-tap
 bash tools/test-nemu-tap.sh
 bash tools/check-net-tap.sh all
 ```
 
 The [end-to-end test](../tools/check-net-tap.sh) disables libslirp and checks
-DHCP, ARP, a ping initiated by the peer, a Navy UDP echo and three TCP streams.
+DHCP, ARP, a ping initiated by the peer, a Navy UDP echo and three outbound TCP
+streams. The [Navy server test](../navy-apps/tests/net-api/thread_server.cpp)
+then binds UDP and TCP ports and accepts inbound connections. It checks
+blocking and non-blocking calls, cancellation, queue order and the lifetime
+of accepted connections after the listener closes.
 The address `192.0.2.15` belongs to the isolated test segment only.
 
 ### Verifying the network without starting an application
@@ -403,8 +418,8 @@ JIT runs must also report a positive machine-wide JIT instruction count.
   times out after ten seconds and the second receives its reply. Normal exit
   must produce one `HIT GOOD TRAP`.
 
-See [Nanos-lite networking](../nanos-lite/README.md#ipv4-client-networking)
-for the optional lwIP dependency and Navy's C and C++23 client interfaces.
+See [Nanos-lite networking](../nanos-lite/README.md#ipv4-networking)
+for the optional lwIP dependency and Navy's C and C++23 socket interfaces.
 `bash tools/prepare-net-client.sh riscv64` builds the emulator, kernel and
 private client disk without starting the guest. This standalone package
 uses DHCP for DNS and runs only the sequential client. All three RISC-V targets use
@@ -436,8 +451,11 @@ the guest addresses. On x86, some devices use port I/O instead.
 ## Checks
 
 Run from the repository root. SDL's dummy drivers avoid opening a window or speakers on the host.
-In NEMU, `CONFIG_VGA_SHOW_SCREEN` controls the window and `CONFIG_AUDIO_DUMMY` discards queued audio.
-For interactive use, enable the window and disable dummy audio.
+In NEMU, `CONFIG_VGA_SHOW_SCREEN` controls the window. Ordinary builds and
+standalone network packages default to SDL audio output. **Devices → Enable
+audio → Use dummy audio backend** is off by default. Headless test presets
+can explicitly enable it to discard samples. For playback, also ensure
+`SDL_AUDIODRIVER` is not set to `dummy`.
 
 ```bash
 source scripts/setup-env.sh

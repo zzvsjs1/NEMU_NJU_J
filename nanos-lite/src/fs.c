@@ -1112,7 +1112,7 @@ int fs_check_socket(int fd)
     return open->kind == OPEN_SOCKET ? 0 : -ENOTSOCK;
 }
 
-int fs_connect(int fd, const NanosSockAddr4 *address, size_t length)
+static int check_socket_address(int fd, const NanosSockAddr4 *address, size_t length)
 {
     const int error = fs_check_socket(fd);
 
@@ -1126,12 +1126,51 @@ int fs_connect(int fd, const NanosSockAddr4 *address, size_t length)
         return -FS_EINVAL;
     }
 
-    if (address == NULL)
+    return address == NULL ? -FS_EFAULT : 0;
+}
+
+int fs_connect(int fd, const NanosSockAddr4 *address, size_t length)
+{
+    const int error = check_socket_address(fd, address, length);
+    return error < 0 ? error : net_connect(open_file(fd)->socket, address);
+}
+
+int fs_bind(int fd, const NanosSockAddr4 *address, size_t length)
+{
+    const int error = check_socket_address(fd, address, length);
+    return error < 0 ? error : net_bind(open_file(fd)->socket, address);
+}
+
+int fs_listen(int fd, int backlog)
+{
+    const int error = fs_check_socket(fd);
+    return error < 0 ? error : net_listen(open_file(fd)->socket, backlog);
+}
+
+int fs_accept(int fd, NanosSockAddr4 *peer)
+{
+    const int error = fs_check_socket(fd);
+    if (error < 0)
     {
-        return -FS_EFAULT;
+        return error;
     }
 
-    return net_connect(open_file(fd)->socket, address);
+    /* Reserve a fresh open description before consuming the queue head.
+     * EMFILE and ENFILE must leave the pending connection available. */
+    const int client = allocate_fd(OPEN_SOCKET, FS_O_RDWR);
+    if (client < 0)
+    {
+        return client;
+    }
+
+    const int result = net_accept(open_file(fd)->socket, peer, &open_file(client)->socket);
+    if (result < 0)
+    {
+        fs_close(client);
+        return result;
+    }
+
+    return client;
 }
 
 intptr_t fs_send(int fd, const void *buffer, size_t length)
