@@ -45,6 +45,14 @@ Both profiles use libgcc built for the requested ISA and ABI. Plain
 32-bit AM kernels use a separate freestanding libgcc without A or TLS.
 The x86 and MIPS32 Navy guest ports remain future work.
 
+Navy compiles RISC-V applications and libraries with separate sections for
+functions and data. The linker loads the entire libos archive before Newlib
+to resolve platform overrides, then `--gc-sections` removes unreferenced
+sections from the executable. A single-threaded application can use Newlib's
+locks without carrying `pthread_create`. To compare loadable sizes, sum
+`FileSiz` for the `LOAD` segments in `readelf -lW` output. The ELF file can
+also contain substantial debug information, especially in the C++ profile.
+
 ## Checks
 
 ```bash

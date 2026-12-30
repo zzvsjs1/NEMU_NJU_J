@@ -86,7 +86,15 @@ build_programme() {
     readelf -lW "$binary" > "$isa-$test.phdr"
     grep -qE '^ +TLS +' "$isa-$test.phdr"
 
-    if [[ $test == thread-test ]]; then
+    if [[ $test == single-test ]]; then
+        # Libos is linked whole to override Newlib's fallbacks. The single-thread
+        # control still needs libc locks, but never creates a worker.
+        readelf -sW "$binary" > "$isa-$test.symbols"
+        if grep -Eq '[[:space:]]pthread_create$' "$isa-$test.symbols"; then
+            printf 'Unused pthread_create retained in %s\n' "$binary" >&2
+            return 1
+        fi
+    elif [[ $test == thread-test ]]; then
         check_thread_tls
     elif [[ $test == cpp-thread-test ]]; then
         python3 tools/check-navy-cxx-elf.py --pthread "$binary"
