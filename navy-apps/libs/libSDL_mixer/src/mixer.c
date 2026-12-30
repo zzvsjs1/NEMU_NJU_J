@@ -47,8 +47,11 @@ typedef struct
 } MixerChannel;
 
 static SDL_AudioSpec device;
-static int audio_opened = 0;
 static int device_bytes_per_sample = 0;
+
+/* The worker needs the audio lock to exit. Reserve the device while the
+ * closing thread drops that lock to join it. */
+static enum { MIXER_CLOSED, MIXER_OPEN, MIXER_CLOSING } mixer_state;
 
 static MixerChannel *mix_channels = NULL;
 static int mix_channel_count = 0;
@@ -59,8 +62,6 @@ static int music_volume = MIX_MAX_VOLUME;
 static void (*music_hook)(void *, Uint8 *, int) = NULL;
 static void *music_hook_userdata = NULL;
 static void (*music_finished_hook)(void) = NULL;
-
-static char mixer_error[128] = "";
 
 /*
  * Expose a modern-enough SDL_mixer 1.2 version to callers that gate old bug
@@ -73,10 +74,7 @@ static const SDL_version linked_version = {1, 2, 15};
 
 static void set_error(const char *message)
 {
-    if (message == NULL)
-        message = "";
-    strncpy(mixer_error, message, sizeof(mixer_error) - 1);
-    mixer_error[sizeof(mixer_error) - 1] = '\0';
+    SDL_SetError("%s", message);
 }
 
 static int clamp_volume(int volume)
@@ -466,23 +464,29 @@ static void mix_channel_frame(int channel, uint8_t *frame)
     slot->frame_pos += advance_source_frame(&slot->rate_accum, chunk->frequency);
 }
 
+static int playing_channels(void)
+{
+    int playing = 0;
+    for (int i = 0; i < mix_channel_count; ++i)
+    {
+        if (mix_channels[i].playing && !mix_channels[i].paused)
+            ++playing;
+    }
+
+    return playing;
+}
+
 static void mixer_callback(void *userdata, uint8_t *stream, int len)
 {
     (void)userdata;
 
-    int frame_bytes = device.channels * device_bytes_per_sample;
-
-    if (!audio_opened || frame_bytes <= 0)
-    {
-        memset(stream, 0, len);
-        return;
-    }
-
-    /*
-     * Start from the correct silence value for the device format.  Every active
-     * music stream and chunk then adds into this buffer with saturation.
-     */
+    /* A last callback can acquire the lock just before shutdown. Return
+     * silence in the active format without touching the departing hooks. */
     memset(stream, device.format == AUDIO_U8 ? 128 : 0, len);
+
+    const int frame_bytes = device.channels * device_bytes_per_sample;
+    if (mixer_state != MIXER_OPEN || frame_bytes <= 0)
+        return;
 
     /* Select the music source once per block. Effects mix on top of either
      * source, even if a completion callback changes the hook mid-block. */
@@ -491,6 +495,14 @@ static void mixer_callback(void *userdata, uint8_t *stream, int len)
     if (!use_builtin_music)
     {
         music_hook(music_hook_userdata, stream, len);
+    }
+
+    /* Games can reserve dozens of channels before loading any samples.
+     * Check once after the hook, which can itself start an effect. With
+     * no active source there are no cursors or end callbacks to advance. */
+    if ((!use_builtin_music || !current_music || !current_music->playing) && !playing_channels())
+    {
+        return;
     }
 
     int frames = len / frame_bytes;
@@ -981,88 +993,111 @@ int Mix_OpenAudioWithQueueTarget(int frequency, uint16_t format, int channels, i
         return -1;
     }
 
-    if (audio_opened)
+    SDL_LockAudio();
+    if (mixer_state == MIXER_OPEN)
     {
+        SDL_UnlockAudio();
         return 0;
     }
 
-    memset(&device, 0, sizeof(device));
-    device.freq = frequency;
-    device.format = format;
-    device.channels = (uint8_t)channels;
-    device.samples = (uint16_t)chunksize;
-    device.callback = mixer_callback;
-
-    SDL_AudioSpec obtained;
-    memset(&obtained, 0, sizeof(obtained));
-
-    if (SDL_OpenAudio(&device, &obtained) != 0)
+    if (mixer_state == MIXER_CLOSING)
     {
+        SDL_UnlockAudio();
+        set_error("Audio device is closing");
+        return -1;
+    }
+
+    /* Allocate before starting the worker so an allocation failure never
+     * requires joining it while the caller holds the audio lock. */
+    const int need_channels = mix_channel_count == 0;
+    if (need_channels && allocate_channels_locked(DEFAULT_CHANNELS) < 0)
+    {
+        SDL_UnlockAudio();
+        return -1;
+    }
+
+    /* miniSDL preserves the requested callback format and converts only
+     * when it writes to the device. */
+    SDL_AudioSpec requested = {
+        .freq = frequency,
+        .format = format,
+        .channels = (uint8_t)channels,
+        .samples = (uint16_t)chunksize,
+        .callback = mixer_callback,
+    };
+
+    if (SDL_OpenAudio(&requested, NULL) != 0)
+    {
+        if (need_channels)
+            allocate_channels_locked(0);
+
+        SDL_UnlockAudio();
         set_error("SDL_OpenAudio failed");
-        memset(&device, 0, sizeof(device));
         return -1;
     }
 
-    device = obtained;
-    device.callback = mixer_callback;
-    device_bytes_per_sample = bytes_per_sample(device.format);
-
-    if (device_bytes_per_sample == 0 || device.channels < 1 || device.channels > MAX_OUTPUT_CHANNELS)
-    {
-        SDL_CloseAudio();
-        memset(&device, 0, sizeof(device));
-        set_error("SDL returned unsupported audio format");
-        return -1;
-    }
-
-    device.size = device.samples * device.channels * device_bytes_per_sample;
-    audio_opened = 1;
-
-    if (mix_channel_count == 0 && allocate_channels_locked(DEFAULT_CHANNELS) < 0)
-    {
-        SDL_CloseAudio();
-        audio_opened = 0;
-        memset(&device, 0, sizeof(device));
-        return -1;
-    }
-
+    device = requested;
+    device_bytes_per_sample = bps;
+    mixer_state = MIXER_OPEN;
     SDL_SetAudioQueueTarget(blocks);
     SDL_PauseAudio(0);
+    SDL_UnlockAudio();
+
     return 0;
 }
 
 void Mix_CloseAudio()
 {
-    if (!audio_opened)
-        return;
-
     SDL_LockAudio();
+    if (mixer_state != MIXER_OPEN)
+    {
+        SDL_UnlockAudio();
+        return;
+    }
+
+    mixer_state = MIXER_CLOSING;
+    SDL_UnlockAudio();
+
+    /* A callback or a caller already holding the audio lock cannot join
+     * the worker. Keep every hook and playback cursor intact on failure. */
+    const int result = SDL_ShutdownAudio();
+    SDL_LockAudio();
+    if (result < 0)
+    {
+        mixer_state = MIXER_OPEN;
+        SDL_UnlockAudio();
+        return;
+    }
+
     music_hook = NULL;
     music_hook_userdata = NULL;
 
     finish_music(0);
     stop_all_channels(0);
-    SDL_UnlockAudio();
 
-    SDL_CloseAudio();
-    audio_opened = 0;
+    mixer_state = MIXER_CLOSED;
     device_bytes_per_sample = 0;
     memset(&device, 0, sizeof(device));
 
     free(mix_channels);
     mix_channels = NULL;
     mix_channel_count = 0;
+    SDL_UnlockAudio();
 }
 
 char *Mix_GetError()
 {
-    return mixer_error;
+    return SDL_GetError();
 }
 
 int Mix_QuerySpec(int *frequency, uint16_t *format, int *channels)
 {
-    if (!audio_opened)
+    SDL_LockAudio();
+    if (mixer_state != MIXER_OPEN)
+    {
+        SDL_UnlockAudio();
         return 0;
+    }
 
     if (frequency != NULL)
         *frequency = device.freq;
@@ -1072,6 +1107,8 @@ int Mix_QuerySpec(int *frequency, uint16_t *format, int *channels)
 
     if (channels != NULL)
         *channels = device.channels;
+
+    SDL_UnlockAudio();
     return 1;
 }
 
@@ -1201,21 +1238,14 @@ int Mix_Playing(int channel)
     /*
      * SDL_mixer reports active, unpaused channels.  The -1 query is a count across
      * all channels, while a concrete channel returns a boolean-like 0/1 value.
-     * Keep the check under the audio lock so a cooperative audio pump cannot finish
-     * a channel while the caller is inspecting mixer state.
+     * Keep the check under the audio lock so the callback cannot finish a channel
+     * while the caller is inspecting mixer state.
      */
     SDL_LockAudio();
 
     if (channel == -1)
     {
-        int playing = 0;
-
-        for (int i = 0; i < mix_channel_count; i++)
-        {
-            if (mix_channels[i].playing && !mix_channels[i].paused)
-                playing++;
-        }
-
+        const int playing = playing_channels();
         SDL_UnlockAudio();
         return playing;
     }
@@ -1325,12 +1355,13 @@ int Mix_PlayChannel(int channel, Mix_Chunk *chunk, int loops)
         return -1;
     }
 
-    if (mix_channel_count == 0 && Mix_AllocateChannels(DEFAULT_CHANNELS) < 0)
+    SDL_LockAudio();
+    if (mix_channel_count == 0 && allocate_channels_locked(DEFAULT_CHANNELS) < 0)
     {
+        SDL_UnlockAudio();
         return -1;
     }
 
-    SDL_LockAudio();
     /*
      * Do this inside the lock because the audio callback may read the chunk format
      * immediately after the channel starts.  Normalising before publication avoids
@@ -1402,7 +1433,9 @@ void Mix_Pause(int channel)
 
 void Mix_ChannelFinished(void (*channel_finished)(int channel))
 {
+    SDL_LockAudio();
     channel_finished_hook = channel_finished;
+    SDL_UnlockAudio();
 }
 
 // Music
@@ -1559,10 +1592,15 @@ void Mix_HookMusic(void (*mix_func)(void *, Uint8 *, int), void *userdata)
 
 void Mix_HookMusicFinished(void (*music_finished)())
 {
+    SDL_LockAudio();
     music_finished_hook = music_finished;
+    SDL_UnlockAudio();
 }
 
 int Mix_PlayingMusic()
 {
-    return current_music != NULL && current_music->playing;
+    SDL_LockAudio();
+    const int playing = current_music != NULL && current_music->playing;
+    SDL_UnlockAudio();
+    return playing;
 }

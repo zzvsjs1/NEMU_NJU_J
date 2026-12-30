@@ -20,6 +20,8 @@ enum
 void net_init(void);
 void net_poll(void);
 bool net_ready(void);
+int net_poll_events(const NetSocket *socket);
+bool net_lookup_ready(const NetLookup *lookup);
 
 /*
  * Operations return a non-negative result or a negated Navy errno. Retry

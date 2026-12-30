@@ -1,6 +1,17 @@
 #include <am.h>
 #include <riscv/riscv.h>
 #include <klib.h>
+#include <stddef.h>
+
+/* Both fork and a fresh pthread return through trap.S with this frame.
+ * RV32E saves half the register file but uses the same trailing fields. */
+_Static_assert(offsetof(Context, gpr) == 0, "RISC-V GPRs must start the frame");
+_Static_assert(offsetof(Context, mcause) == NR_REGS * sizeof(uintptr_t), "OFFSET_CAUSE mismatch");
+_Static_assert(offsetof(Context, mstatus) == (NR_REGS + 1) * sizeof(uintptr_t), "OFFSET_STATUS mismatch");
+_Static_assert(offsetof(Context, mepc) == (NR_REGS + 2) * sizeof(uintptr_t), "OFFSET_EPC mismatch");
+_Static_assert(offsetof(Context, ksp) == (NR_REGS + 4) * sizeof(uintptr_t), "OFFSET_KSP mismatch");
+_Static_assert(offsetof(Context, np) == (NR_REGS + 5) * sizeof(uintptr_t), "OFFSET_NP mismatch");
+_Static_assert(sizeof(Context) == (NR_REGS + 8) * sizeof(uintptr_t), "CONTEXT_SIZE mismatch");
 
 static Context *(*user_handler)(Event, Context *) = NULL;
 
@@ -51,6 +62,7 @@ Context *__am_irq_handle(Context *c)
              * their syscall number in the same ABI register for the OS handler.
              */
             ev.event = (c->GPR1 == (uintptr_t)-1) ? EVENT_YIELD : EVENT_SYSCALL;
+            ev.ref = c->mepc;
             c->mepc += sizeof(uint32_t);
         }
 
@@ -93,6 +105,22 @@ Context *kcontext(Area kstack, void (*entry)(void *), void *arg)
     c->gpr[1] = 0;
 
     return c;
+}
+
+void ucontext_thread(Context *ctx, const Context *parent, uintptr_t top, uintptr_t arg)
+{
+    ctx->GPRSP = top & ~(uintptr_t)15;
+    ctx->GPR2 = arg;
+
+    /* A worker enters C without crt0. Preserve gp for relaxed references
+     * to the same image's small-data section, including C++ runtime code. */
+    ctx->gpr[3] = parent->gpr[3];
+}
+
+void am_switch_tls(Context *ctx, uintptr_t base)
+{
+    /* The trap return already restores tp along with the other GPRs. */
+    ctx->gpr[4] = base;
 }
 
 void yield()

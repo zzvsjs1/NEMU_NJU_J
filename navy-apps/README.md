@@ -28,6 +28,14 @@ defaults to `riscv64-unknown-elf-` for both RV32 and RV64.
 | Build one library | `make -C navy-apps/libs/libbdf ISA=riscv64 archive` |
 | Remove the terminal build | `make -C navy-apps/apps/nterm clean` |
 
+Nanos programs on RV32, RV32E+A and RV64 use the
+[pthread runtime](libs/libos/src/pthread/README.md) by default. A program
+starts with one thread. Existing `NAVY_RUNTIME=legacy` and `pthread` builds
+use the same C libraries. On RV64, `cxx` and `cxx-pthread` select the same
+[C++ sysroot](runtime/cxx/README.md). All use the
+[Nanos-lite scheduler](../nanos-lite/THREADS.md). The x86 and MIPS32 guest
+ports are future work.
+
 ## File system image
 
 `nanos-lite` uses `NANOS_INIT` to select what to install and launch. Follow the
@@ -93,6 +101,11 @@ RV32 和 RV64 默认都使用 [`riscv64-unknown-elf-` 工具链](tests/toolchain
 | 安装到 `fsimg/bin/` | `make -C navy-apps/apps/nterm ISA=riscv64 install` |
 | 单独编译一个库 | `make -C navy-apps/libs/libbdf ISA=riscv64 archive` |
 | 清理终端的构建产物 | `make -C navy-apps/apps/nterm clean` |
+
+RV32、RV32E+A 和 RV64 的 Nanos 程序默认使用[线程运行库](libs/libos/src/pthread/README.md)。
+程序启动时只有主线程。`NAVY_RUNTIME=legacy` 和 `pthread` 共用一套 C 库，
+RV64 的 `cxx` 和 `cxx-pthread` 共用一套 [C++ 运行库](runtime/cxx/README.md)。
+这些配置共用 [Nanos-lite 调度器](../nanos-lite/THREADS.md)。x86 和 MIPS32 客户机支持留待后续实现。
 
 ### 文件系统镜像
 

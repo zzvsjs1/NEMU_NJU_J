@@ -14,10 +14,7 @@ typedef struct
      * real transfer size from samples, channels, and format when pumping NDL.
      */
     uint32_t size;
-    /*
-     * The callback is not invoked by a separate audio thread in miniSDL.  It is
-     * pumped from SDL_Delay(), SDL_PumpEvents(), and unpause prefill paths.
-     */
+    /* The audio worker invokes this callback under the audio lock. */
     void (*callback)(void *userdata, uint8_t *stream, int len);
     void *userdata;
 } SDL_AudioSpec;
@@ -54,19 +51,22 @@ typedef struct
 #define SDL_MIX_MAXVOLUME 128
 
 int SDL_OpenAudio(SDL_AudioSpec *desired, SDL_AudioSpec *obtained);
-void SDL_CloseAudio();
+void SDL_CloseAudio(void);
+/* Return an error if the caller owns the audio lock or is the worker.
+ * Mixer clients may release callback state only after a successful close. */
+int SDL_ShutdownAudio(void);
 void SDL_PauseAudio(int pause_on);
 
 /* Navy extension. Set the refill target of the open device in callback blocks,
  * capped by device capacity. Zero restores the default of eight blocks.
- * The next pump uses the new target and preserves audio already queued. */
+ * The worker uses the new target and preserves audio already queued. */
 void SDL_SetAudioQueueTarget(unsigned callbacks);
 
 SDL_AudioSpec *SDL_LoadWAV(const char *file, SDL_AudioSpec *spec, uint8_t **audio_buf, uint32_t *audio_len);
 void SDL_FreeWAV(uint8_t *audio_buf);
 void SDL_MixAudio(uint8_t *dst, const uint8_t *src, uint32_t len, int volume);
-void SDL_PumpAudio();
-void SDL_LockAudio();
-void SDL_UnlockAudio();
+void SDL_PumpAudio(void);
+void SDL_LockAudio(void);
+void SDL_UnlockAudio(void);
 
 #endif

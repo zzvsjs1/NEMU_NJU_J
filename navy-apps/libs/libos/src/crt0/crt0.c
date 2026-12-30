@@ -1,6 +1,6 @@
 #include <stdint.h>
 #include <stdlib.h>
-#include <assert.h>
+#include "../pthread/internal.h"
 
 int main(int argc, char *argv[], char *envp[]);
 void __libc_init_array(void);
@@ -26,19 +26,14 @@ void call_main(uintptr_t *args)
         // argv starts right after argc
         argv = (char **)&args[1];
 
-        // envp starts after argv[argc] (which is the NULL terminator)
+        /* The loader supplies a terminator even for an empty environment. */
         envp = argv + argc + 1;
-
-        // If the OS does not provide envp, ensure it is a valid empty list
-
-        if (envp == NULL)
-        {
-            envp = empty;
-        }
     }
 
     // Export envp for getenv() and related libc functions
     environ = envp;
+
+    navy_init_stdio();
 
 #ifdef __NAVY_CXX_RUNTIME__
     // Register before constructing objects so their destructors run first.
@@ -54,6 +49,4 @@ void call_main(uintptr_t *args)
 
     // Transfer control to user main()
     exit(main(argc, argv, envp));
-
-    assert(0);
 }

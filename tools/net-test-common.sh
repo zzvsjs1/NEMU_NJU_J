@@ -12,9 +12,15 @@ cleanup_net_test() {
 }
 
 setup_net_test() {
-    local preset nemu_isa
+    local preset nemu_isa profile=nanos expected_a='CONFIG_RV32E_A=y'
     root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
     isa=riscv64
+
+    if [[ ${1:-} == --bare ]]; then
+        profile=am
+        expected_a='# CONFIG_RV32E_A is not set'
+        shift
+    fi
 
     if (( $# )) && [[ $1 != --slirp ]]; then
         isa=$1
@@ -28,7 +34,7 @@ setup_net_test() {
         return 2
     fi
 
-    unset ISA ARCH GUEST_ISA ENGINE NEMU_NET NEMU_NET_HOST_LOOPBACK NEMU_DEFCONFIG COMPILE_COMMANDS NEMU_X86_JIT
+    unset ISA ARCH GUEST_ISA ENGINE RV32E_A NAVY_RUNTIME NEMU_NET NEMU_NET_HOST_LOOPBACK NEMU_DEFCONFIG COMPILE_COMMANDS NEMU_X86_JIT NEMU_DISK_SNAPSHOT
     export PATH="$PATH:/opt/riscv/bin"
     export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy NEMU_SDCARD=
 
@@ -60,13 +66,14 @@ setup_net_test() {
             # x86 only prints its disabled banner when statistics are requested.
             export NEMU_JIT_STATS=1
             ;;
-        mips32|riscv32e)
-            preset="$isa-am-headless_defconfig"
+        mips32)
+            preset=mips32-am-headless_defconfig
             engines=(interpreter)
-
-            if [[ $isa == riscv32e ]]; then
-                nemu_isa=riscv32
-            fi
+            ;;
+        riscv32e)
+            preset="riscv32e-$profile-headless_defconfig"
+            nemu_isa=riscv32
+            engines=(interpreter)
             ;;
         *)
             printf 'Unsupported ISA %s\n' "$isa" >&2
@@ -89,9 +96,11 @@ setup_net_test() {
     fi
 
     # RV32E shares the RV32 binary name. Check the actual generated variant.
-    if [[ $isa == riscv32e ]] && ! grep -qx 'CONFIG_RVE=y' "$NEMU_HOME/.config"; then
-        printf 'Expected CONFIG_RVE=y in %s\n' "$preset" >&2
-        return 1
+    if [[ $isa == riscv32e ]]; then
+        if ! grep -qxF 'CONFIG_RVE=y' "$NEMU_HOME/.config" || ! grep -qxF "$expected_a" "$NEMU_HOME/.config"; then
+            printf 'Unexpected RV32E configuration in %s\n' "$preset" >&2
+            return 1
+        fi
     fi
 }
 
@@ -154,13 +163,13 @@ start_net_test_server() {
 }
 
 build_net_client() {
-    local runtime=legacy app
+    local runtime=pthread app
     build_net_kernel NANOS_INIT=net-api NANOS_NET_TEST=0
 
     profile=$isa
 
     if [[ $isa == riscv64 ]]; then
-        runtime=cxx
+        runtime=cxx-pthread
         profile=$isa-cxx
     fi
 
@@ -177,12 +186,12 @@ build_net_client() {
 
     app="$work/client/build/net-api-$profile"
 
-    if [[ $runtime == cxx ]]; then
+    if [[ $runtime == cxx-pthread ]]; then
         python3 "$root/tools/check-navy-cxx-elf.py" "$app"
     fi
 
-    # The emulator looks under NAVY_HOME/build for the disk. Never replace the
-    # user's installed applications, writable filesystem or active NEMU config.
+    # Keep the prepared image private. Client checks use a copy-on-write
+    # view of this file, and the standalone bundle installs its own copy.
     mkdir -p "$work/fsimg/bin" "$work/ready/build"
     cp "$app" "$work/fsimg/bin/net-api"
     python3 "$root/navy-apps/scripts/mkfat32.py" "$work/fsimg" "$work/ready/build/ramdisk.img"

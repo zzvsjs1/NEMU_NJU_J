@@ -30,6 +30,9 @@ extern "C"
     int NDL_PollKeyboard(char *buf, int len);
     int NDL_PollMouse(char *buf, int len);
     int NDL_PollEvent(char *buf, int len);
+    /* Wait without consuming input. Pass -1 for no deadline or no additional
+     * wake fd. Returns positive on readiness, zero on timeout, -1 on error. */
+    int NDL_WaitInput(int timeout_ms, int wake_fd);
     /* Drawing without an open canvas leaves the display unchanged and sets errno to ENODEV. */
     void NDL_DrawRect(uint32_t *pixels, int x, int y, int w, int h);
     void NDL_OpenAudio(int freq, int channels, int samples);

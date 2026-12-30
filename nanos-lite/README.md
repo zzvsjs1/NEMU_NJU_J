@@ -1,39 +1,41 @@
 # Nanos-lite
 
-Nanos-lite is the simplified version of Nanos (http://cslab.nju.edu.cn/opsystem).
-It is ported to the [AM project](https://github.com/NJU-ProjectN/abstract-machine.git).
-The original teaching kernel provides the following features:
-* ramdisk device drivers
-* ELF program loader
-* memory management with paging
-* a simple file system
-  * with fix number and size of files
-  * without directory
-  * some device files
-* 9 system calls
-  * open, read, write, lseek, close, gettimeofday, brk, exit, execve
-* scheduler with two tasks
+Nanos-lite runs on [AbstractMachine](../abstract-machine). It loads ELF
+programs from a disk image, manages paged address spaces and schedules
+threads on a single emulated CPU. Every runnable application can make progress
+while another has focus.
 
-This checkout also supports NWM with forked applications, per-process file
-descriptors, pipes and shared canvases on RV32, RV64, x86 and MIPS32. See
-[Running NWM on Nanos-lite](NWM.md) for the boot command, supported services and
-verification checks.
+- [Scheduling and threads](THREADS.md) covers the 4∶1 policy, pthread and
+  RV64 C++ support, timers, test coverage and how to measure performance.
+- [Running NWM](NWM.md) covers forked applications, pipes, shared canvases and
+  input routing on RV32, RV32E+A and RV64. The x86 and MIPS32 guest ports
+  are future work.
+- [Navy images](../navy-apps/README.md#file-system-image) describes the files
+  replaced by `update`. Back up guest data before using that target.
 
 ## Running ONScripter
 
-ONScripter is under `navy-apps/apps`, so build it through `NAVY_APPS` instead of
-the default `NAVY_TESTS` path:
+Put the unpacked data in `navy-apps/apps/onscripter/game/`. Its top level
+must contain `0.txt`, `00.txt`, `nscript.dat` or `nscript.___`. Keep the
+originals outside `navy-apps/fsimg/share/games/`, which `update` recreates.
 
-```sh
-make -C nanos-lite ARCH=x86-nemu NANOS_INIT=onscripter NAVY_APPS=onscripter NAVY_TESTS="" FS_MODE=fat32 update run
+To build a single-application image, start in the repository root. The
+preset replaces `nemu/.config` and `update` replaces the disk image.
+
+```bash
+source scripts/setup-env.sh
+make -C nemu riscv64-am-sdl_defconfig
+make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=onscripter NAVY_APPS=onscripter NAVY_TESTS="" FS_MODE=fat32 update run
 ```
 
-`proc.c` passes the fixed `-r /share/games/ons` argv when booting
-`/bin/onscripter`.
+The single-application entry passes only `argv[0]`. The `games` launcher
+also passes `-r /share/games/ons` to ONScripter.
 
 The default games image starts ONScripter in the foreground. Use F1 for
 ONScripter, F2 for PAL (Chinese Paladin), F3 for FCEUX, F4 for Doom, and
-F5 for Flappy Bird. Switching preserves each game's state.
+F5 for Flappy Bird. The focused group has weight four. Each other group has
+weight one and keeps its display contents while it runs. Only the focused
+group sends sound to the host.
 
 ## IPv4 client networking
 
@@ -51,7 +53,6 @@ prepared [RV64 C++ runtime](../navy-apps/runtime/cxx/README.md).
 
 ```bash
 bash tools/check-net-stack.sh riscv64
-bash tools/check-net-client.sh riscv64
 bash tools/check-net-client.sh all
 ```
 
@@ -60,7 +61,10 @@ with `NANOS_INIT=net-api` and `NANOS_NET_TEST=0`. Each engine boots the same
 client from a fresh FAT32 disk twice. The first boot checks `ENETDOWN` with
 the network off. The second enables host loopback for the test emulator and
 connects to a temporary `127.0.0.1` service via the gateway's IPv4 address.
-The kernel check exercises DNS separately. See the
+The kernel check exercises DNS, abandoned lookups, send-buffer pressure and
+timeouts as well. A blocked sender waits for credit on its own connection.
+Exhausting a shared buffer pool without an outstanding acknowledgement
+returns `ENOBUFS`. See the
 [test matrix](../guide/devices.md#running-the-navy-network-client).
 
 For a compile-only check, set `NAVY_HOME` to the Navy source tree and run
@@ -69,12 +73,12 @@ for the full C++ runtime.
 
 To prepare a bootable client without starting it, run
 `bash tools/prepare-net-client.sh riscv64`. Replace `riscv64` with
-`riscv32`, `riscv32e`, `mips32` or `x86` as needed. The script prints a
+`riscv32` or `riscv32e` as needed. The script prints a
 fresh directory under `navy-apps/tests/net-api/build` with the matching host
 emulator, `kernel.bin` and a private `build/ramdisk.img` containing
 `/bin/net-api`. It leaves the installed Navy disk and NEMU configuration
 alone. The RV64 package uses the full C++ runtime. The other targets use the
-same C++23 source with the legacy runtime and header-only C++ facilities.
+same C++23 source with Navy's C runtime and header-only C++ facilities.
 
 The client targets the local fixture at `10.0.2.2` port 18080 by default.
 Its matching host service is `python3 tools/net-test-server.py --port 18080`.

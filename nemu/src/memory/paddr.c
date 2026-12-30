@@ -1,4 +1,5 @@
 #include <memory/host.h>
+#include <memory/atomic.h>
 #include <memory/paddr.h>
 #include <device/mmio.h>
 #include <isa.h>
@@ -29,13 +30,9 @@ paddr_t host_to_guest(uint8_t *haddr)
     return haddr - pmem + CONFIG_MBASE;
 }
 
-static word_t pmem_read(paddr_t addr, int len)
-{
-    return host_read(pmem_host_addr(addr), len);
-}
-
 static void pmem_write(paddr_t addr, int len, word_t data)
 {
+    IFDEF(CONFIG_MTRACE, pmem_trace(addr, len, data, true));
     host_write(pmem_host_addr(addr), len, data);
 }
 
@@ -51,47 +48,41 @@ void init_mem()
 }
 
 #ifdef CONFIG_MTRACE
-static bool mtrace_in_range(paddr_t addr, int len)
+void pmem_trace(paddr_t addr, int len, word_t data, bool write)
 {
-    /* Treat the traced access as the half-open interval [addr, addr + len). */
-    paddr_t end = addr + len;
-    return addr >= (paddr_t)CONFIG_MTRACE_START && end <= (paddr_t)CONFIG_MTRACE_END;
-}
-#endif
-
-word_t paddr_ifetch(paddr_t addr)
-{
-    if (likely(in_pmem_range(addr, 4)))
+    /* The exclusive end of a full RV32 trace is one past UINT32_MAX. */
+    const uint64_t end = CONFIG_MTRACE_END;
+    if (addr >= CONFIG_MTRACE_START && addr < end && (uint64_t)len <= end - addr)
     {
-        word_t data = *(uint32_t *)pmem_host_addr(addr);
-#ifdef CONFIG_MTRACE
-        if (mtrace_in_range(addr, 4))
-        {
-            log_write("mtrace read  pc=" FMT_WORD " addr=" FMT_PADDR " len=4 data=" FMT_WORD "\n", cpu.pc, addr, data);
-        }
+        log_write("mtrace %-5s pc=" FMT_WORD " addr=" FMT_PADDR " len=%d data=" FMT_WORD "\n", write ? "write" : "read", cpu.pc, addr, len, data);
+    }
+}
 #endif
 
-        return data;
-    }
-
-    return paddr_read(addr, 4);
+static word_t pmem_read(paddr_t addr, int len)
+{
+    const word_t data = host_read(pmem_host_addr(addr), len);
+    IFDEF(CONFIG_MTRACE, pmem_trace(addr, len, data, false));
+    return data;
 }
+
+uint32_t pmem_read32(paddr_t addr)
+{
+    return pmem_read(addr, sizeof(uint32_t));
+}
+
+#ifdef CONFIG_ISA64
+uint64_t pmem_read64(paddr_t addr)
+{
+    return pmem_read(addr, sizeof(uint64_t));
+}
+#endif
 
 word_t paddr_read(paddr_t addr, int len)
 {
     if (likely(in_pmem_range(addr, len)))
     {
-        word_t data = pmem_read(addr, len);
-#ifdef CONFIG_MTRACE
-        /* Log after the read so the trace includes the returned value. */
-
-        if (mtrace_in_range(addr, len))
-        {
-            log_write("mtrace read  pc=" FMT_WORD " addr=" FMT_PADDR " len=%d data=" FMT_WORD "\n", cpu.pc, addr, len, data);
-        }
-#endif
-
-        return data;
+        return pmem_read(addr, len);
     }
 
     MUXDEF(CONFIG_DEVICE, return mmio_read(addr, len),
@@ -99,42 +90,36 @@ word_t paddr_read(paddr_t addr, int len)
                  (paddr_t)CONFIG_MBASE + CONFIG_MSIZE, cpu.pc));
 }
 
+/* Regular stores, atomic updates and DMA must all publish the same physical
+ * byte range after committing it. A same-value write also breaks a reservation. */
+void paddr_written(paddr_t addr, size_t len)
+{
+    pmem_invalidate_reservation(addr, len);
+#if defined(CONFIG_ISA_riscv32) || defined(CONFIG_ISA_riscv64) || defined(CONFIG_ISA_x86)
+    if (unlikely(isa_jit_invalidation_active))
+    {
+        /* Bulk reference and DMA writes carry size_t byte counts. The JIT
+         * takes an int, so discard the cache if a range cannot be represented. */
+        if (unlikely(len > INT32_MAX))
+        {
+            isa_jit_flush_all();
+            return;
+        }
+
+#ifdef CONFIG_ISA_x86
+        if (unlikely(isa_jit_may_invalidate_paddr(addr, (int)len)))
+#endif
+            isa_jit_invalidate_paddr(addr, (int)len);
+    }
+#endif
+}
+
 void paddr_write(paddr_t addr, int len, word_t data)
 {
     if (likely(in_pmem_range(addr, len)))
     {
-#ifdef CONFIG_MTRACE
-        /* Log before the write so the trace records the value being committed. */
-
-        if (mtrace_in_range(addr, len))
-        {
-            log_write("mtrace write pc=" FMT_WORD " addr=" FMT_PADDR " len=%d data=" FMT_WORD "\n", cpu.pc, addr, len, data);
-        }
-#endif
-
         pmem_write(addr, len, data);
-
-#if defined(CONFIG_ISA_riscv32) || defined(CONFIG_ISA_riscv64) || defined(CONFIG_ISA_x86)
-        /*
-         * PMEM writes are the common meeting point for interpreter stores and
-         * any device path that writes through paddr_write(). Tell the JIT about
-         * the physical byte range after the new value is visible, so a later
-         * fetch, block lookup, or JIT-local translation cannot use stale
-         * PMEM state.
-         *
-         * Do not move this above pmem_write(): a translated block discarded
-         * because of self-modifying code must see the replacement instruction
-         * bytes if it is compiled again immediately afterwards.
-         */
-        if (unlikely(isa_jit_invalidation_active))
-        {
-#ifdef CONFIG_ISA_x86
-            if (unlikely(isa_jit_may_invalidate_paddr(addr, len)))
-#endif
-                isa_jit_invalidate_paddr(addr, len);
-        }
-#endif
-
+        paddr_written(addr, len);
         return;
     }
 
@@ -147,18 +132,8 @@ void paddr_write_no_jit_invalidate(paddr_t addr, int len, word_t data)
 {
     if (likely(in_pmem_range(addr, len)))
     {
-#ifdef CONFIG_MTRACE
-        /*
-         * Keep memory tracing identical to paddr_write(); only the JIT
-         * invalidation hook is skipped by this specialised write path.
-         */
-        if (mtrace_in_range(addr, len))
-        {
-            log_write("mtrace write pc=" FMT_WORD " addr=" FMT_PADDR " len=%d data=" FMT_WORD "\n", cpu.pc, addr, len, data);
-        }
-#endif
-
         pmem_write(addr, len, data);
+        pmem_invalidate_reservation(addr, len);
         return;
     }
 

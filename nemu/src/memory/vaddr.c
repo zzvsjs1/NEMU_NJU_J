@@ -3,98 +3,49 @@
 #include <memory/paddr.h>
 #include <memory/vaddr.h>
 
-#ifdef CONFIG_ISA_riscv32
-static inline word_t rv32_effective_mem_priv(int type)
-{
-    if (type == MEM_TYPE_IFETCH)
-    {
-        return cpu.prvi;
-    }
-
-    if (cpu.prvi == RISCV32_PRIV_M && (cpu.csr.mstatus & RISCV_MSTATUS_MPRV) != 0)
-    {
-        return (cpu.csr.mstatus & RISCV_MSTATUS_MPP_MASK) >> RISCV_MSTATUS_MPP_SHIFT;
-    }
-
-    return cpu.prvi;
-}
-
-static inline bool rv32_mmu_direct_mode(int type)
-{
-    return likely((cpu.csr.satp & RISCV32_SATP_MODE_MASK) == RISCV_SATP_MODE_BARE || rv32_effective_mem_priv(type) == RISCV32_PRIV_M);
-}
-#endif
-
+#if defined(CONFIG_ISA_riscv32) || defined(CONFIG_RV64)
 /*
- * isa_mmu_translate() packs a page-aligned physical page address with a small
- * status code in the low PAGE_MASK bits.  Splitting those two parts here keeps
- * the virtual-memory users from depending on the exact bit layout directly.
- */
-static int mem_ret_status(paddr_t ret)
-{
-    return (int)(ret & (paddr_t)PAGE_MASK);
-}
-
-static paddr_t mem_ret_pgaddr(paddr_t ret)
-{
-    return (paddr_t)(ret & ~(paddr_t)PAGE_MASK);
-}
-
-#ifdef CONFIG_RV64
-/* Resolve one page without changing trap CSRs or the caller's next PC. */
-static bool rv64_resolve_access(vaddr_t addr, int len, int type, paddr_t *paddr, vaddr_fault_t *fault)
-{
-    const int mmu = isa_mmu_check(addr, len, type);
-
-    if (mmu == MMU_DIRECT)
-    {
-        *paddr = (paddr_t)addr;
-        return true;
-    }
-
-    if (mmu == MMU_TRANSLATE)
-    {
-        const paddr_t ret = isa_mmu_translate(addr, len, type);
-
-        if (mem_ret_status(ret) == MEM_RET_OK)
-        {
-            *paddr = mem_ret_pgaddr(ret) | (paddr_t)(addr & PAGE_MASK);
-            return true;
-        }
-    }
-
-    fault->addr = addr;
-    fault->cause =
-        type == MEM_TYPE_IFETCH ? RISCV_CAUSE_INST_PAGE_FAULT : (type == MEM_TYPE_WRITE ? RISCV_CAUSE_STORE_PAGE_FAULT : RISCV_CAUSE_LOAD_PAGE_FAULT);
-    return false;
-}
-
-/*
- * Validate both pages before physical reads or writes. Scalar RV64 instructions
+ * Validate both pages before physical reads or writes. Scalar RISC-V instructions
  * check natural alignment first, but keeping this boundary complete also makes
  * split accesses report the faulting page without partially committing a store.
  */
-static bool rv64_resolve_access_pages(vaddr_t addr, int len, int type, paddr_t *first, paddr_t *second, int *first_len, vaddr_fault_t *fault)
+static bool riscv_resolve_access_pages(vaddr_t addr, int len, int type, paddr_t *first, paddr_t *second, int *first_len, vaddr_fault_t *fault)
 {
     assert(len > 0 && len <= (int)sizeof(word_t));
     const int remaining = PAGE_SIZE - (int)(addr & PAGE_MASK);
     *first_len = len < remaining ? len : remaining;
 
-    if (!rv64_resolve_access(addr, *first_len, type, first, fault))
+    RiscvAccess access = riscv_resolve_access(addr, *first_len, type);
+    *first = access.physical;
+    if (access.cause == INTR_EMPTY && *first_len < len)
     {
+        addr += *first_len;
+        access = riscv_resolve_access(addr, len - *first_len, type);
+        *second = access.physical;
+    }
+
+    if (access.cause != INTR_EMPTY)
+    {
+        *fault = (vaddr_fault_t){.addr = addr, .cause = access.cause};
         return false;
     }
 
-    return *first_len == len || rv64_resolve_access(addr + (vaddr_t)*first_len, len - *first_len, type, second, fault);
+    return true;
 }
 
-static bool rv64_try_read(vaddr_t addr, int len, int type, word_t *data, vaddr_fault_t *fault)
+bool vaddr_try_read(vaddr_t addr, int len, word_t *data, vaddr_fault_t *fault)
 {
+    if (isa_mmu_check(addr, len, MEM_TYPE_READ) == MMU_DIRECT)
+    {
+        *data = paddr_read((paddr_t)addr, len);
+        return true;
+    }
+
     paddr_t first = 0;
     paddr_t second = 0;
     int first_len = 0;
 
-    if (!rv64_resolve_access_pages(addr, len, type, &first, &second, &first_len, fault))
+    if (!riscv_resolve_access_pages(addr, len, MEM_TYPE_READ, &first, &second, &first_len, fault))
     {
         return false;
     }
@@ -117,23 +68,19 @@ static bool rv64_try_read(vaddr_t addr, int len, int type, word_t *data, vaddr_f
     return true;
 }
 
-bool vaddr_try_ifetch(vaddr_t addr, int len, word_t *data, vaddr_fault_t *fault)
-{
-    return rv64_try_read(addr, len, MEM_TYPE_IFETCH, data, fault);
-}
-
-bool vaddr_try_read(vaddr_t addr, int len, word_t *data, vaddr_fault_t *fault)
-{
-    return rv64_try_read(addr, len, MEM_TYPE_READ, data, fault);
-}
-
 bool vaddr_try_write(vaddr_t addr, int len, word_t data, vaddr_fault_t *fault)
 {
+    if (isa_mmu_check(addr, len, MEM_TYPE_WRITE) == MMU_DIRECT)
+    {
+        paddr_write((paddr_t)addr, len, data);
+        return true;
+    }
+
     paddr_t first = 0;
     paddr_t second = 0;
     int first_len = 0;
 
-    if (!rv64_resolve_access_pages(addr, len, MEM_TYPE_WRITE, &first, &second, &first_len, fault))
+    if (!riscv_resolve_access_pages(addr, len, MEM_TYPE_WRITE, &first, &second, &first_len, fault))
     {
         return false;
     }
@@ -188,29 +135,10 @@ static paddr_t translated_paddr_or_panic(vaddr_t addr, int len, int type, const 
 
 word_t vaddr_ifetch(vaddr_t addr, int len)
 {
-#ifdef CONFIG_ISA_riscv32
-    /*
-     * Bare-mode RISC-V instruction fetch is the hot path.  Bypass the generic
-     * MMU check when satp.MODE is clear; paged mode still goes through the
-     * common translation path so faults and cross-page limits stay centralised.
-     */
-
-    if (rv32_mmu_direct_mode(MEM_TYPE_IFETCH))
-    {
-        return paddr_ifetch((paddr_t)addr);
-    }
-#endif
-
     int mmu = isa_mmu_check(addr, len, MEM_TYPE_IFETCH);
 
     if (mmu == MMU_DIRECT)
     {
-#ifdef CONFIG_ISA_riscv32
-        if (likely(len == 4))
-        {
-            return paddr_ifetch((paddr_t)addr);
-        }
-#endif
         return paddr_read((paddr_t)addr, len);
     }
 
@@ -223,12 +151,6 @@ word_t vaddr_ifetch(vaddr_t addr, int len)
         {
             paddr_t pg = mem_ret_pgaddr(ret);
             paddr_t pa = pg | (paddr_t)(addr & PAGE_MASK);
-#ifdef CONFIG_ISA_riscv32
-            if (likely(len == 4))
-            {
-                return paddr_ifetch(pa);
-            }
-#endif
             return paddr_read(pa, len);
         }
 
@@ -254,13 +176,6 @@ word_t vaddr_ifetch(vaddr_t addr, int len)
 
 word_t vaddr_read(vaddr_t addr, int len)
 {
-#ifdef CONFIG_ISA_riscv32
-    if (rv32_mmu_direct_mode(MEM_TYPE_READ))
-    {
-        return paddr_read((paddr_t)addr, len);
-    }
-#endif
-
     const int mmu = isa_mmu_check(addr, len, MEM_TYPE_READ);
 
     if (mmu == MMU_DIRECT)
@@ -301,22 +216,6 @@ word_t vaddr_read(vaddr_t addr, int len)
 
 void vaddr_write(vaddr_t addr, int len, word_t data)
 {
-#ifdef CONFIG_ISA_riscv32
-    /*
-     * Direct-mode writes intentionally still call paddr_write(), not pmem_write().
-     * Physical memory decoding, device dispatch, and JIT invalidation hooks all
-     * live below this boundary. That boundary matters for Bare-mode JIT tests:
-     * an apparently simple store can still be self-modifying code or MMIO once
-     * the physical address is decoded.
-     */
-
-    if (rv32_mmu_direct_mode(MEM_TYPE_WRITE))
-    {
-        paddr_write((paddr_t)addr, len, data);
-        return;
-    }
-#endif
-
     int mmu = isa_mmu_check(addr, len, MEM_TYPE_WRITE);
 
     if (mmu == MMU_DIRECT)

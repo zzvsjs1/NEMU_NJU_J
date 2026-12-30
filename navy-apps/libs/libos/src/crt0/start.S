@@ -27,8 +27,12 @@ _start:
 
   movl $0, %ebp
   movl %eax, %esp
+  # Preserve the argv block pointer while aligning the caller stack.
+  andl $-16, %esp
+  subl $12, %esp
   pushl %eax
   call call_main
+  .section .note.GNU-stack,"",@progbits
 
 #elif defined(__ISA_MIPS32__)
 

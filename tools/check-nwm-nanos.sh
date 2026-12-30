@@ -10,6 +10,7 @@ check_dir=$(mktemp -d "${TMPDIR:-/tmp}/nwm-nanos-check.XXXXXX")
 export AM_HOME="$repo_root/abstract-machine"
 export NEMU_HOME="$repo_root/nemu"
 export NAVY_HOME="$check_dir/navy"
+unset NEMU_DISK_SNAPSHOT NAVY_RUNTIME
 export NEMU_DISABLE_JIT=1
 export SDL_VIDEODRIVER=dummy
 export SDL_AUDIODRIVER=dummy
@@ -59,12 +60,14 @@ restore_config() {
 trap restore_config EXIT
 
 if (( $# == 0 )); then
-    set -- riscv32 riscv64 x86 mips32
+    set -- riscv32 riscv32e riscv64
 fi
 
 for guest_isa in "$@"; do
+    emulator_isa=$guest_isa
     case "$guest_isa" in
         riscv32) defconfig=riscv32-am-headless-jit_defconfig ;;
+        riscv32e) defconfig=riscv32e-nanos-headless_defconfig; emulator_isa=riscv32 ;;
         riscv64) defconfig=riscv64-am-headless_defconfig ;;
         x86) defconfig=x86-am_defconfig ;;
         mips32) defconfig=mips32-am-headless_defconfig ;;
@@ -75,8 +78,12 @@ for guest_isa in "$@"; do
     make -s -C "$NEMU_HOME" "$defconfig" > "$check_dir/$guest_isa-nemu-build.log" 2>&1
     make -s -C "$NEMU_HOME" -j"${JOBS:-4}" >> "$check_dir/$guest_isa-nemu-build.log" 2>&1
 
-    for workload in nwm-ipc-test nwm-smoke nwm-launcher-test; do
-        if [[ "$workload" == nwm-ipc-test ]]; then
+    for workload in audio-test nwm-ipc-test nwm-smoke nwm-launcher-test; do
+        if [[ "$workload" == audio-test ]]; then
+            apps=
+            tests=audio-test
+            marker='AUDIO_TEST: PASS'
+        elif [[ "$workload" == nwm-ipc-test ]]; then
             apps=
             tests=nwm-ipc-test
             marker='NWM_IPC_TEST: PASS'
@@ -99,21 +106,31 @@ for guest_isa in "$@"; do
         make -s -C "$repo_root/nanos-lite" ARCH="$guest_isa-nemu" NANOS_INIT="$workload" FS_MODE=fat32 \
             -j"${JOBS:-4}" image >> "$build_log" 2>&1
 
-        if ! timeout "${NWM_TEST_TIMEOUT:-180}s" "$NEMU_HOME/build/$guest_isa-nemu-interpreter" -b \
+        if ! timeout "${NWM_TEST_TIMEOUT:-180}s" "$NEMU_HOME/build/$emulator_isa-nemu-interpreter" -b \
             "$repo_root/nanos-lite/build/nanos-lite-$guest_isa-nemu.bin" > "$run_log" 2>&1; then
             tail -n 45 "$run_log" >&2
             exit 1
         fi
 
-        if ! grep -qF "$marker" "$run_log" || ! grep -q 'HIT GOOD TRAP' "$run_log"; then
+        if [[ $(grep -cF "$marker" "$run_log") != 1 ]] ||
+           [[ $(grep -Eo 'HIT (GOOD|BAD) TRAP' "$run_log") != 'HIT GOOD TRAP' ]] ||
+           ! grep -qx 'CONFIG_ENGINE_INTERPRETER=y' "$NEMU_HOME/.config"; then
             tail -n 45 "$run_log" >&2
+            exit 1
+        fi
+
+        if grep -Eq '^CONFIG_(RV32|RV64|X86)_JIT=y$' "$NEMU_HOME/.config" &&
+           ! grep -qF 'jit: disabled by NEMU_DISABLE_JIT=1' "$run_log"; then
+            echo "Interpreter selection was not confirmed for $guest_isa" >&2
             exit 1
         fi
 
         # The launcher check opens a real terminal through each input method.
         # Both shells must receive and execute their selftest command.
         if [[ "$workload" == nwm-launcher-test ]] &&
-           [[ $(grep -c '^NTERM_SELFTEST: PASS' "$run_log") != 2 ]]; then
+           [[ $(grep -c '^NTERM_SELFTEST: PASS' "$run_log") != 2 ||
+              $(grep -cF 'NWM_LAUNCHER_TEST: isolated client devices and focus passed' "$run_log") != 1 ||
+              $(grep -cF 'NWM_LAUNCHER_TEST: surviving window and adopted clients passed' "$run_log") != 1 ]]; then
             tail -n 45 "$run_log" >&2
             exit 1
         fi

@@ -3,6 +3,7 @@
 #ifdef CONFIG_RV64
 
 #include "jit-rv64-internal.h"
+#include <memory/atomic.h>
 
 #if RV64_JIT_ENABLED
 #include <sys/mman.h>
@@ -292,33 +293,38 @@ bool rv64_jit_fp_gpr_effects_enabled(void)
     return !rv64_jit_env_disable_fp_gpr_effects;
 }
 
-/* Hash one fetch context and guest PC into the direct-mapped cache. */
-static uint32_t jit_hash_context(vaddr_t pc, word_t satp, uint32_t ifetch_state)
-{
-    /*
-     * `pc >> 2` drops fixed 4-byte instruction-alignment zeros. `satp >> 12`
-     * mixes the PPN/ASID-like high bits with the raw CSR value.  Include the
-     * fetch privilege so M/S/U entries for the same PC do not evict each other.
-     */
-    return rv64_jit_cache_hash_context(pc, satp, ifetch_state);
-}
-
-/* Hash the current fetch context and guest PC into the direct-mapped cache. */
-static uint32_t jit_hash(vaddr_t pc, word_t satp)
-{
-    return jit_hash_context(pc, satp, rv64_jit_ifetch_state());
-}
-
-/* Return the cache slot for a PC under an already-known fetch context. */
+/* Generated jumps only probe the primary slot. Their guards return misses to the dispatcher. */
 rv64_jit_block_t *rv64_jit_cache_slot_context(vaddr_t pc, word_t satp, uint32_t ifetch_state)
 {
-    return &rv64_jit_cache[jit_hash_context(pc, satp, ifetch_state)];
+    return &rv64_jit_cache[rv64_jit_cache_hash_context(pc, satp, ifetch_state)];
 }
 
-/* Return the direct-mapped block-cache slot for the current PC. */
-rv64_jit_block_t *rv64_jit_cache_slot(vaddr_t pc)
+/*
+ * Keep the primary index used by generated jumps. Two hot PCs a cache
+ * span apart (or in different address spaces) can otherwise force each
+ * other to recompile on every transfer. Probe the other half of the same
+ * array on a miss, without moving blocks that already own links.
+ */
+static rv64_jit_block_t *rv64_jit_cache_slot(vaddr_t pc)
 {
-    return &rv64_jit_cache[jit_hash(pc, cpu.csr.satp)];
+    const word_t satp = cpu.csr.satp;
+    const uint32_t ifetch_state = rv64_jit_ifetch_state();
+    const uint32_t index = rv64_jit_cache_hash_context(pc, satp, ifetch_state);
+    rv64_jit_block_t *primary = &rv64_jit_cache[index];
+    if (rv64_jit_block_has_key(primary, pc, satp, ifetch_state))
+    {
+        return primary;
+    }
+
+    /* A previous invalidation may have left the primary slot empty. */
+    rv64_jit_block_t *other = &rv64_jit_cache[index ^ (RV64_JIT_CACHE_SIZE / 2)];
+    if (rv64_jit_block_has_key(other, pc, satp, ifetch_state))
+    {
+        return other;
+    }
+
+    /* Prefer a free slot, then replace the older publication. */
+    return primary->valid && (!other->valid || other->generation < primary->generation) ? other : primary;
 }
 
 /*
@@ -934,6 +940,13 @@ static inline void jit_record_native_progress(uint32_t ran)
 bool isa_jit_exec(uint64_t remaining, uint32_t device_budget, uint32_t *executed)
 {
     *executed = 0;
+
+    /* AMOs and LR/SC fall back to the interpreter. Its physical store hook
+     * must also see every intervening write, including a same-value store.
+     * Native direct stores bypass that hook, so defer dispatch until SC or
+     * an invalidation consumes this CPU's reservation. */
+    if (unlikely(pmem_has_reservation()))
+        return false;
 
     if (remaining == 0 || device_budget == 0 || !isa_jit_available())
     {

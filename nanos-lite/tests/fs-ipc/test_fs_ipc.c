@@ -42,6 +42,7 @@ void free_page(void *page)
     free(page);
 }
 
+#include <poll.h>
 #include "../../src/fs.c"
 #include "../../src/fs_ipc.c"
 
@@ -167,6 +168,25 @@ int framebuffer_ioctl(unsigned long request, void *argument)
     (void)request;
     (void)argument;
     return -FS_ENOTTY;
+}
+
+int audio_acquire(int flags)
+{
+    return (flags & FS_O_ACCMODE) == FS_O_RDWR ? 0 : -FS_EINVAL;
+}
+
+void audio_release(void)
+{
+}
+
+bool device_input_pending(int display, bool mouse)
+{
+    return display == 0 && !mouse;
+}
+
+bool device_audio_writable(int group)
+{
+    return group == 0;
 }
 
 size_t audio_write(const void *buffer, size_t offset, size_t length)
@@ -320,11 +340,15 @@ static void test_pipes(void)
     char buffer[PGSIZE];
     memset(buffer, 'p', sizeof(buffer));
     assert(fs_read(pipe[0], buffer, 1) == (size_t)-FS_EAGAIN);
-    assert(fs_would_block(pipe[0], false));
+    assert(fs_would_block(pipe[0], false, 1));
     assert(fs_is_nonblocking(pipe[0]));
     assert(fs_write(pipe[1], buffer, PGSIZE - 2) == PGSIZE - 2);
     assert(fs_write(pipe[1], "abc", 3) == (size_t)-FS_EAGAIN);
-    assert(fs_would_block(pipe[1], true));
+    assert(fs_would_block(pipe[1], true, 3));
+    assert(!fs_would_block(pipe[1], true, 2));
+    assert(fs_poll_events(&parent, pipe[0], POLLIN, 1, 0, 0) == POLLIN);
+    assert(fs_poll_events(&parent, pipe[1], POLLOUT, 3, 0, 0) == 0);
+    assert(fs_poll_events(&parent, pipe[1], POLLOUT, 2, 0, 0) == POLLOUT);
     assert(fs_read(pipe[0], buffer, PGSIZE - 2) == PGSIZE - 2);
     assert(fs_write(pipe[1], "hello", 5) == 5);
 
@@ -342,11 +366,15 @@ static void test_pipes(void)
     assert(fs_read(pipe[0], buffer, 6) == 6);
     assert(memcmp(buffer, "hello!", 6) == 0);
     assert(fs_read(pipe[0], buffer, 1) == 0);
-    assert(!fs_would_block(pipe[0], false));
+    assert(!fs_would_block(pipe[0], false, 1));
+    assert(fs_poll_events(&parent, pipe[0], POLLIN, 1, 0, 0) & POLLHUP);
+    const unsigned generation = parent.entries[pipe[0]].generation;
     assert(fs_close(pipe[0]) == 0);
+    assert(fs_poll_events(&parent, pipe[0], POLLIN, 1, 0, 0) == POLLNVAL);
 
     assert(fs_pipe2(pipe, 0) == 0);
     assert(!fs_is_nonblocking(pipe[0]));
+    assert(parent.entries[pipe[0]].generation != generation);
     assert(fs_close(pipe[0]) == 0);
     assert(fs_write(pipe[1], "x", 1) == (size_t)-FS_EPIPE);
     assert(fs_close(pipe[1]) == 0);

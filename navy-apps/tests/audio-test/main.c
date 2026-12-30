@@ -3,11 +3,14 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/audio.h>
 #include <sys/ioctl.h>
+#include <sys/synth.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 /* Three stereo frames have exactly the same byte length as AudioConfig. */
@@ -20,6 +23,56 @@ static int32_t free_bytes(int fd)
     assert(read(fd, &space, sizeof(space)) == sizeof(space));
     return space;
 }
+
+#ifndef __ISA_NATIVE__
+static void check_inherited_stream(void)
+{
+    int gate[2];
+    assert(pipe(gate) == 0);
+    int fd = open("/dev/audio", O_RDWR);
+    assert(fd >= 0);
+    struct pollfd watch = {.fd = fd, .events = POLLOUT};
+    assert(poll(&watch, 1, 0) == 0);
+    AudioConfig config = {22050, 1, 256};
+    assert(ioctl(fd, AUDIO_SET_CONFIG, &config) == 0);
+    assert(poll(&watch, 1, 0) == 1 && watch.revents == POLLOUT);
+
+    int alias = dup(fd);
+    int other = open("/dev/audio", O_RDWR);
+    assert(alias >= 0 && other >= 0 && close(fd) == 0);
+    /* A synthesiser model still has one exclusive open description.
+     * Opening it without setting a sample rate needs no host ROM files. */
+    int synth = open(SYNTH_PATH_SC55, O_RDWR);
+    assert(synth >= 0 && open(SYNTH_PATH_SC55, O_RDWR) == -1 && errno == EBUSY);
+    pid_t child = fork();
+    assert(child >= 0);
+
+    if (child == 0)
+    {
+        char token;
+        assert(close(gate[1]) == 0);
+        assert(read(gate[0], &token, 1) == 1 && token == 'G');
+        assert(open(SYNTH_PATH_SC55, O_RDWR) == -1 && errno == EBUSY);
+        assert(write(alias, frames, sizeof(frames)) == sizeof(frames));
+        assert(close(alias) == 0);
+
+        /* Even a separate open description in the same group shares the
+         * configured stream. Leave its final release to process teardown. */
+        assert(write(other, frames, sizeof(frames)) == sizeof(frames));
+        _exit(0);
+    }
+
+    assert(close(alias) == 0 && close(other) == 0 && close(synth) == 0);
+    assert(close(gate[0]) == 0 && write(gate[1], "G", 1) == 1 && close(gate[1]) == 0);
+    int status;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    synth = open(SYNTH_PATH_SC55, O_RDWR);
+    assert(synth >= 0 && close(synth) == 0);
+    fd = open("/dev/audio", O_RDWR);
+    assert(fd >= 0 && write(fd, frames, sizeof(frames)) == -1 && errno == EINVAL);
+    assert(close(fd) == 0);
+}
+#endif
 
 static void check_device(void)
 {
@@ -68,7 +121,19 @@ static void check_device(void)
     assert(other >= 0);
     assert(close(fd) == 0);
     assert(write(other, frames, sizeof(frames)) == sizeof(frames));
-    assert(write(other, silence, sizeof(silence)) == sizeof(silence));
+    size_t submitted = 0;
+    while (submitted < sizeof(silence))
+    {
+        ssize_t count = write(other, silence + submitted, sizeof(silence) - submitted);
+        assert(count > 0 && (size_t)count <= sizeof(silence) - submitted);
+#ifndef __ISA_NATIVE__
+        /* Each NEMU submission is bounded, including on the dummy backend
+         * where the device drains immediately after every append. */
+        assert(count <= capacity);
+#endif
+        submitted += (size_t)count;
+    }
+
     int32_t available = free_bytes(other);
     assert(available >= 0 && available <= capacity);
 
@@ -124,6 +189,9 @@ static void check_ndl(void)
 int main(void)
 {
     check_device();
+#ifndef __ISA_NATIVE__
+    check_inherited_stream();
+#endif
     check_non_audio_ioctl();
     check_ndl();
     puts("AUDIO_TEST: PASS");

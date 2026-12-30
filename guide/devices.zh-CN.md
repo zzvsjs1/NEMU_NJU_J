@@ -25,7 +25,8 @@ NEMU 模拟硬件，抽象机（AM）负责读写设备寄存器，Nanos-lite �
 
 `BUTTON` 可以是 `LEFT`、`MIDDLE` 或 `RIGHT`，对应的按下状态掩码分别为 1、2 和 4。
 `X Y` 通常是屏幕坐标，[向 NWM 申请鼠标事件的应用](../navy-apps/apps/nwm/README.md#mouse-and-cursor)收到的是画布内坐标。
-游戏模式下，Nanos-lite 读取键盘时会处理 F1–F5 切换应用的快捷键，因此只用鼠标的应用也要轮询键盘。
+游戏模式下，Nanos-lite 在定时器中断时轮询输入，即使当前应用从不读取键盘，F1–F5 也能切换焦点。
+普通键鼠事件只送到前台应用。在 NWM 模式下，由窗口管理器向客户程序转发事件。
 
 升级设备接口后请重新编译链接旧版 NDL 的程序。原先直接打开合并事件文件的程序应改用这两个队列或 `NDL_PollEvent()`。
 
@@ -54,10 +55,11 @@ AM 可以通过 `AM_GPU_FBDRAW` 复制矩形区域。客户机分辨率为 400×
 | --- | --- |
 | `ioctl(fd, AUDIO_SET_CONFIG, &cfg)` | 设置采样率 `freq`（Hz）、声道数 `channels`（1–8）和每次回调的帧数 `samples`（1–65,535）。成功后清空队列。 |
 | `read(fd, &free_bytes, sizeof(free_bytes))` | 读取一个 `int32_t` 值，表示剩余空间的字节数。 |
-| `write(fd, pcm, len)` | 写入本机字节序的 16 位有符号 PCM 数据，直到所有数据进入队列才返回。 |
+| `write(fd, pcm, len)` | 写入本机字节序的 16 位有符号 PCM 数据。按返回的字节数推进指针，继续提交剩余部分。 |
 
-AM 把采样数据写入与 SDL 音频回调共享的环形缓冲区。
-切换前台应用时，恢复音频格式可能会丢弃排队中的数据。
+Nanos-lite 的队列已满时，阻塞式写入等待空间，设置了 `O_NONBLOCK` 的写入返回 `EAGAIN`。
+每个应用组共用一个 PCM 端点。AM 将前台组的采样写入与 SDL 音频回调共享的环形缓冲区。
+后台组的队列按配置的采样率消耗，保持静音。切换焦点时丢弃过期采样，应用新前台组的音频格式。
 排查卡顿时，可在启动前设置 `NEMU_AUDIO_STATS=1`，观察连续播放期间的 `underruns` 计数。
 
 ### MIDI 合成
@@ -92,7 +94,9 @@ Doom 会把合成的音乐和音效混合后送到 `/dev/audio`。
 
 测量耗时用单调时钟，记录时间戳用实时时钟。RTC 提供 64 位运行时间计数器，以及自 Unix 纪元起经过的秒数和微秒数。
 Nanos-lite 的 `time()`、`gettimeofday()` 和 `clock_gettime(CLOCK_REALTIME)` 使用 UTC，
-`CLOCK_MONOTONIC` 使用运行时间。
+`CLOCK_MONOTONIC` 使用运行时间。AM 的 `AM_TIMER_CPUTIME` 记录宿主模拟线程的 CPU 时间，
+用于[调度器计费](../nanos-lite/THREADS.md#cpu-time-and-focus)。
+三个 RISC-V 目标新构建的 Navy 程序都使用 64 位 `time_t`。旧 32 位程序仍沿用原来的布局及 2038 年限制。
 
 Navy 的 [libam](../navy-apps/libs/libam/src/ioe.c) 通过 `gettimeofday()` 实现 `AM_TIMER_RTC` 和 `AM_TIMER_REALTIME`。
 前者返回 UTC 日期和时间，后者返回自 Unix 纪元起经过的微秒数。
@@ -103,7 +107,11 @@ Nanos-lite 默认把标准输出和标准错误连接到串口，原生 Navy 把
 
 ## 磁盘
 
-NEMU 优先打开 `$NAVY_HOME/build/ramdisk.img`，失败后再尝试 `CONFIG_DISK_IMG_PATH`。
+临时运行时，可将 `NEMU_DISK_SNAPSHOT` 设为系统盘镜像的路径。镜像必须由完整的 512 字节扇区组成。
+NEMU 以只读方式打开镜像，客户机写入在本次运行期间可见，退出后丢弃。
+运行期间须保持原镜像不变。快照无效时启动失败。该设置只作用于系统盘，无法保护被 `make update` 替换的文件。
+
+未设置该变量时，NEMU 优先打开 `$NAVY_HOME/build/ramdisk.img`，失败后再尝试 `CONFIG_DISK_IMG_PATH`。
 控制器以 512 字节为一块，通过客户机物理内存传输数据。最后一块不足 512 字节时，超出文件的部分读为零。
 没有可用磁盘时，Nanos-lite 改用内嵌镜像。参见[如何生成镜像](../navy-apps/README.md#文件系统镜像)。
 
@@ -126,7 +134,7 @@ NEMU 优先打开 `$NAVY_HOME/build/ramdisk.img`，失败后再尝试 `CONFIG_DI
 
 ## SD 卡
 
-使用 `FS_MODE=fat32` 时，RV32、RV64、x86 和 MIPS32 上的 Nanos-lite
+使用 `FS_MODE=fat32` 时，RV32、RV32E+A 和 RV64 上的 Nanos-lite
 都能在启动时将第二个镜像挂载到 `/sd`。**SD 卡默认只读**，系统盘仍可正常写入。
 
 ### 通过 NEMU 菜单配置 SD 卡
@@ -229,13 +237,14 @@ x86、MIPS32、RV32、RV32E 和 RV64 共用 `0xa0001000` 处的 MMIO 页。
 
 ### 不启动用户程序的网络验证
 
-准备好相应的交叉编译器后，在仓库根目录执行以下命令。RV32、RV64、x86 分别运行解释器和 JIT，
-MIPS32 和 RV32E 使用现有的解释器配置。
+准备好交叉编译器后，在仓库根目录执行以下命令。RV32 和 RV64 分别运行解释器和 JIT，RV32E 使用解释器。
+普通 RV32E 裸机检查关闭 A 扩展，Nanos-lite 内核和 Navy 客户端使用 RV32E+A。
+x86 和 MIPS32 客户机的线程运行库移植留待后续。
 [裸机测试](../am-kernels/tests/net-slirp/main.c)覆盖设备探测、帧回环和网关 ARP 应答。
 
 ```bash
 make -C nemu/tests/net test test-slirp
-for isa in riscv32 riscv64 x86 mips32 riscv32e; do
+for isa in riscv32 riscv64 riscv32e; do
     bash tools/check-net-loopback.sh "$isa" --slirp || exit 1
     bash tools/check-net-stack.sh "$isa" || exit 1
 done
@@ -258,9 +267,9 @@ DNS 测试端口，客户机无需访问公网。
 bash tools/check-net-client.sh all
 ```
 
-将 `all` 换成 `riscv64`、`riscv32`、`x86`、`mips32` 或 `riscv32e` 即可单独复测。
-前三种架构分别运行解释器和 JIT，后两种只运行解释器。八种组合各跑一次关闭网卡和一次启用网关的测试。
-每次启动都使用独立的 FAT32 磁盘副本，普通 Nanos-lite 内核从中加载 `/bin/net-api`。
+将 `all` 换成 `riscv64`、`riscv32` 或 `riscv32e` 即可单独复测。
+五种执行组合各启动两次，分别关闭网卡和启用网关。
+每次启动都对同一个 FAT32 镜像使用独立的写时复制映射，普通 Nanos-lite 内核从中加载 `/bin/net-api`。
 
 脚本核对程序装载记录、串口输出、宿主端收到的数据和退出状态。JIT 模式还须报告非零的整机 JIT 指令数。
 
@@ -274,8 +283,8 @@ bash tools/check-net-client.sh all
 [Nanos-lite 网络说明](../nanos-lite/README.md#ipv4-client-networking)。
 运行 `bash tools/prepare-net-client.sh riscv64` 可以生成可启动的独立目录，
 包含 `nemu`、`kernel.bin` 和 `build/ramdisk.img`，不会启动客户机。替换架构名即可
-准备其他四种架构的镜像。五种架构都使用 C 收发 UDP、C++23 管理 TCP 连接。
-只有 RV64 使用完整的 C++ 运行库。
+准备其他两个目标的镜像。三个 RISC-V 目标都使用 C 收发 UDP、C++23 管理 TCP 连接。
+RV64 使用完整的 C++ 运行库。RV32 和 RV32E+A 使用 C 运行库及 C++ 内联工具。
 
 客户机默认连接 `10.0.2.2` 的 18080 端口。后续联调时，可用
 `python3 tools/net-test-server.py --port 18080` 在宿主机启动相应服务。
@@ -317,7 +326,7 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy make -C navy-apps/tests/audio-test I
 bash tools/check-input-devices.sh
 bash tools/check-nemu-mouse-resize-axis.sh
 make -C nemu/tests/sdcard test
-for isa in riscv64 riscv32 x86 mips32; do bash tools/check-sdcard.sh "$isa"; done
+for isa in riscv64 riscv32 riscv32e; do bash tools/check-sdcard.sh "$isa"; done
 ```
 
 要复现一组鼠标操作，可在启动 NEMU 前设置 `NEMU_MOUSE_SCRIPT='move:42,17;down:left;wheel:-1,2;up:left'`。

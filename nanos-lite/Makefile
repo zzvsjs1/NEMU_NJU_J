@@ -1,6 +1,33 @@
 HAS_NAVY = 1
 RAMDISK_FILE = build/ramdisk.img
 NANOS_INIT ?= games
+NANOS_SCHED ?= fair
+NANOS_SCHED_STATS ?= 0
+
+# A shorter quantum helps interactive applications share a CPU. Only Nanos
+# launches override the emulator's general-purpose guest timer default.
+export NEMU_SCHED_HZ ?= 250
+
+# Nanos user programmes use word atomics. A bare RV32E AM build still uses
+# its own preset, which deliberately omits A.
+ifeq ($(ARCH),riscv32e-nemu)
+export RV32E_A := 1
+ifneq ($(RV32E_A),1)
+$(error Nanos requires RV32E_A=1 for its user runtime)
+endif
+endif
+
+ifeq ($(NANOS_SCHED),foreground)
+CFLAGS += -DNANOS_PREFER_FOREGROUND
+else ifneq ($(NANOS_SCHED),fair)
+$(error NANOS_SCHED must be fair or foreground)
+endif
+
+ifeq ($(NANOS_SCHED_STATS),1)
+CFLAGS += -DNANOS_SCHED_STATS
+else ifneq ($(NANOS_SCHED_STATS),0)
+$(error NANOS_SCHED_STATS must be 0 or 1)
+endif
 
 # NWM and its regression workloads share the same process/IPC implementation.
 # Keep image selection explicit so the default games image remains available.
@@ -23,6 +50,10 @@ NAVY_TESTS ?= $(filter-out $(NAVY_APPS),$(NANOS_INIT))
 NAVY_UPDATE_APP_ARGS += APPS="$(NAVY_APPS)" TESTS="$(NAVY_TESTS)"
 endif
 
+ifneq ($(filter nwm nwm-smoke nwm-launcher-test,$(NANOS_INIT)),)
+CFLAGS += -DNANOS_WINDOW_MANAGER
+endif
+
 ifeq ($(STRACE),1)
 CFLAGS += -DSTRACE
 endif
@@ -30,16 +61,9 @@ endif
 # Every paged MIPS framebuffer needs the direct-mapped DMA bounce buffer.
 ifeq ($(ARCH),mips32-nemu)
 CFLAGS += -DNANOS_INIT_MIPS32_PA4
-endif
-
-ifeq ($(ARCH),mips32-nemu)
 ifeq ($(NANOS_INIT),games)
-CFLAGS += -DNANOS_INIT_MIPS32_PA4 -DMULTIPROGRAM -DTIME_SHARING
 NAVY_TESTS := hello
 NAVY_UPDATE_APP_ARGS += VME=1 EXTRA_APPS="menu nterm nslider NavyMusicPlayer" TESTS="$(NAVY_TESTS)"
-endif
-ifeq ($(STRACE),1)
-CFLAGS += -DSTRACE
 endif
 endif
 
@@ -119,6 +143,8 @@ $(NANOS_CONFIG_STAMP): force
 	@mkdir -p $(dir $@)
 	@{ \
 		printf '%s\n' 'NANOS_INIT=$(NANOS_INIT)'; \
+		printf '%s\n' 'NANOS_SCHED=$(NANOS_SCHED)'; \
+		printf '%s\n' 'NANOS_SCHED_STATS=$(NANOS_SCHED_STATS)'; \
 		printf '%s\n' 'FS_MODE=$(FS_MODE)'; \
 		printf '%s\n' 'NAVY_APPS=$(NAVY_APPS)'; \
 		printf '%s\n' 'NAVY_TESTS=$(NAVY_TESTS)'; \
@@ -136,9 +162,6 @@ lwip-prepare:
 # including the first build with no checkout yet.
 $(LWIP_SRCS) $(OBJS): | lwip-prepare
 endif
-
-./src/resources.S: $(RAMDISK_FILE)
-	@touch $@
 
 ifeq ($(HAS_NAVY),)
 files = $(RAMDISK_FILE) src/files.h src/syscall.h

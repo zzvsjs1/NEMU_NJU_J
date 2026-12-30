@@ -37,11 +37,10 @@ PAGEWALK_SRCS := test_nanos_pagewalk.c ../../src/pagewalk.c
 PAGEWALK_CFLAGS := $(CFLAGS)
 PAGEWALK_LOW_CFLAGS := $(PAGEWALK_CFLAGS) -fno-pie -no-pie
 LOADER_CHECKS_SRCS := test_nanos_loader_checks.c
-LOADER_SRCS := test_nanos_loader.c
+LOADER_SRCS := test_nanos_loader.c ../../src/pagewalk.c
 LOADER_CFLAGS := $(CFLAGS) -I../../include \
 	-I../../../abstract-machine/am/include -I../../../abstract-machine/klib/include \
-	-I../../../navy-apps/libs/libos/src \
-	-D__ISA_MIPS32__ -DARCH_H='"arch/mips32-nemu.h"' -U__LP64__
+	-I../../../navy-apps/libs/libos/src -fno-pie -no-pie -U__LP64__
 TIME_ABI_RV_CC ?= riscv64-unknown-elf-gcc
 TIME_ABI_RV_CFLAGS := -std=c11 -Wall -Wextra -Werror -march=rv32im_zicsr -mabi=ilp32 \
 	-DARCH_H='"arch/riscv.h"' -I../../../navy-apps/libs/libc/include -I../../include \
@@ -52,9 +51,9 @@ TIME_ABI_MIPS32_CFLAGS := -std=c11 -Wall -Wextra -Werror -march=mips32 -mabi=32 
 	-I../../../navy-apps/libs/libc/include -I../../include \
 	-I../../../abstract-machine/am/include -I../../../abstract-machine/klib/include
 
-.PHONY: all test clean
+.PHONY: all test test-riscv clean
 
-all: test_fs_path \
+RISCV_CHECKS := test_fs_path \
 	test_fat32_lfn \
 	test_fat32_bpb \
 	test_fat32_read \
@@ -64,28 +63,18 @@ all: test_fs_path \
 	test_nanos_syscall_abi \
 	test_nanos_pagewalk_sv39 \
 	test_nanos_pagewalk_sv32 \
-	test_nanos_pagewalk_mips32 \
-	test_nanos_pagewalk_x86 \
 	test_nanos_loader_checks \
-	test_nanos_loader \
-	test_nanos_time_abi_rv32.o \
-	test_nanos_time_abi_mips32.o
+	test_nanos_loader_rv32 \
+	test_nanos_loader_rv32e \
+	test_nanos_time_abi_rv32.o
+OTHER_CHECKS := test_nanos_pagewalk_mips32 test_nanos_pagewalk_x86 test_nanos_loader test_nanos_time_abi_mips32.o
 
-test: all
-	./test_fs_path
-	./test_fat32_lfn
-	./test_fat32_bpb
-	./test_fat32_read
-	./test_fat32_lookup
-	./test_fat32_write
-	./test_fat32_posix
-	./test_nanos_syscall_abi
-	./test_nanos_pagewalk_sv39
-	./test_nanos_pagewalk_sv32
-	./test_nanos_pagewalk_mips32
-	./test_nanos_pagewalk_x86
-	./test_nanos_loader_checks
-	./test_nanos_loader
+all test: $(RISCV_CHECKS) $(OTHER_CHECKS)
+test-riscv: $(RISCV_CHECKS)
+
+# The time ABI checks are compile-only cross-target objects.
+test test-riscv:
+	@set -e; for check in $(filter-out %.o,$^); do ./$$check; done
 
 test_fs_path: $(FS_PATH_SRCS) ../../src/fs_path.h
 	$(CC) $(CFLAGS) -o $@ $(FS_PATH_SRCS)
@@ -127,7 +116,12 @@ test_nanos_loader_checks: $(LOADER_CHECKS_SRCS) ../../src/loader_checks.h
 	$(CC) $(CFLAGS) -o $@ $(LOADER_CHECKS_SRCS)
 
 test_nanos_loader: $(LOADER_SRCS) ../../src/loader.c ../../src/loader_checks.h
-	$(CC) $(LOADER_CFLAGS) -o $@ $(LOADER_SRCS)
+	$(CC) $(LOADER_CFLAGS) -D__ISA_MIPS32__ -DNANOS_PAGEWALK_MIPS32 -DNANOS_PAGEWALK_XLEN=32 -DARCH_H='"arch/mips32-nemu.h"' -o $@ $(LOADER_SRCS)
+
+test_nanos_loader_rv32: LOADER_CFLAGS += -D__ISA_RISCV32__
+test_nanos_loader_rv32e: LOADER_CFLAGS += -D__ISA_RISCV32E__ -D__riscv_e
+test_nanos_loader_rv32 test_nanos_loader_rv32e: $(LOADER_SRCS) ../../src/loader.c ../../src/loader_checks.h
+	$(CC) $(LOADER_CFLAGS) -DNANOS_PAGEWALK_XLEN=32 -DARCH_H='"arch/riscv.h"' -o $@ $(LOADER_SRCS)
 
 test_nanos_time_abi_rv32.o: test_nanos_time_abi.c ../../include/common.h
 	$(TIME_ABI_RV_CC) $(TIME_ABI_RV_CFLAGS) -c -o $@ $<
@@ -137,22 +131,7 @@ test_nanos_time_abi_mips32.o: test_nanos_time_abi.c ../../include/common.h
 
 clean:
 	rm -rf \
-		test_fs_path \
-		test_fat32_lfn \
-		test_fat32_bpb \
-		test_fat32_read \
-		test_fat32_lookup \
-		test_fat32_write \
-		test_fat32_posix \
-		test_nanos_syscall_abi \
-		test_nanos_pagewalk_sv39 \
-		test_nanos_pagewalk_sv32 \
-		test_nanos_pagewalk_mips32 \
-		test_nanos_pagewalk_x86 \
-		test_nanos_loader_checks \
-		test_nanos_loader \
-		test_nanos_time_abi_rv32.o \
-		test_nanos_time_abi_mips32.o \
+		$(RISCV_CHECKS) $(OTHER_CHECKS) \
 		fat32-read-work \
 		fat32-lookup-work \
 		fat32-write-work \

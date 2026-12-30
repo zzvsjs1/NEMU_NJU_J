@@ -4,6 +4,7 @@
 !Makefile
 !README.md
 !/apps/NavyMusicPlayer/README.zh-CN.md
+!/apps/pal/audio-lock.patch
 !.gitignore
 !*.[cSh]
 !*.cpp

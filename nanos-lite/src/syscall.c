@@ -1,21 +1,16 @@
 #include <common.h>
 #include "syscall.h"
 #include "fs.h"
+#include "fs_path.h"
 #include <inttypes.h>
-#include "memory.h"
-#include "proc.h"
+#include "thread.h"
+#include "process_time.h"
+#include <errno.h>
+#include <poll.h>
 
 #ifdef NANOS_NET
-#include <errno.h>
 #include <net.h>
-#include "pagewalk.h"
 #endif
-
-void context_uload(PCB *pcb, const char *filename, char *const argv[], char *const envp[]);
-extern PCB *current;
-
-static volatile int need_resched = 0;
-static volatile int context_replaced = 0;
 
 enum
 {
@@ -24,16 +19,6 @@ enum
     NANOS_EINVAL = 22,
     NANOS_ENETDOWN = 115, /* Navy newlib value, including builds without lwIP. */
 };
-
-typedef unsigned long NanosClockTick;
-
-typedef struct
-{
-    NanosClockTick tms_utime;
-    NanosClockTick tms_stime;
-    NanosClockTick tms_cutime;
-    NanosClockTick tms_cstime;
-} NanosTms;
 
 static uint64_t realtime_us(void)
 {
@@ -45,61 +30,24 @@ static uint64_t monotonic_us(void)
     return io_read(AM_TIMER_UPTIME).us;
 }
 
+/* Write only the two defined fields. Raw callers may provide an unaligned
+ * buffer with no room for the tail padding in the RV32 C structure. */
+static void copy_clock_result(uintptr_t destination, uintptr_t layout, uint64_t us, long units_per_us)
+{
+    const int64_t seconds = us / 1000000;
+    const long fraction = (long)(us % 1000000) * units_per_us;
+    if (layout == NANOS_TIME64)
+    {
+        memcpy((void *)destination, &seconds, sizeof(seconds));
+        memcpy((void *)(destination + sizeof(seconds)), &fraction, sizeof(fraction));
+        return;
+    }
+
+    const long legacy[] = {(long)seconds, fraction};
+    memcpy((void *)destination, legacy, sizeof(legacy));
+}
+
 #ifdef NANOS_NET
-typedef struct
-{
-    uintptr_t next_page;
-    int required_protection;
-} UserBufferCheck;
-
-static int check_user_page(uintptr_t address, void *page, int protection, void *opaque)
-{
-    (void)page;
-    UserBufferCheck *check = opaque;
-
-    /*
-     * The walker skips gaps and borrowed supervisor mappings. A valid
-     * buffer must visit every page in order, including its final page.
-     */
-    if (address != check->next_page || (protection & check->required_protection) != check->required_protection)
-    {
-        return -NANOS_EFAULT;
-    }
-
-    check->next_page += PGSIZE;
-    return 0;
-}
-
-static bool user_buffer_valid(uintptr_t address, size_t length, int protection)
-{
-    if (length == 0)
-    {
-        return true;
-    }
-
-    if (current == NULL || current->as.ptr == NULL || address < (uintptr_t)current->as.area.start)
-    {
-        return false;
-    }
-
-    const uintptr_t limit = (uintptr_t)current->as.area.end;
-
-    // Check the available space before forming the end address to avoid wraparound.
-    if (address >= limit || length > limit - address)
-    {
-        return false;
-    }
-
-    UserBufferCheck check = {
-        .next_page = ROUNDDOWN(address, PGSIZE),
-        .required_protection = protection,
-    };
-    const uintptr_t end = ROUNDUP(address + length, PGSIZE);
-    const int result = nanos_pagewalk_visit(current->as.ptr, check.next_page, end, check_user_page, &check);
-
-    return result == 0 && check.next_page == end;
-}
-
 static int resolve_user_ipv4(uintptr_t name, size_t length, uintptr_t destination)
 {
     uint32_t address;
@@ -116,7 +64,7 @@ static int resolve_user_ipv4(uintptr_t name, size_t length, uintptr_t destinatio
 
     // The DNS callback stores its result in kernel memory. Only this caller can
     // copy the answer into its own address space once the lookup has completed.
-    const int result = net_resolve_ipv4(&current->net_lookup, (const char *)name, length, &address);
+    const int result = net_resolve_ipv4(&current_thread->net_lookup, (const char *)name, length, &address);
 
     if (result == 0)
     {
@@ -147,7 +95,7 @@ static int connect_user_socket(int fd, uintptr_t peer, size_t length)
 
 static intptr_t network_call(uintptr_t operation, uintptr_t arg1, uintptr_t arg2, uintptr_t arg3)
 {
-    if (current != NULL && current->net_deadline_us != 0 && monotonic_us() >= current->net_deadline_us)
+    if (current != NULL && current_thread->net_deadline_us != 0 && monotonic_us() >= current_thread->net_deadline_us)
     {
         return -ETIMEDOUT;
     }
@@ -203,61 +151,287 @@ static bool network_should_retry(uintptr_t operation, uintptr_t arg1, intptr_t r
 }
 #endif
 
-static void replace_current_image(const char *filename, char *const argv[], char *const envp[])
+/* Scan one validated page at a time. A valid terminator in the last byte of
+ * a mapping must not require the next page to be present. */
+static int user_string_bytes(uintptr_t address, size_t limit, int too_long)
 {
-    proc_exec(filename, argv, envp);
-
-    /*
-     * Return through the freshly built user context instead of the old syscall
-     * frame, which belongs to the image being replaced.  This flag is consumed
-     * by the CTE handler at the syscall boundary.
-     */
-    context_replaced = 1;
-}
-
-#ifdef NANOS_EXIT_RESTART_NTERM
-static void restart_foreground_as_nterm(void)
-{
-    static char *const argv_nterm[] = {"/bin/nterm", NULL};
-    static char *const envp_empty[] = {NULL};
-
-    replace_current_image("/bin/nterm", argv_nterm, envp_empty);
-}
-#endif
-
-// Called by do_event() to test and clear the reschedule request.
-int syscall_need_resched_and_clear(void)
-{
-    /*
-     * SYS_yield is handled after do_syscall() returns to the CTE handler. Calling
-     * yield() inside the syscall handler would nest another ecall on the same
-     * trap frame, so this one-shot flag keeps scheduling at a single boundary.
-     */
-    const int v = need_resched;
-    need_resched = 0;
-    return v;
-}
-
-void syscall_request_resched(void)
-{
-    need_resched = 1;
-}
-
-Context *syscall_replacement_context_and_clear(void)
-{
-    /* execve() rebuilds current->cp in-place.  The trap handler uses this flag to
-     * return through that new context instead of resuming the syscall frame that
-     * belonged to the replaced image.
-     */
-    if (!context_replaced)
+    size_t count = 0;
+    while (count < limit)
     {
-        return NULL;
+        const uintptr_t page = address + count;
+        size_t bytes = PGSIZE - page % PGSIZE;
+        if (bytes > limit - count)
+        {
+            bytes = limit - count;
+        }
+
+        if (!user_buffer_valid(page, bytes, MMAP_READ))
+        {
+            return -EFAULT;
+        }
+
+        const char *text = (const char *)page;
+        for (size_t i = 0; i < bytes; ++i)
+        {
+            if (text[i] == '\0')
+            {
+                return (int)(count + i + 1);
+            }
+        }
+
+        count += bytes;
     }
 
-    context_replaced = 0;
-    assert(current != NULL);
-    assert(current->cp != NULL);
-    return current->cp;
+    return -too_long;
+}
+
+/* The trap dispatcher cannot fault in a missing user page. In a shared
+ * address space even a previously valid buffer may disappear between
+ * blocking and retrying. Validate before the first side effect, including
+ * either end of a pipe allocation or a two-path operation. */
+static int check_user_arguments(uintptr_t operation, uintptr_t arg1, uintptr_t arg2, uintptr_t arg3)
+{
+    switch (operation)
+    {
+    case SYS_open:
+    case SYS_stat:
+    case SYS_unlink:
+    case SYS_mkdir:
+    case SYS_rmdir:
+    case SYS_rename:
+    case SYS_truncate:
+    {
+        int result = user_string_bytes(arg1, FS_NORMALISED_PATH_MAX, ENAMETOOLONG);
+        if (result < 0)
+        {
+            return result;
+        }
+
+        if (operation == SYS_rename)
+        {
+            result = user_string_bytes(arg2, FS_NORMALISED_PATH_MAX, ENAMETOOLONG);
+            if (result < 0)
+            {
+                return result;
+            }
+        }
+
+        if (operation == SYS_stat && !user_buffer_valid(arg2, sizeof(NanosStat), MMAP_WRITE))
+        {
+            return -EFAULT;
+        }
+
+        break;
+    }
+
+    case SYS_memfd_create:
+    {
+        int result = user_string_bytes(arg1, 250, EINVAL);
+        return result < 0 ? result : 0;
+    }
+
+    case SYS_write:
+        return user_buffer_valid(arg2, arg3, MMAP_READ) ? 0 : -EFAULT;
+    case SYS_getdents:
+    case SYS_read:
+        return user_buffer_valid(arg2, arg3, MMAP_WRITE) ? 0 : -EFAULT;
+    case SYS_fstat:
+        return user_buffer_valid(arg2, sizeof(NanosStat), MMAP_WRITE) ? 0 : -EFAULT;
+    case SYS_pipe2:
+        return user_buffer_valid(arg1, 2 * sizeof(int), MMAP_WRITE) ? 0 : -EFAULT;
+    case SYS_mmap:
+        /* The VM layer reports an ABI size mismatch before examining data. */
+        if (arg2 == sizeof(NanosMmapRequest) && !user_buffer_valid(arg1, arg2, MMAP_READ))
+        {
+            return -EFAULT;
+        }
+        break;
+
+    case SYS_wait:
+        return !arg2 || user_buffer_valid(arg2, sizeof(int), MMAP_WRITE) ? 0 : -EFAULT;
+    case SYS_time:
+        return !arg1 || user_buffer_valid(arg1, sizeof(time_t), MMAP_WRITE) ? 0 : -EFAULT;
+    case SYS_times:
+        if (arg2 && (arg3 == 0 || arg3 > 1000000 || 1000000u % arg3))
+        {
+            return -EINVAL;
+        }
+
+        if ((arg1 && !user_buffer_valid(arg1, sizeof(NanosTms), MMAP_WRITE)) || (arg2 && !user_buffer_valid(arg2, sizeof(uintptr_t), MMAP_WRITE)))
+        {
+            return -EFAULT;
+        }
+
+        return 0;
+    case SYS_gettimeofday:
+    case SYS_clock_gettime:
+    {
+        /* A public clock id must never select the larger paired sample.
+         * Its required byte count differs from both public layout tags. */
+        if (operation == SYS_clock_gettime && arg1 == NANOS_CLOCK_PAIR)
+        {
+            if (arg3 != sizeof(NanosClockPair))
+                return -EINVAL;
+
+            return user_buffer_valid(arg2, arg3, MMAP_WRITE) ? 0 : -EFAULT;
+        }
+
+        if (arg3 != 0 && arg3 != NANOS_TIME64)
+        {
+            return -EINVAL;
+        }
+
+        const size_t bytes = (arg3 == NANOS_TIME64 ? sizeof(int64_t) : sizeof(long)) + sizeof(long);
+        if (operation == SYS_clock_gettime)
+        {
+            return user_buffer_valid(arg2, bytes, MMAP_WRITE) ? 0 : -EFAULT;
+        }
+
+        if ((arg1 && !user_buffer_valid(arg1, bytes, MMAP_WRITE)) || (arg2 && !user_buffer_valid(arg2, sizeof(struct timezone), MMAP_WRITE)))
+        {
+            return -EFAULT;
+        }
+
+        break;
+    }
+
+    default:
+        break;
+    }
+
+    return 0;
+}
+
+static int exec_vector(uintptr_t address, char **pointers, size_t *remaining)
+{
+    for (size_t i = 0; i < USTACK_VECTOR_SLOTS; ++i)
+    {
+        char *value = NULL;
+        if (address != 0)
+        {
+            if (!user_buffer_valid(address, sizeof(value), MMAP_READ))
+            {
+                return -EFAULT;
+            }
+
+            memcpy(&value, (const void *)address, sizeof(value));
+            address += sizeof(value);
+        }
+
+        pointers[i] = value;
+        if (!value)
+        {
+            return 0;
+        }
+
+        if (*remaining < sizeof(value))
+        {
+            return -E2BIG;
+        }
+
+        *remaining -= sizeof(value);
+        int bytes = user_string_bytes((uintptr_t)value, *remaining, E2BIG);
+        if (bytes < 0)
+        {
+            return bytes;
+        }
+
+        *remaining -= bytes;
+    }
+
+    return -E2BIG;
+}
+
+static int exec_from_user(uintptr_t filename, uintptr_t arguments, uintptr_t environment)
+{
+    int result = user_string_bytes(filename, FS_NORMALISED_PATH_MAX, ENAMETOOLONG);
+    if (result < 0)
+    {
+        return result;
+    }
+
+    /* Snapshot possibly unaligned vector slots. The non-preemptible trap
+     * path keeps the strings stable until the new image has copied them.
+     * Keep the same usable stack as a minimum-sized user thread. Its
+     * 16-byte boundary survives both the loader's word alignment and
+     * crt0 rounding SP down. Charge argc and both vector terminators now. */
+    _Static_assert(NANOS_THREAD_STACK_MIN % 16 == 0 && NANOS_THREAD_STACK_MIN + 3 * sizeof(uintptr_t) <= NANOS_STACK_PAGES * PGSIZE,
+                   "the initial stack must fit startup frames and the empty argument table");
+    char *argv[USTACK_VECTOR_SLOTS];
+    char *envp[USTACK_VECTOR_SLOTS];
+    size_t remaining = NANOS_STACK_PAGES * PGSIZE - NANOS_THREAD_STACK_MIN - 3 * sizeof(uintptr_t);
+    result = exec_vector(arguments, argv, &remaining);
+    if (result < 0)
+    {
+        return result;
+    }
+
+    result = exec_vector(environment, envp, &remaining);
+    if (result < 0)
+    {
+        return result;
+    }
+
+    return proc_exec((const char *)filename, argv, envp);
+}
+
+static bool cancellation_point(uintptr_t operation)
+{
+    switch (operation)
+    {
+    case SYS_read:
+    case SYS_write:
+    case SYS_wait:
+    case SYS_poll:
+    case SYS_nanosleep:
+    case SYS_thread_join:
+    case SYS_connect:
+    case SYS_send:
+    case SYS_recv:
+    case SYS_resolve_ipv4:
+        return true;
+
+    default:
+        return false;
+    }
+}
+
+/* A request may come from an unaligned buffer. Validate and copy once,
+ * before inspecting fields or changing any thread state. */
+static int thread_request(uintptr_t operation, uintptr_t address, size_t length)
+{
+    union
+    {
+        NanosThreadCreate create;
+        NanosThreadWait wait;
+        NanosTimespec duration;
+    } request;
+
+    size_t expected = operation == SYS_thread_create ? sizeof(request.create)
+                      : operation == SYS_thread_wait ? sizeof(request.wait)
+                                                     : sizeof(request.duration);
+    if (length != expected)
+    {
+        return -EINVAL;
+    }
+
+    if (!user_buffer_valid(address, length, MMAP_READ))
+    {
+        return -EFAULT;
+    }
+
+    memcpy(&request, (const void *)address, length);
+    if (operation == SYS_thread_create)
+    {
+        return thread_create(&request.create);
+    }
+
+    if (operation == SYS_thread_wait)
+    {
+        return thread_wait_word(&request.wait);
+    }
+
+    return wait_sleep(&request.duration);
 }
 
 #ifdef STRACE
@@ -392,7 +566,7 @@ static void strace_log(uintptr_t num, uintptr_t arg1, uintptr_t arg2, uintptr_t 
 }
 #endif
 
-void do_syscall(Context *c)
+void do_syscall(Context *c, uintptr_t restart_pc)
 {
     /* Abstract-machine traps pass the syscall number and first three arguments in
      * guest registers GPR1-GPR4.  Each case translates that minimal ABI into the
@@ -402,6 +576,41 @@ void do_syscall(Context *c)
     const uintptr_t arg1 = c->GPR2;
     const uintptr_t arg2 = c->GPR3;
     const uintptr_t arg3 = c->GPR4;
+#ifdef NANOS_SCHED_STATS
+    if (current_thread->wait.restarting)
+    {
+        current_thread->counters.retries++;
+    }
+#endif
+
+    /* Deliver a pending request before validating arguments or restarting
+     * I/O. This also covers a read or write later routed to a socket. */
+    if (thread_cancelled() && cancellation_point(num))
+    {
+        thread_cancel_wait();
+        c->GPRx = (uintptr_t)-ECANCELED;
+        return;
+    }
+
+    if (current_thread != NULL && current_thread->wait.restarting && current_thread->wait.kind == WAIT_IO)
+    {
+        /* Revalidate after dispatch as well as at wake-up. Another thread may
+         * have reused this descriptor while the original caller was ready. */
+        if (!wait_io_valid((int)arg1))
+        {
+            thread_cancel_wait();
+            c->GPRx = (uintptr_t)-EBADF;
+            return;
+        }
+    }
+
+    int error = check_user_arguments(num, arg1, arg2, arg3);
+    if (error < 0)
+    {
+        thread_cancel_wait();
+        c->GPRx = (uintptr_t)error;
+        return;
+    }
 
     /* Route socket reads and writes through the same checks and deadline as
      * recv and send. Keep the original syscall number for tracing and retries. */
@@ -416,6 +625,60 @@ void do_syscall(Context *c)
 
     switch (operation)
     {
+    case SYS_thread_create:
+    case SYS_thread_wait:
+    case SYS_nanosleep:
+        c->GPRx = thread_request(operation, arg1, arg2);
+        break;
+
+    case SYS_thread_self:
+        c->GPRx = current_thread->tid;
+        break;
+
+    case SYS_thread_exit:
+        c->GPRx = thread_exit(arg1);
+        break;
+
+    case SYS_thread_join:
+        c->GPRx = thread_join((int)arg1, (uintptr_t *)arg2);
+        if (current_thread->state == THREAD_BLOCKED)
+        {
+            goto retry;
+        }
+        break;
+
+    case SYS_thread_detach:
+        c->GPRx = thread_detach((int)arg1);
+        break;
+
+    case SYS_thread_wake:
+        c->GPRx = thread_wake_word(arg1, (int)arg2);
+        break;
+
+    case SYS_thread_cancel:
+        c->GPRx = thread_cancel((int)arg1);
+        break;
+
+    case SYS_thread_cancel_state:
+        c->GPRx = thread_cancel_state(arg1, arg2, arg3);
+        break;
+
+    case SYS_poll:
+        c->GPRx = wait_poll(arg1, arg2, (int)arg3);
+        if (current_thread->state == THREAD_BLOCKED)
+        {
+            goto retry;
+        }
+        break;
+
+    case SYS_focus_group:
+        c->GPRx = proc_focus_group((int)arg1);
+        break;
+
+    case SYS_group_alive:
+        c->GPRx = proc_group_alive((int)arg1);
+        break;
+
     case SYS_exit:
     {
 #ifdef STRACE
@@ -424,30 +687,27 @@ void do_syscall(Context *c)
 #endif
 
 #ifdef NANOS_EXIT_RESTART_NTERM
-        if (current_pcb_index() == foreground_pcb_index())
+        if (proc_is_foreground_owner())
         {
-            restart_foreground_as_nterm();
-            return;
+            static char *const arguments[] = {"/bin/nterm", NULL};
+            if (proc_exec("/bin/nterm", arguments, NULL) == 0)
+            {
+                return;
+            }
         }
 #endif
 
         proc_exit((int)arg1);
-        need_resched = 1;
-        break;
+        return;
     }
 
     case SYS_yield:
     {
-#if defined(__ISA_MIPS32__)
-        /* An image entered directly through naive_uload() has no scheduler-owned PCB. */
-        if (current != NULL)
+        /* Nested yield traps would overwrite the syscall's kernel frame. */
+        if (current_thread != NULL)
         {
-            need_resched = 1;
+            current_thread->reschedule = true;
         }
-#else
-        // Do not trigger another trap here, just request rescheduling.
-        need_resched = 1;
-#endif
 
         c->GPRx = 0;
         break;
@@ -464,28 +724,27 @@ void do_syscall(Context *c)
 
         if (network_should_retry(operation, arg1, result))
         {
-            /*
-             * Start the deadline only once. Keep this task runnable so the
-             * next trap polls lwIP even if no other process can run.
-             */
-            if (current->net_deadline_us == 0)
+            if (current_thread->net_deadline_us == 0)
             {
-                current->net_deadline_us = monotonic_us() + NANOS_NET_TIMEOUT_US;
+                current_thread->net_deadline_us = monotonic_us() + NANOS_NET_TIMEOUT_US;
             }
 
-            need_resched = 1;
+            if (operation == SYS_resolve_ipv4)
+            {
+                thread_block(WAIT_DNS, 0, current_thread->net_deadline_us, true);
+            }
+            else
+            {
+                int events = operation == SYS_recv ? POLLIN : POLLOUT;
+                wait_for_io((int)arg1, events, 1, current_thread->net_deadline_us);
+            }
+
             goto retry;
         }
 
-        if (current != NULL)
+        if (current_thread != NULL)
         {
-            current->net_deadline_us = 0;
-
-            if (current->net_lookup != NULL)
-            {
-                net_lookup_release(current->net_lookup);
-                current->net_lookup = NULL;
-            }
+            thread_cancel_io(current_thread);
         }
 
         c->GPRx = (uintptr_t)result;
@@ -500,20 +759,19 @@ void do_syscall(Context *c)
         c->GPRx = fs_write((int)arg1, (const void *)arg2, (size_t)arg3);
 
         /* fs_would_block() reports queue state, so check O_NONBLOCK separately. */
-        if ((intptr_t)c->GPRx == -NANOS_EAGAIN &&
-            !fs_is_nonblocking((int)arg1) &&
-            fs_would_block((int)arg1, true))
+        if ((intptr_t)c->GPRx == -NANOS_EAGAIN && !fs_is_nonblocking((int)arg1) && fs_would_block((int)arg1, true, arg3))
         {
-            need_resched = 1;
+            wait_for_io((int)arg1, POLLOUT, arg3, 0);
             goto retry;
         }
 
         break;
     }
 
+    case SYS_spawn_group:
     case SYS_fork:
     {
-        c->GPRx = proc_fork(c);
+        c->GPRx = proc_fork(c, operation == SYS_spawn_group);
         break;
     }
 
@@ -529,7 +787,7 @@ void do_syscall(Context *c)
 
         if ((intptr_t)c->GPRx == -NANOS_EAGAIN)
         {
-            need_resched = 1;
+            thread_block(WAIT_CHILD, arg1, 0, true);
             goto retry;
         }
 
@@ -537,8 +795,15 @@ void do_syscall(Context *c)
     }
 
     case SYS_pipe2:
-        c->GPRx = fs_pipe2((int *)arg1, (int)arg2);
+    {
+        int descriptors[2];
+        c->GPRx = fs_pipe2(descriptors, (int)arg2);
+        if (c->GPRx == 0)
+        {
+            memcpy((void *)arg1, descriptors, sizeof(descriptors));
+        }
         break;
+    }
 
     case SYS_dup:
         c->GPRx = fs_dup((int)arg1);
@@ -586,11 +851,9 @@ void do_syscall(Context *c)
     {
         c->GPRx = fs_read((int)arg1, (void *)arg2, (size_t)arg3);
 
-        if ((intptr_t)c->GPRx == -NANOS_EAGAIN &&
-            !fs_is_nonblocking((int)arg1) &&
-            fs_would_block((int)arg1, false))
+        if ((intptr_t)c->GPRx == -NANOS_EAGAIN && !fs_is_nonblocking((int)arg1) && fs_would_block((int)arg1, false, arg3))
         {
-            need_resched = 1;
+            wait_for_io((int)arg1, POLLIN, arg3, 0);
             goto retry;
         }
 
@@ -609,21 +872,24 @@ void do_syscall(Context *c)
         break;
     }
 
+    case SYS_stat:
     case SYS_fstat:
     {
-        c->GPRx = fs_fstat((int)arg1, (NanosStat *)arg2);
+        /* A validated user range need not be aligned for the ABI record. */
+        NanosStat info;
+        int result = operation == SYS_stat ? fs_stat((const char *)arg1, &info) : fs_fstat((int)arg1, &info);
+        if (result == 0)
+        {
+            memcpy((void *)arg2, &info, sizeof(info));
+        }
+
+        c->GPRx = result;
         break;
     }
 
     case SYS_unlink:
     {
         c->GPRx = fs_unlink((const char *)arg1);
-        break;
-    }
-
-    case SYS_stat:
-    {
-        c->GPRx = fs_stat((const char *)arg1, (NanosStat *)arg2);
         break;
     }
 
@@ -665,61 +931,52 @@ void do_syscall(Context *c)
 
     case SYS_time:
     {
-        time_t *out = (time_t *)arg1;
         const time_t seconds = (time_t)(realtime_us() / 1000000);
 
-        if (out)
+        if (arg1)
         {
-            *out = seconds;
+            memcpy((void *)arg1, &seconds, sizeof(seconds));
         }
 
-        /*
-         * RV32 has only one normal syscall return register in this small ABI.
-         * Newlib's time() uses gettimeofday(), so the pointer result above is
-         * the 64-bit path; GPRx keeps a legacy low-word return for old callers.
-         */
+        /* Raw SYS_time retains its single-register long ABI. Newlib's
+         * time() obtains wide seconds through gettimeofday instead. */
         c->GPRx = (uintptr_t)seconds;
         break;
     }
 
     case SYS_times:
     {
-        NanosTms *tms = (NanosTms *)arg1;
-        const uint64_t uptimeUs = monotonic_us();
-
-        if (tms)
+        const uintptr_t us_per_tick = arg2 ? arg3 : 1;
+        const uintptr_t elapsed = process_ticks(monotonic_us(), us_per_tick);
+        if (arg1)
         {
-            /*
-             * RISC-V newlib sets CLOCKS_PER_SEC to 1000000, so one clock tick is
-             * one microsecond.  Nanos-lite does not account per-process CPU time;
-             * exposing monotonic guest time is enough for libc clock().
-             */
-            tms->tms_utime = (NanosClockTick)uptimeUs;
-            tms->tms_stime = 0;
-            tms->tms_cutime = 0;
-            tms->tms_cstime = 0;
+            /* Charge the running segment before reporting CPU service
+             * accumulated across all threads of this process. */
+            thread_account();
+            const NanosTms usage = {.tms_utime = current ? process_ticks(current->runtime_us, us_per_tick) : 0};
+            memcpy((void *)arg1, &usage, sizeof(usage));
         }
 
-        c->GPRx = (uintptr_t)(NanosClockTick)uptimeUs;
+        if (arg2)
+        {
+            memcpy((void *)arg2, &elapsed, sizeof(elapsed));
+        }
+
+        c->GPRx = arg2 ? 0 : elapsed;
         break;
     }
 
     case SYS_gettimeofday:
     {
-        struct timeval *tv = (struct timeval *)arg1;
-        struct timezone *tz = (struct timezone *)arg2;
-        const uint64_t nowUs = realtime_us();
-
-        if (tv)
+        if (arg1)
         {
-            tv->tv_sec = (time_t)(nowUs / 1000000);
-            tv->tv_usec = (suseconds_t)(nowUs % 1000000);
+            copy_clock_result(arg1, arg3, realtime_us(), 1);
         }
 
-        if (tz)
+        if (arg2)
         {
-            tz->tz_minuteswest = 0;
-            tz->tz_dsttime = 0;
+            const struct timezone tz = {0};
+            memcpy((void *)arg2, &tz, sizeof(tz));
         }
 
         c->GPRx = 0;
@@ -728,15 +985,20 @@ void do_syscall(Context *c)
 
     case SYS_clock_gettime:
     {
-        const clockid_t clockId = (clockid_t)arg1;
-        struct timespec *tp = (struct timespec *)arg2;
-        uint64_t us;
-
-        if (tp == NULL)
+        if (arg1 == NANOS_CLOCK_PAIR)
         {
-            c->GPRx = (uintptr_t)-NANOS_EFAULT;
+            /* One non-preemptible trap keeps the samples together. Read
+             * uptime first so device read latency cannot extend a wait. */
+            NanosClockPair sample;
+            sample.monotonic_us = monotonic_us();
+            sample.realtime_us = realtime_us();
+            memcpy((void *)arg2, &sample, sizeof(sample));
+            c->GPRx = 0;
             break;
         }
+
+        const clockid_t clockId = (clockid_t)arg1;
+        uint64_t us;
 
         if (clockId == CLOCK_REALTIME)
         {
@@ -752,47 +1014,34 @@ void do_syscall(Context *c)
             break;
         }
 
-        tp->tv_sec = (time_t)(us / 1000000);
-        tp->tv_nsec = (long)((us % 1000000) * 1000);
+        copy_clock_result(arg2, arg3, us, 1000);
         c->GPRx = 0;
         break;
     }
 
     case SYS_execve:
     {
-        const char *filename = (const char *)arg1;
-        char *const *argv = (char *const *)arg2;
-        char *const *envp = (char *const *)arg3;
+        int result = exec_from_user(arg1, arg2, arg3);
 
-        // Check existence, execvp will probe multiple candidates
-        // Nanos-lite reports a small errno-like negative value here, but success
-        // follows Unix execve semantics: the caller's image disappears and does
-        // not receive a normal return value.
-        int fd = fs_open((char *)filename, 0, 0);
-
-        if (fd < 0)
+        if (result < 0)
         {
-            c->GPRx = (uintptr_t)-2; // ENOENT
-            break;
+            c->GPRx = (uintptr_t)result;
         }
 
-        fs_close(fd);
-
-        // For execve() success there is no user-visible return value: the new
-        // program starts from its entry point. This also must not write c->GPRx
-        // after context_uload(), because the old syscall frame and the
-        // freshly-created ucontext for the same PCB are both placed at the top of
-        // the same kernel stack. Writing the old frame's a0 here would overwrite
-        // the new image's initial a0, which crt0 uses as the user stack pointer.
-        replace_current_image(filename, (char *const *)argv, (char *const *)envp);
         return;
     }
 
     default:
-    {
-        panic("Unhandled syscall ID = %" PRIuPTR, num);
+        /* Reserved ABI numbers and newer user calls must not stop the
+         * other processes sharing this kernel. */
+        c->GPRx = (uintptr_t)-ENOSYS;
         break;
     }
+
+    if (current_thread != NULL && current_thread->wait.restarting)
+    {
+        current_thread->wait.restarting = false;
+        current_thread->wait.kind = WAIT_NONE;
     }
 
 #ifdef STRACE
@@ -802,17 +1051,19 @@ void do_syscall(Context *c)
     return;
 
 retry:
-    /* Re-execute the trap with its original arguments after another task runs. */
+    /* Re-execute only after the wait condition is satisfied. Operations
+     * that made partial progress have already returned their byte count. */
+    assert(current_thread->state == THREAD_BLOCKED);
     c->GPR1 = num;
     c->GPR2 = arg1;
     c->GPR3 = arg2;
     c->GPR4 = arg3;
 
 #if defined(__ISA_X86__)
-    c->eip -= 2; /* int $0x80 */
+    c->eip = restart_pc;
 #elif defined(__ISA_MIPS32__)
-    c->epc -= 4;
+    c->epc = restart_pc;
 #else
-    c->mepc -= 4;
+    c->mepc = restart_pc;
 #endif
 }

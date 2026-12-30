@@ -5,11 +5,13 @@ set -euo pipefail
 # or replacing its NEMU configuration. Only the compiler caches are shared.
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
-unset ISA ARCH NEMU_SDCARD NEMU_SDCARD_MODE SDCARD_SRC
+unset ISA ARCH NAVY_RUNTIME NEMU_DISK_SNAPSHOT NEMU_SDCARD NEMU_SDCARD_MODE SDCARD_SRC
 isa=${1:-riscv64}
+emulator_isa=$isa
 case "$isa" in
     riscv64) preset=riscv64-am-headless_defconfig ;;
     riscv32) preset=riscv32-am-headless-jit_defconfig ;;
+    riscv32e) preset=riscv32e-nanos-headless_defconfig; emulator_isa=riscv32 ;;
     x86) preset=x86-am_defconfig ;;
     mips32) preset=mips32-am-headless_defconfig ;;
     *) printf 'Unsupported ISA %s\n' "$isa" >&2; exit 2 ;;
@@ -40,7 +42,7 @@ check_boot() (
     if [[ $# == 2 ]]; then
         export NEMU_SDCARD=$2
     fi
-    if ! NAVY_HOME="$work" timeout 60s "$NEMU_HOME/build/$isa-nemu-interpreter" -b \
+    if ! NAVY_HOME="$work" timeout 60s "$NEMU_HOME/build/$emulator_isa-nemu-interpreter" -b \
         "$work/kernel/build/nanos-lite-$isa-nemu.bin" >"$work/run.log" 2>&1 ||
         ! grep -qF "SDCARD_TEST: $expected" "$work/run.log" || ! grep -qF 'HIT GOOD TRAP' "$work/run.log"; then
         cat "$work/run.log" >&2

@@ -1,4 +1,6 @@
 LD = $(CXX)
+CFLAGS += -pthread
+LDFLAGS += -pthread
 
 ### Run an application with $(ISA)=native
 

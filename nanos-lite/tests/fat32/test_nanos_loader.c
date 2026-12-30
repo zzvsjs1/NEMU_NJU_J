@@ -5,9 +5,8 @@
 #include <string.h>
 
 /*
- * Compile loader.c in an ELF32 MIPS configuration on the host.  The mocked
- * AM and filesystem calls let this test exercise the actual static loader
- * functions without requiring the unavailable MIPS cross compiler.
+ * Compile the ELF32 loader with each architecture's page walker. Link
+ * below 4 GiB so a 32-bit PTE can hold the address of each test page.
  *
  * Assertions still call halt(), but logging is silent so the intentional
  * oversized-stack assertion does not look like a suite failure.
@@ -50,7 +49,7 @@ enum
 static const uintptr_t test_user_start = 0x40000000u;
 static const uintptr_t test_user_end = 0x80000000u;
 
-static uint8_t elf_file[sizeof(Elf32_Ehdr) + sizeof(Elf32_Phdr)];
+static uint8_t elf_file[sizeof(Elf32_Ehdr) + 2 * sizeof(Elf32_Phdr) + 4] __attribute__((aligned(8)));
 static size_t elf_file_size;
 static size_t elf_file_offset;
 static uint8_t allocated_page[TEST_PAGE_SIZE] __attribute__((aligned(TEST_PAGE_SIZE)));
@@ -92,6 +91,21 @@ void *new_page(size_t nr_page)
     return allocated_page;
 }
 
+size_t free_page_count(void)
+{
+    return 256;
+}
+
+int mm_thread_allocate(PCB *process, ThreadMemory *memory, uintptr_t stack, size_t size, size_t guard)
+{
+    (void)process;
+    (void)memory;
+    (void)stack;
+    (void)size;
+    (void)guard;
+    return 0;
+}
+
 void protect(AddrSpace *as)
 {
     (void)as;
@@ -112,20 +126,6 @@ Context *ucontext(AddrSpace *as, Area kstack, void *entry)
     (void)kstack;
     (void)entry;
     return &test_context;
-}
-
-void *nanos_pagewalk_lookup_page(void *root, uintptr_t vaddr)
-{
-    (void)root;
-    (void)vaddr;
-    return NULL;
-}
-
-int nanos_pagewalk_unmap(void *root, uintptr_t vaddr)
-{
-    (void)root;
-    (void)vaddr;
-    return 0;
 }
 
 int fs_open(const char *pathname, int flags, int mode)
@@ -176,14 +176,19 @@ static void reset_mock_state(void)
     last_map_pa = NULL;
 }
 
-static void prepare_mips_elf(void)
+static void prepare_elf(void)
 {
     Elf32_Ehdr *header = (Elf32_Ehdr *)elf_file;
     Elf32_Phdr *program_header = (Elf32_Phdr *)(elf_file + sizeof(*header));
 
     memset(elf_file, 0, sizeof(elf_file));
     memcpy(header->e_ident, ELFMAG, SELFMAG);
-    header->e_machine = EM_MIPS;
+    header->e_ident[EI_CLASS] = ELFCLASS32;
+    header->e_ident[EI_DATA] = ELFDATA2LSB;
+    header->e_machine = EXPECT_TYPE;
+#ifdef __ISA_RISCV32E__
+    header->e_flags = EF_RISCV_RVE;
+#endif
     header->e_type = ET_EXEC;
     header->e_phoff = sizeof(*header);
     header->e_phentsize = sizeof(*program_header);
@@ -195,30 +200,103 @@ static void prepare_mips_elf(void)
     program_header->p_offset = sizeof(elf_file);
     program_header->p_vaddr = (Elf32_Addr)(test_user_start + TEST_PAGE_SIZE);
     program_header->p_filesz = 0;
-    program_header->p_memsz = 1;
+    program_header->p_memsz = 4;
 
     elf_file_size = sizeof(elf_file);
 }
 
-static int test_mips_loader_accepts_em_mips(void)
+static int test_loader_accepts_guest_machine(void)
 {
     PCB pcb = {0};
 
+#if defined(__ISA_MIPS32__)
     _Static_assert(EXPECT_TYPE == EM_MIPS, "MIPS ELF e_machine must use EM_MIPS rather than e_flags");
+#else
+    _Static_assert(EXPECT_TYPE == EM_RISCV, "RV32 and RV32E share e_machine");
+#endif
 
-    prepare_mips_elf();
+    prepare_elf();
     reset_mock_state();
     pcb.as.ptr = allocated_page;
     pcb.as.area.start = (void *)test_user_start;
     pcb.as.area.end = (void *)test_user_end;
 
-    CHECK(loader(&pcb, "fixture") == test_user_start + TEST_PAGE_SIZE);
+    uintptr_t entry = 0;
+#if EXPECT_TYPE == EM_RISCV
+    Elf32_Ehdr *header = (Elf32_Ehdr *)elf_file;
+    header->e_flags ^= EF_RISCV_RVE;
+    CHECK(loader(&pcb, "fixture", &entry) == -ENOEXEC);
+    CHECK(new_page_calls == 0 && map_calls == 0);
+    prepare_elf();
+    reset_mock_state();
+#endif
+
+    CHECK(loader(&pcb, "fixture", &entry) == 0);
+    CHECK(entry == test_user_start + TEST_PAGE_SIZE);
     CHECK(new_page_calls == 1);
     CHECK(map_calls == 1);
     CHECK(read_calls == 2);
     CHECK((uintptr_t)last_map_va == test_user_start + TEST_PAGE_SIZE);
     CHECK(last_map_pa == allocated_page);
 
+    return 0;
+}
+
+static int test_loader_rejects_invalid_entry(void)
+{
+    PCB pcb = {0};
+    uintptr_t entry = 0;
+    prepare_elf();
+    reset_mock_state();
+    pcb.as.ptr = allocated_page;
+    pcb.as.area.start = (void *)test_user_start;
+    pcb.as.area.end = (void *)test_user_end;
+    Elf32_Ehdr *header = (Elf32_Ehdr *)elf_file;
+
+    ++header->e_entry;
+    CHECK(loader(&pcb, "fixture", &entry) == -ENOEXEC);
+
+    CHECK(new_page_calls == 0 && map_calls == 0);
+    return 0;
+}
+
+static int test_loader_validates_thread_template(void)
+{
+    PCB pcb = {0};
+    uintptr_t entry;
+    pcb.as.ptr = allocated_page;
+    pcb.as.area.start = (void *)test_user_start;
+    pcb.as.area.end = (void *)test_user_end;
+
+    prepare_elf();
+    reset_mock_state();
+    Elf32_Ehdr *header = (Elf32_Ehdr *)elf_file;
+    header->e_phnum = 2;
+    Elf32_Phdr *tls = (Elf32_Phdr *)(elf_file + sizeof(*header)) + 1;
+    tls->p_type = PT_TLS;
+    tls->p_filesz = 4;
+    tls->p_memsz = 1024;
+    tls->p_align = 64;
+    tls->p_offset = sizeof(elf_file) - 4;
+    memcpy(elf_file + tls->p_offset, "init", 4);
+
+    CHECK(loader(&pcb, "fixture", &entry) == 0);
+    CHECK(pcb.tls.memory_size == 1024 && pcb.tls.alignment == 64);
+    CHECK(pcb.tls.file_size == 4 && !memcmp(pcb.tls.initial, "init", 4));
+    CHECK(new_page_calls == 2 && map_calls == 1);
+
+    pcb.tls = (TlsTemplate){0};
+    tls->p_align = 17;
+    CHECK(loader(&pcb, "fixture", &entry) == -ENOEXEC);
+    tls->p_align = 64;
+    tls->p_filesz = 1025;
+    CHECK(loader(&pcb, "fixture", &entry) == -ENOEXEC);
+    tls->p_filesz = 4;
+    header->e_machine = EM_NONE;
+    CHECK(loader(&pcb, "fixture", &entry) == -ENOEXEC);
+    header->e_machine = EXPECT_TYPE;
+    elf_file_size = sizeof(*header) - 1;
+    CHECK(loader(&pcb, "fixture", &entry) == -ENOEXEC);
     return 0;
 }
 
@@ -292,8 +370,8 @@ static int test_stack_exact_fit_preserves_the_abi_layout(void)
 
 int main(void)
 {
-    if (test_mips_loader_accepts_em_mips() != 0 || test_stack_preflight_halts_before_any_copy() != 0 ||
-        test_stack_exact_fit_preserves_the_abi_layout() != 0)
+    if (test_loader_accepts_guest_machine() != 0 || test_loader_rejects_invalid_entry() != 0 || test_loader_validates_thread_template() != 0 ||
+        test_stack_preflight_halts_before_any_copy() != 0 || test_stack_exact_fit_preserves_the_abi_layout() != 0)
     {
         return 1;
     }

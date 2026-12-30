@@ -6,7 +6,11 @@
 .section .text
 .globl _start
 _start:
-    li a0, 0
+    /* A truncated address may land on a valid instruction in low RAM.
+       Only the expected exception handler can report success. */
+    li a0, 1
+    lla t1, fault
+    csrw mtvec, t1
 #ifdef DIRECT
 #ifdef M_MODE_SV39
     /* M-mode instruction fetch and data access stay physical with MPRV clear. */
@@ -38,7 +42,28 @@ supervisor:
 #else
     ld t1, 0(t0)
 #endif
-    .word 0x0000006b /* NEMU good trap if the access incorrectly succeeds. */
+    .word 0x0000006b
+
+fault:
+    csrr t1, mcause
+    li t2, 1 /* instruction access fault */
+    bne t1, t2, done
+#if defined(HIGH_ROOT) || defined(HIGH_NONLEAF)
+    /* A page-table read fails on the very first supervisor fetch.
+       The trap value identifies the virtual instruction, not the PTE. */
+    lla t2, supervisor
+#elif defined(DIRECT)
+    li t2, HIGH_RAM + 0x100
+#else
+    li t2, 0x100
+#endif
+    csrr t1, mepc
+    bne t1, t2, done
+    csrr t1, mtval
+    bne t1, t2, done
+    li a0, 0
+done:
+    .word 0x0000006b
 
 .org 0x100
     .word 0x0000006b /* Target of an incorrectly truncated fetch. */

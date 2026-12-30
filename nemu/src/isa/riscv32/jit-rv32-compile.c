@@ -28,28 +28,11 @@ static bool jit_instr_is_control_flow(uint32_t instr)
  * Blocks are invalidated by physical PMEM writes, so every cache entry records
  * the physical bytes that backed its translated guest instructions.
  */
-bool rv32_jit_translate_ifetch(vaddr_t pc, paddr_t *paddr)
+static bool rv32_jit_translate_ifetch(vaddr_t pc, paddr_t *paddr)
 {
-    const int mmu = isa_mmu_check(pc, 4, MEM_TYPE_IFETCH);
-
-    if (mmu == MMU_DIRECT)
-    {
-        *paddr = (paddr_t)pc;
-        return true;
-    }
-
-    if (mmu == MMU_TRANSLATE)
-    {
-        const paddr_t ret = isa_mmu_translate(pc, 4, MEM_TYPE_IFETCH);
-
-        if ((ret & (paddr_t)PAGE_MASK) == MEM_RET_OK)
-        {
-            *paddr = (ret & ~(paddr_t)PAGE_MASK) | (paddr_t)(pc & PAGE_MASK);
-            return true;
-        }
-    }
-
-    return false;
+    const RiscvAccess access = riscv_resolve_ifetch(pc);
+    *paddr = access.physical;
+    return access.cause == INTR_EMPTY;
 }
 
 /* Check whether a cache slot is still valid for the current PC, satp, and mapping. */
@@ -61,7 +44,7 @@ bool rv32_jit_block_matches(const rv32_jit_block_t *block, vaddr_t pc)
      * back without trying to execute native code.
      */
 
-    if (!block->valid || block->pc != pc || block->satp != cpu.csr.satp)
+    if (!block->valid || block->pc != pc || block->satp != cpu.csr.satp || block->data_translated != rv32_jit_data_translated())
     {
         return false;
     }
@@ -155,6 +138,7 @@ static void jit_mark_unsupported(vaddr_t pc, paddr_t paddr, uint32_t source_len,
         .valid = true,
         .pc = pc,
         .satp = cpu.csr.satp,
+        .data_translated = rv32_jit_data_translated(),
         .paddr_start = paddr,
         .source_len = source_len,
         .insn_count = 0,
@@ -173,12 +157,12 @@ static bool jit_block_has_chainable_backedge(vaddr_t pc, uint32_t max_insns, pad
     {
         paddr_t cur_paddr = 0;
 
-        if (!rv32_jit_translate_ifetch(cur_pc, &cur_paddr) || !in_pmem(cur_paddr) || cur_paddr != first_paddr + (paddr_t)source_len)
+        if (!rv32_jit_translate_ifetch(cur_pc, &cur_paddr) || cur_paddr != first_paddr + (paddr_t)source_len)
         {
             return false;
         }
 
-        const uint32_t instr = vaddr_ifetch(cur_pc, RISCV_BASE_INSN_BYTES);
+        const uint32_t instr = pmem_read32(cur_paddr);
         const uint32_t opcode = instr & RISCV_OPCODE_MASK;
 
         if (!rv32_jit_instr_can_chain_body(instr))
@@ -225,7 +209,7 @@ rv32_jit_block_t *rv32_jit_compile_block(vaddr_t pc, uint32_t max_insns)
 
     paddr_t first_paddr = 0;
 
-    if (!rv32_jit_translate_ifetch(pc, &first_paddr) || !in_pmem(first_paddr))
+    if (!rv32_jit_translate_ifetch(pc, &first_paddr))
     {
         return NULL;
     }
@@ -266,7 +250,7 @@ rv32_jit_block_t *rv32_jit_compile_block(vaddr_t pc, uint32_t max_insns)
          */
         paddr_t cur_paddr = 0;
 
-        if (!rv32_jit_translate_ifetch(cur_pc, &cur_paddr) || !in_pmem(cur_paddr))
+        if (!rv32_jit_translate_ifetch(cur_pc, &cur_paddr))
         {
             break;
         }
@@ -281,7 +265,7 @@ rv32_jit_block_t *rv32_jit_compile_block(vaddr_t pc, uint32_t max_insns)
             break;
         }
 
-        const uint32_t instr = vaddr_ifetch(cur_pc, RISCV_BASE_INSN_BYTES);
+        const uint32_t instr = pmem_read32(cur_paddr);
         uint8_t *instr_start = w.cur;
         /*
          * Native bytes and compile-time register-cache metadata describe the same
@@ -290,6 +274,14 @@ rv32_jit_block_t *rv32_jit_compile_block(vaddr_t pc, uint32_t max_insns)
         rv32_jit_reg_cache_t regs_start = regs;
         bool end_block = false;
         const uint32_t opcode = instr & RISCV_OPCODE_MASK;
+
+        /* Stop before any emitted bytes. The interpreter owns A-extension
+         * permission checks, physical reservations and atomic PMEM updates. */
+        if (opcode == RISCV_OPCODE_AMO)
+        {
+            unsupported_instr = instr;
+            break;
+        }
 
 #ifdef CONFIG_RISCV_FPU
         if (jit_opcode_is_fp(opcode))
@@ -412,6 +404,7 @@ rv32_jit_block_t *rv32_jit_compile_block(vaddr_t pc, uint32_t max_insns)
         .valid = true,
         .pc = pc,
         .satp = cpu.csr.satp,
+        .data_translated = rv32_jit_data_translated(),
         .paddr_start = first_paddr,
         .source_len = source_len,
         .insn_count = count,

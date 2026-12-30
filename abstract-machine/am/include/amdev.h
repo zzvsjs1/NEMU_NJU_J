@@ -66,6 +66,13 @@ AM_DEVREG(30, SYNTH_STATUS, WR, uint32_t model; bool ok; uint32_t pending);
 AM_DEVREG(31, SDCARD_CONFIG, RD, uint32_t sectors; bool writable);
 AM_DEVREG(32, SDCARD_READ, WR, uint32_t sector; uint32_t *buf; bool ok);
 AM_DEVREG(33, SDCARD_WRITE, WR, uint32_t sector; const uint32_t *buf; bool ok);
+
+/* A non-blocking alternative to AUDIO_PLAY for a kernel that can deschedule
+ * writers. A full ring accepts no bytes, reported in written. */
+AM_DEVREG(34, AUDIO_TRY_PLAY, WR, Area buf; size_t written);
+
+/* Emulation CPU service in microseconds, independent of wall-clock uptime. */
+AM_DEVREG(35, TIMER_CPUTIME, RD, uint64_t us);
 #endif
 
 // Input

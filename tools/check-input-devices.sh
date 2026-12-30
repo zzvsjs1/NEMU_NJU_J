@@ -20,6 +20,12 @@ gcc "${ndl[@]}" -D__NAVY__ -DARCH_H='"navy.h"' -Iabstract-machine/am/include \
 gcc "${ndl[@]}" "$NAVY_HOME/tests/ndl-nwm-routing-test.c" -o "$work/routing"
 "$work/routing"
 
+g++ -std=gnu++23 -O2 -D__ISA_NATIVE__ -I"$NAVY_HOME/libs/libos/include" \
+    -I"$NAVY_HOME/libs/libndl/include" -I"$NAVY_HOME/libs/libbdf/include" \
+    -I"$NAVY_HOME/apps/nwm/include" "$NAVY_HOME/tests/nwm-redraw-test.cpp" \
+    "$NAVY_HOME"/apps/nwm/src/{window,events,wm}.cpp -Wl,--wrap=open -o "$work/redraw"
+"$work/redraw"
+
 make -s -C "$NAVY_HOME/libs/libos" ISA=native
 g++ -std=c++23 -O2 -Wall -Wextra -Werror -D__ISA_NATIVE__ -I"$NAVY_HOME/libs/libos/include" \
     "$NAVY_HOME/tests/native-input-test.cpp" -lSDL2 -o "$work/native"

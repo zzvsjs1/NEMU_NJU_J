@@ -2,9 +2,6 @@
 #include <device/map.h>
 #include "../../../abstract-machine/am/src/platform/nemu/include/nemu-storage.h"
 #include <memory/paddr.h>
-#if defined(CONFIG_ISA_riscv32) || defined(CONFIG_ISA_riscv64)
-#include <isa-jit.h>
-#endif
 
 #include <errno.h>
 #include <stdio.h>
@@ -20,6 +17,7 @@
 
 static uint32_t *disk_base = NULL;
 static FILE *disk_img = NULL;
+static bool disk_snapshot;
 static uint8_t *disk_map = NULL;
 static size_t disk_img_size = 0;
 static size_t disk_map_size = 0;
@@ -28,8 +26,8 @@ static char disk_img_path[DISK_PATH_BUFSZ] = "";
 static char disk_img_source[DISK_SOURCE_BUFSZ] = "";
 
 #ifdef CONFIG_HAS_SDCARD
-/* The primary disk is opened first and is always writable. A second mount
- * of the same inode would have independent FAT caches, even through a link. */
+/* A second mount of the same inode would have independent FAT caches,
+ * even through a link. A snapshot also needs a stable backing image. */
 bool disk_uses_image(int fd)
 {
     if (disk_img == NULL)
@@ -92,7 +90,7 @@ static void map_disk_image(void)
         return;
     }
 
-    void *map = mmap(NULL, disk_img_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    void *map = mmap(NULL, disk_img_size, PROT_READ | PROT_WRITE, disk_snapshot ? MAP_PRIVATE : MAP_SHARED, fd, 0);
 
     if (map == MAP_FAILED)
     {
@@ -113,7 +111,7 @@ static bool try_open_disk_image(const char *path, const char *source)
         return false;
     }
 
-    FILE *fp = fopen(path, "r+b");
+    FILE *fp = fopen(path, disk_snapshot ? "rb" : "r+b");
 
     if (fp == NULL)
     {
@@ -139,6 +137,13 @@ static bool try_open_disk_image(const char *path, const char *source)
 
     rewind(fp);
 
+    if (disk_snapshot && (size % DISK_BLKSZ != 0 || (unsigned long)size / DISK_BLKSZ > UINT32_MAX))
+    {
+        Log("disk: snapshots require complete sectors and a 32-bit sector count");
+        fclose(fp);
+        return false;
+    }
+
     disk_img = fp;
     disk_img_size = (size_t)size;
     disk_blkcnt = blocks_for_size(disk_img_size);
@@ -151,6 +156,21 @@ static bool try_open_disk_image(const char *path, const char *source)
 
 static void open_disk_image(void)
 {
+    /* A test boot can share a large, read-only FAT32 image across runs.
+     * Only dirty pages become private to this process. Never substitute a
+     * writable disk if the explicitly requested snapshot cannot be opened. */
+    const char *snapshot = getenv("NEMU_DISK_SNAPSHOT");
+    if (snapshot != NULL && *snapshot)
+    {
+        disk_snapshot = true;
+        if (!try_open_disk_image(snapshot, "NEMU_DISK_SNAPSHOT") || disk_map == NULL)
+        {
+            panic("disk: cannot map snapshot image '%s'", snapshot);
+        }
+
+        return;
+    }
+
     const char *navy_home = getenv("NAVY_HOME");
     char navy_path[DISK_PATH_BUFSZ];
 
@@ -244,6 +264,13 @@ static void write_blocks(const uint8_t *buf, uint32_t blkno, uint32_t blkcnt)
     const size_t offset = (size_t)blkno * DISK_BLKSZ;
     const size_t end = ((size_t)blkno + blkcnt) * DISK_BLKSZ;
 
+    if (disk_snapshot)
+    {
+        Assert(end <= disk_map_size, "disk: cannot extend a snapshot");
+        memcpy(disk_map + offset, buf, bytes);
+        return;
+    }
+
     int ret = fseek(disk_img, (long)offset, SEEK_SET);
     Assert(ret == 0, "disk: seek before write failed: %s", strerror(errno));
 
@@ -294,20 +321,7 @@ static void do_blkio(void)
     else
     {
         read_blocks(buf, blkno, blkcnt);
-#if defined(CONFIG_ISA_riscv32) || defined(CONFIG_ISA_riscv64)
-        /*
-         * Disk reads are DMA into guest PMEM, bypassing paddr_write(). If the guest
-         * loads code from the ramdisk, translated blocks covering that destination
-         * range must be invalidated just like ordinary self-modifying stores. The
-         * physical address returned by guest_buffer_to_host() is reused here so the
-         * JIT sees the same PMEM byte interval that the DMA copy just replaced.
-         */
-        if (unlikely(isa_jit_invalidation_active))
-        {
-            Assert(bytes <= INT32_MAX, "disk: DMA read is too large for JIT invalidation");
-            isa_jit_invalidate_paddr(dma_paddr, (int)bytes);
-        }
-#endif
+        paddr_written(dma_paddr, bytes);
     }
 
     disk_base[reg_ready] = 1;

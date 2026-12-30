@@ -103,10 +103,10 @@ static uint32_t clusters_for_file_size(size_t file_size, size_t cluster_size)
 }
 
 /*
- * Extend the verified contiguous-cluster prefix when a followed FAT link proves
- * that the next logical cluster is also the next physical cluster.
+ * Extend the verified prefix only when all the links just followed belong
+ * to the next contiguous run. A single link may jump to a fragment.
  */
-static void remember_contiguous_cluster(Fat32File *file, uint32_t cluster_index, uint32_t cluster)
+static void remember_contiguous_run(Fat32File *file, uint32_t cluster_index, uint32_t cluster, uint32_t links)
 {
     if (file == 0 || file->first_cluster == 0)
     {
@@ -119,7 +119,7 @@ static void remember_contiguous_cluster(Fat32File *file, uint32_t cluster_index,
      * alone; callers reach this helper only after either reading the FAT link or
      * using an already verified prefix.
      */
-    if (file->contiguous_cluster_count == cluster_index && (uint64_t)cluster == (uint64_t)file->first_cluster + cluster_index)
+    if (file->contiguous_cluster_count + links == cluster_index + 1u && (uint64_t)cluster == (uint64_t)file->first_cluster + cluster_index)
     {
         file->contiguous_cluster_count = cluster_index + 1u;
     }
@@ -201,19 +201,16 @@ static int seek_cluster(Fat32File *file, uint32_t cluster_index, uint32_t *out_c
     {
         uint32_t next_cluster;
 
-        if (fat32_read_fat_entry(file->volume, cluster, &next_cluster) != 0)
+        const int links = fat32_read_fat_run(file->volume, cluster, cluster_index - index, &next_cluster);
+
+        if (links < 1 || is_unusable_chain_value(file->volume, next_cluster))
         {
             return -1;
         }
 
-        if (is_unusable_chain_value(file->volume, next_cluster))
-        {
-            return -1;
-        }
-
-        cluster = next_cluster & FAT32_ENTRY_MASK;
-        index++;
-        remember_contiguous_cluster(file, index, cluster);
+        cluster = next_cluster;
+        index += (uint32_t)links;
+        remember_contiguous_run(file, index, cluster, (uint32_t)links);
     }
 
     file->cached_cluster_index = index;
@@ -324,7 +321,7 @@ static int ensure_cluster(Fat32File *file, uint32_t cluster_index, uint32_t *out
 
         cluster = next_cluster & FAT32_ENTRY_MASK;
         index++;
-        remember_contiguous_cluster(file, index, cluster);
+        remember_contiguous_run(file, index, cluster, 1);
     }
 
     file->cached_cluster_index = index;
@@ -334,8 +331,9 @@ static int ensure_cluster(Fat32File *file, uint32_t cluster_index, uint32_t *out
 }
 
 /*
- * Scan the opened file's FAT chain once to discover the contiguous prefix that
- * can later be read as large disk runs.
+ * Verify at most the first read run on open. Walking multi-gigabyte
+ * archives in a non-pre-emptible syscall can stall every other group.
+ * seek_cluster and build_read_run extend the verified prefix on demand.
  */
 static void discover_contiguous_prefix(Fat32File *file)
 {
@@ -353,7 +351,7 @@ static void discover_contiguous_prefix(Fat32File *file)
         return;
     }
 
-    total_clusters = clusters_for_file_size(file->size, cluster_size);
+    total_clusters = clusters_for_file_size(min_size(file->size, FAT32_READ_RUN_MAX), cluster_size);
 
     if (total_clusters == 0)
     {
@@ -367,25 +365,16 @@ static void discover_contiguous_prefix(Fat32File *file)
     {
         uint32_t next_cluster;
 
-        if (fat32_read_fat_entry(file->volume, cluster, &next_cluster) != 0)
-        {
-            break;
-        }
+        const uint32_t remaining = total_clusters - file->contiguous_cluster_count;
+        const int links = fat32_read_fat_run(file->volume, cluster, remaining, &next_cluster);
 
-        if (is_unusable_chain_value(file->volume, next_cluster))
-        {
-            break;
-        }
-
-        next_cluster &= FAT32_ENTRY_MASK;
-
-        if ((uint64_t)next_cluster != (uint64_t)cluster + 1u)
+        if (links < 1 || is_unusable_chain_value(file->volume, next_cluster) || next_cluster != cluster + (uint32_t)links)
         {
             break;
         }
 
         cluster = next_cluster;
-        remember_contiguous_cluster(file, file->contiguous_cluster_count, cluster);
+        file->contiguous_cluster_count += (uint32_t)links;
     }
 
     file->cached_cluster_index = file->contiguous_cluster_count - 1u;
@@ -451,7 +440,7 @@ static int build_read_run(Fat32File *file, uint32_t cluster_index, uint32_t clus
 
         current_index++;
         current_cluster = next_cluster;
-        remember_contiguous_cluster(file, current_index, current_cluster);
+        remember_contiguous_run(file, current_index, current_cluster, 1);
         cluster_offset = 0;
     }
 

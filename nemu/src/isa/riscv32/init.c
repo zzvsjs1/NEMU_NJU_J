@@ -1,5 +1,6 @@
 #include <isa.h>
 #include <memory/paddr.h>
+#include <memory/atomic.h>
 #include "local-include/reg.h"
 
 // this is not consistent with uint8_t
@@ -32,6 +33,7 @@ static const uint32_t img[] = {
 static void restart()
 {
     /* Set the initial program counter. */
+    pmem_clear_reservation();
     cpu.pc = RESET_VECTOR;
 
     /* The zero register is always 0. */

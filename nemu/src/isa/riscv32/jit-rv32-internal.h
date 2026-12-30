@@ -35,7 +35,7 @@
 /*
  * Match the CPU device polling interval so one isa_jit_exec() call can consume
  * many short cached blocks before returning.  The cap is still bounded and
- * device_update() remains time-gated to TIMER_HZ, so this removes avoidable
+ * device_update() remains time-gated to DEVICE_HZ, so this removes avoidable
  * dispatcher churn without letting native code run without limits.
  */
 #define RV32_JIT_BATCH_MAX_INSNS 65536u
@@ -65,7 +65,6 @@
  */
 #define RV32_JIT_SATP_MODE_MASK RISCV32_SATP_MODE_MASK
 #define RV32_JIT_SATP_PPN_MASK RISCV32_SATP_PPN_MASK
-#define RV32_JIT_PTE_V RISCV_PTE_V
 #define RV32_JIT_PTE_R RISCV_PTE_R
 #define RV32_JIT_PTE_W RISCV_PTE_W
 #define RV32_JIT_PTE_X RISCV_PTE_X
@@ -116,6 +115,8 @@ typedef struct
 {
     /* True when this cache slot contains either native code or an unsupported marker. */
     bool valid;
+    /* MPRV can change how data is translated without changing satp. */
+    bool data_translated;
     /* Guest virtual PC that starts this translated block. */
     vaddr_t pc;
     /* Address-space tag; Sv32 can map the same virtual PC to different PMEM bytes. */
@@ -269,8 +270,6 @@ static inline int32_t imm_j(uint32_t instr)
 
 typedef struct
 {
-    /* Displacement of the slow-path jump emitted when satp is not Bare mode. */
-    uint8_t *satp_slow_disp;
     /* Displacement of the slow-path jump emitted when the PMEM range check fails. */
     uint8_t *range_slow_disp;
 } rv32_jit_pmem_guard_patch_t;
@@ -347,23 +346,32 @@ bool rv32_jit_write_may_touch_source_chunk(paddr_t addr, int len);
 void rv32_jit_source_chunks_ref(paddr_t addr, uint32_t len);
 void rv32_jit_source_chunks_unref(paddr_t addr, uint32_t len);
 
-uint32_t rv32_jit_load_i8(vaddr_t addr);
-uint32_t rv32_jit_load_i16(vaddr_t addr);
-uint32_t rv32_jit_load_u32(vaddr_t addr);
-uint32_t rv32_jit_load_u8(vaddr_t addr);
-uint32_t rv32_jit_load_u16(vaddr_t addr);
+/* The low word of a successful helper result holds the RV32 value or store
+ * continuation flag. The top bit requests a side exit with cpu.pc at mtvec. */
+#define RV32_JIT_MEMORY_FAULT (UINT64_C(1) << 63)
+
+static inline bool rv32_jit_data_translated(void)
+{
+    return (cpu.csr.satp & RV32_JIT_SATP_MODE_MASK) != RISCV_SATP_MODE_BARE && isa_mmu_check(0, 1, MEM_TYPE_READ) == MMU_TRANSLATE;
+}
+
+void rv32_jit_raise_trap_tval(uint32_t cause, vaddr_t pc, vaddr_t tval);
+uint64_t rv32_jit_load_i8(vaddr_t addr);
+uint64_t rv32_jit_load_i16(vaddr_t addr);
+uint64_t rv32_jit_load_u32(vaddr_t addr);
+uint64_t rv32_jit_load_u8(vaddr_t addr);
+uint64_t rv32_jit_load_u16(vaddr_t addr);
 void rv32_jit_store_u8(vaddr_t addr, uint32_t data);
 void rv32_jit_store_u16(vaddr_t addr, uint32_t data);
 void rv32_jit_store_u32(vaddr_t addr, uint32_t data);
-uint32_t rv32_jit_store_u8_continue(vaddr_t addr, uint32_t data);
-uint32_t rv32_jit_store_u16_continue(vaddr_t addr, uint32_t data);
-uint32_t rv32_jit_store_u32_continue(vaddr_t addr, uint32_t data);
+uint64_t rv32_jit_store_u8_continue(vaddr_t addr, uint32_t data);
+uint64_t rv32_jit_store_u16_continue(vaddr_t addr, uint32_t data);
+uint64_t rv32_jit_store_u32_continue(vaddr_t addr, uint32_t data);
 
 rv32_jit_block_t *rv32_jit_cache_slot(vaddr_t pc);
 void rv32_jit_block_discard(rv32_jit_block_t *block);
 bool rv32_jit_code_init(void);
 void rv32_jit_arena_reset(void);
-bool rv32_jit_translate_ifetch(vaddr_t pc, paddr_t *paddr);
 bool rv32_jit_block_matches(const rv32_jit_block_t *block, vaddr_t pc);
 
 void rv32_jit_reg_cache_init(rv32_jit_reg_cache_t *regs);

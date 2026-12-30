@@ -1,10 +1,13 @@
 #include <fs.h>
-#include <proc.h>
+#include <thread.h>
 #include <errno.h>
 #include <net.h>
 #include <syscall.h>
 #include <syscall_trap.h>
+#include <poll.h>
 #include <lwip/dns.h>
+#include <lwip/mem.h>
+#include <lwip/memp.h>
 #include <lwip/netif.h>
 #include <lwip/sys.h>
 #include <lwip/timeouts.h>
@@ -24,6 +27,7 @@ enum
 
 static uint8_t *buffers;
 static volatile bool timer_expired;
+static volatile bool peer_finished;
 
 /*
  * Give the kernel thread two writable pages followed by a read-only page.
@@ -42,9 +46,9 @@ void net_test_map_buffers(PCB *process)
     }
 
 #if defined(__ISA_X86__)
-    process->cp->cr3 = process->as.ptr;
+    process->leader->cp->cr3 = process->as.ptr;
 #else
-    process->cp->pdir = process->as.ptr;
+    process->leader->cp->pdir = process->as.ptr;
 #endif
 }
 
@@ -183,6 +187,22 @@ static uint32_t check_resolver(uint8_t *buffer)
     assert(nanos_trap(SYS_resolve_ipv4, user_address(name), strlen(name), output) == 0);
     memcpy(&address, reply, sizeof(address));
     assert(address == lwip_htonl(NEMU_NET_GATEWAY));
+    /* Interrupts are disabled, so callbacks cannot free a request slot
+     * between these raw calls. A full table has no callback to wait for. */
+    NetLookup *busy[DNS_TABLE_SIZE] = {0};
+    for (size_t i = 0; i < LENGTH(busy); ++i)
+    {
+        assert(net_resolve_ipv4(&busy[i], name, strlen(name), &address) == -EAGAIN);
+        assert(busy[i] && !net_lookup_ready(busy[i]));
+    }
+
+    NetLookup *full = NULL;
+    assert(net_resolve_ipv4(&full, name, strlen(name), &address) == -ENOBUFS && !full);
+    for (size_t i = 0; i < LENGTH(busy); ++i)
+    {
+        net_lookup_release(busy[i]);
+    }
+
     printf("NET DNS PASS\n");
     return address;
 }
@@ -232,7 +252,22 @@ static void check_udp(const NanosSockAddr4 *peer, uint8_t *buffer)
     uint64_t before = io_read(AM_TIMER_UPTIME).us;
     assert(nanos_trap(SYS_recv, fd, data, 1) == -ETIMEDOUT);
     assert(io_read(AM_TIMER_UPTIME).us - before >= NANOS_NET_TIMEOUT_US);
-    assert(!current->net_deadline_us);
+    assert(!current_thread->net_deadline_us);
+
+    /* With no queued acknowledgement to wait on, a local allocation
+     * failure must not restart an immediately writable descriptor. */
+    void *chunks[MEM_SIZE / 1024];
+    size_t used = 0;
+    while (used < LENGTH(chunks) && (chunks[used] = mem_malloc(1024)) != NULL)
+    {
+        ++used;
+    }
+
+    assert(fs_send(fd, buffer, 1200) == -ENOBUFS);
+    while (used)
+    {
+        mem_free(chunks[--used]);
+    }
 
     const char message[] = "udp\0echo";
     memcpy(buffer, message, sizeof(message));
@@ -263,6 +298,51 @@ static void read_part(int fd, uint8_t *buffer, const char *expected)
     }
 }
 
+static void check_segment_pressure(int fd, uint8_t *buffer, bool awaiting_ack)
+{
+    void *segments[MEMP_NUM_TCP_SEG];
+    size_t used = 0;
+    while (used < LENGTH(segments) && (segments[used] = memp_malloc(MEMP_TCP_SEG)) != NULL)
+    {
+        ++used;
+    }
+
+    /* Exercise the same shortage with and without an outstanding segment.
+     * Only the former can be woken by a later ACK on this socket. */
+    assert(fs_send(fd, buffer, TCP_MSS) == (awaiting_ack ? -EAGAIN : -ENOBUFS));
+    const int events = fs_poll_events(&current->files, fd, POLLOUT, 1, current_pcb_index(), current_group_id());
+    assert(events == (awaiting_ack ? 0 : POLLOUT));
+    while (used)
+    {
+        memp_free(MEMP_TCP_SEG, segments[--used]);
+    }
+}
+
+static void check_half_close(int fd, uint8_t *buffer, size_t length)
+{
+    /* The peer sent FIN but still accepts data. Without an intervening
+     * trap no ACK can refill our window. EOF must wake only a reader. */
+    for (size_t i = 0; i < length; ++i)
+    {
+        buffer[i] = (uint8_t)i;
+    }
+
+    assert(TCP_SND_BUF < length && fs_send(fd, buffer, TCP_SND_BUF) == TCP_SND_BUF);
+    assert(fs_send(fd, buffer + TCP_SND_BUF, 1) == -EAGAIN);
+    assert(fs_poll_events(&current->files, fd, POLLOUT, 1, current_pcb_index(), current_group_id()) == 0);
+    assert(fs_poll_events(&current->files, fd, POLLIN, 1, current_pcb_index(), current_group_id()) == POLLIN);
+
+    size_t sent = TCP_SND_BUF;
+    while (sent < length)
+    {
+        intptr_t n = nanos_trap(SYS_send, fd, user_address(buffer + sent), length - sent);
+        assert(n > 0 && (size_t)n <= length - sent);
+        sent += n;
+    }
+
+    printf("NET HALF CLOSE PASS\n");
+}
+
 static void check_tcp(const NanosSockAddr4 *peer, uint8_t *buffer)
 {
     const size_t length = 6144;
@@ -281,7 +361,16 @@ static void check_tcp(const NanosSockAddr4 *peer, uint8_t *buffer)
          * The request exceeds TCP_SND_BUF. Verify the first short write and
          * submit exactly the remainder, even when the send window is full.
          */
-        for (size_t sent = 0; sent < length;)
+        size_t sent = 0;
+        if (turn == 1)
+        {
+            check_segment_pressure(fd, buffer, false);
+            assert(fs_send(fd, buffer, TCP_MSS) == TCP_MSS);
+            sent = TCP_MSS;
+            check_segment_pressure(fd, buffer + sent, true);
+        }
+
+        while (sent < length)
         {
             intptr_t n = nanos_trap(SYS_send, fd, user_address(buffer + sent), length - sent);
             assert(n > 0 && (size_t)n <= length - sent);
@@ -290,7 +379,7 @@ static void check_tcp(const NanosSockAddr4 *peer, uint8_t *buffer)
         }
 
         read_part(fd, buffer, "first part");
-        buffer[0] = '+';
+        buffer[0] = turn == 2 ? '>' : '+';
         assert(nanos_trap(SYS_write, fd, user_address(buffer), 1) == 1);
 
         /*
@@ -313,6 +402,11 @@ static void check_tcp(const NanosSockAddr4 *peer, uint8_t *buffer)
 
         read_part(fd, buffer, "second part");
         assert(nanos_trap(SYS_read, fd, user_address(buffer), 1) == 0);
+        if (turn == 2)
+        {
+            check_half_close(fd, buffer, length);
+        }
+
         assert(nanos_trap(SYS_close, fd, 0, 0) == 0);
     }
 
@@ -334,14 +428,22 @@ void net_test_thread(void *arg)
 
     if (current_pcb_index() == 1)
     {
+        const uint32_t start = sys_now();
         while (!timer_expired)
         {
+            assert(sys_now() - start < 5000);
             yield();
         }
 
         assert(switch_fg_pcb(0));
-        yield();
-        panic("unexpected resumption of second kernel thread");
+        peer_finished = true;
+
+        /* The first thread can now block in DNS or a socket call. Remain a
+         * runnable background task to exercise progress during these waits. */
+        for (;;)
+        {
+            yield();
+        }
     }
 
     if (!io_read(AM_NET_CONFIG).present)
@@ -353,11 +455,18 @@ void net_test_thread(void *arg)
 
     check_pending_lease();
 
-    /* The second thread keeps yielding until its foreground timer fires. */
+    /* A focus change is independent of the next scheduling decision. Wait
+     * for the peer to observe the timeout and hand focus back explicitly. */
     assert(switch_fg_pcb(1));
+    const uint32_t start = sys_now();
     sys_timeout(25, timer_callback, NULL);
-    yield();
-    assert(timer_expired && current_pcb_index() == 0);
+    while (!peer_finished)
+    {
+        assert(sys_now() - start < 5000);
+        yield();
+    }
+
+    assert(timer_expired && foreground_pcb_index() == 0 && current_pcb_index() == 0);
     printf("NET FOREGROUND TIMER PASS\n");
 
     wait_for_lease();

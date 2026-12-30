@@ -1,4 +1,5 @@
 #include <isa.h>
+#include <memory/atomic.h>
 #include "local-include/reg.h"
 #include <stdio.h> // printf
 #include <string.h>
@@ -19,9 +20,7 @@ static const csr_disp_t csr_list[] = {
     {RISCV_CSR_FFLAGS, "fflags"}, {RISCV_CSR_FRM, "frm"},           {RISCV_CSR_FCSR, "fcsr"},
 #endif
     {RISCV_CSR_SATP, "satp"},     {RISCV_CSR_MSTATUS, "mstatus"},
-#ifdef CONFIG_RISCV_FPU
     {RISCV_CSR_MISA, "misa"},
-#endif
     {RISCV_CSR_MTVEC, "mtvec"},   {RISCV_CSR_MSCRATCH, "mscratch"}, {RISCV_CSR_MEPC, "mepc"},
     {RISCV_CSR_MCAUSE, "mcause"}, {RISCV_CSR_MTVAL, "mtval"},
 };
@@ -127,26 +126,30 @@ static bool csr_name_to_address(const char *name, word_t *addr)
  */
 word_t getCSRValue(const word_t address)
 {
-#ifdef CONFIG_RISCV_FPU
     switch (address)
     {
+#ifdef CONFIG_RISCV_FPU
     case RISCV_CSR_FFLAGS:
         return cpu.fcsr & RISCV_FFLAGS_MASK;
     case RISCV_CSR_FRM:
         return (cpu.fcsr & RISCV_FRM_MASK) >> RISCV_FRM_SHIFT;
     case RISCV_CSR_FCSR:
         return cpu.fcsr & RISCV_FCSR_MASK;
+#endif
     case RISCV_CSR_MISA:
     {
-        /*
-         * MXL identifies the configured integer width.  Both floating-point
-         * targets expose the base, multiply/divide, F, and privilege-mode
-         * extension bits; D is added whenever the configured FLEN is 64.
-         * Zicsr/Zifencei are not represented in misa's single-letter bitmap.
-         */
-        word_t misa = ((word_t)RISCV_MISA_MXL_ENCODING << RISCV_MISA_MXL_SHIFT) | ((word_t)1u << ('I' - 'A')) | ((word_t)1u << ('M' - 'A')) |
-                      ((word_t)1u << ('F' - 'A')) | ((word_t)1u << ('S' - 'A')) | ((word_t)1u << ('U' - 'A'));
-
+        word_t misa = ((word_t)RISCV_MISA_MXL_ENCODING << RISCV_MISA_MXL_SHIFT) | (1u << ('M' - 'A')) | (1u << ('S' - 'A')) | (1u << ('U' - 'A'));
+#ifdef CONFIG_RVE
+        misa |= 1u << ('E' - 'A');
+#else
+        misa |= 1u << ('I' - 'A');
+#endif
+#ifdef RISCV_HAS_A
+        misa |= 1u << ('A' - 'A');
+#endif
+#ifdef CONFIG_RISCV_FPU
+        misa |= 1u << ('F' - 'A');
+#endif
 #ifdef CONFIG_RISCV_D
         misa |= (word_t)1u << ('D' - 'A');
 #endif
@@ -155,7 +158,6 @@ word_t getCSRValue(const word_t address)
     default:
         break;
     }
-#endif
 
     return (word_t)(*getCSRAddress(address));
 }
@@ -184,6 +186,16 @@ void setCSRValue(const word_t address, word_t value)
     }
 #endif
 
+    if (address == RISCV_CSR_SATP)
+        pmem_clear_reservation();
+
+    if (address == RISCV_CSR_MEPC)
+        value = riscv_mepc_value(value);
+
+    /* The implemented extensions are fixed. Ignore WARL attempts to change them. */
+    if (address == RISCV_CSR_MISA)
+        return;
+
 #ifdef CONFIG_RISCV_FPU
     switch (address)
     {
@@ -198,12 +210,6 @@ void setCSRValue(const word_t address, word_t value)
     case RISCV_CSR_FCSR:
         cpu.fcsr = (uint32_t)value & RISCV_FCSR_MASK;
         cpu.csr.mstatus = riscv_mstatus_mark_fp_dirty(cpu.csr.mstatus);
-        return;
-    case RISCV_CSR_MISA:
-        /*
-         * This implementation exposes a fixed maximal ISA set.  Treat writes
-         * as WARL attempts that leave the configured F or F/D set intact.
-         */
         return;
     default:
         break;

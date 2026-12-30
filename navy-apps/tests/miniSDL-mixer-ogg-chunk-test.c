@@ -19,6 +19,17 @@ typedef struct
  * behaviour. The OGG bytes are supplied through SDL_RWops to match the
  * in-memory paths used by ONScripter and SDL_mixer.
  */
+char *SDL_GetError(void)
+{
+    return "mock";
+}
+
+int SDL_SetError(const char *format, ...)
+{
+    (void)format;
+    return -1;
+}
+
 int SDL_OpenAudio(SDL_AudioSpec *desired, SDL_AudioSpec *obtained)
 {
     (void)desired;
@@ -28,6 +39,11 @@ int SDL_OpenAudio(SDL_AudioSpec *desired, SDL_AudioSpec *obtained)
 
 void SDL_CloseAudio(void)
 {
+}
+
+int SDL_ShutdownAudio(void)
+{
+    return 0;
 }
 
 void SDL_SetAudioQueueTarget(unsigned blocks)

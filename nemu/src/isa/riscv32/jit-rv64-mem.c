@@ -50,24 +50,12 @@ static size_t data_tlb_live_count;
 static const rv64_jit_data_tlb_entry_t *data_tlb_last_superpage;
 _Static_assert(RV64_JIT_DATA_TLB_SIZE - 1u <= UINT16_MAX, "RV64 JIT live slot index must fit");
 
-/* Check that a complete physical byte range is ordinary guest PMEM. */
-static bool jit_data_pmem_range(paddr_t addr, uint32_t len)
-{
-    if (len == 0)
-    {
-        return false;
-    }
-
-    const paddr_t end = addr + (paddr_t)len - 1u;
-    return end >= addr && likely(in_pmem(addr) && in_pmem(end));
-}
-
 /* Convert a PMEM page base into the dependency-ref array index. */
 static bool jit_data_pmem_page_index(paddr_t page, size_t *idx)
 {
     const paddr_t base = (paddr_t)CONFIG_MBASE;
 
-    if (page < base || page >= base + (paddr_t)CONFIG_MSIZE)
+    if (!in_pmem(page))
     {
         return false;
     }
@@ -540,7 +528,7 @@ static __attribute__((noinline)) bool jit_data_tlb_refill_superpage(uint32_t idx
      * VPN fields into its PPN. A gigapage can straddle RAM and devices, so
      * certify the entire new 4 KiB slice before generated code can use it. */
     const paddr_t page = (hint->pg_paddr & ~(offset_vpn_mask << PAGE_SHIFT)) | ((vpn & offset_vpn_mask) << PAGE_SHIFT);
-    if (!jit_data_pmem_range(page, PAGE_SIZE))
+    if (!in_pmem_range(page, PAGE_SIZE))
     {
         return false;
     }
@@ -575,7 +563,7 @@ static bool jit_translate_pmem(vaddr_t addr, uint32_t len, int type, paddr_t *pa
     {
         const paddr_t direct = (paddr_t)addr;
 
-        if (!jit_data_pmem_range(direct, len))
+        if (!in_pmem_range(direct, len))
         {
             return false;
         }
@@ -593,7 +581,7 @@ static bool jit_translate_pmem(vaddr_t addr, uint32_t len, int type, paddr_t *pa
     {
         const paddr_t direct = (paddr_t)addr;
 
-        if (!jit_data_pmem_range(direct, len))
+        if (!in_pmem_range(direct, len))
         {
             return false;
         }
@@ -623,7 +611,7 @@ static bool jit_translate_pmem(vaddr_t addr, uint32_t len, int type, paddr_t *pa
     {
         const paddr_t translated = (paddr_t)entry->pg_paddr | (paddr_t)(addr & PAGE_MASK);
 
-        if (!jit_data_pmem_range(translated, len))
+        if (!in_pmem_range(translated, len))
         {
             return false;
         }
@@ -654,13 +642,13 @@ static bool jit_translate_pmem(vaddr_t addr, uint32_t len, int type, paddr_t *pa
     {
         const paddr_t pte_addr = pt_base + (paddr_t)(vpn[level] * RISCV64_SV39_PTE_BYTES);
 
-        if (!jit_data_pmem_range(pte_addr, RISCV64_SV39_PTE_BYTES))
+        if (!in_pmem_range(pte_addr, RISCV64_SV39_PTE_BYTES))
         {
             return false;
         }
 
         pt_pages[pt_page_count++] = pt_base;
-        const word_t pte = (word_t)paddr_read(pte_addr, RISCV64_SV39_PTE_BYTES);
+        const word_t pte = pmem_read64(pte_addr);
 
         if (!jit_sv39_pte_valid(pte))
         {
@@ -687,7 +675,7 @@ static bool jit_translate_pmem(vaddr_t addr, uint32_t len, int type, paddr_t *pa
             const paddr_t pg_paddr = jit_sv39_leaf_page_base(ppn, vpn, level);
             const paddr_t translated = pg_paddr | (paddr_t)(addr & PAGE_MASK);
 
-            if (!jit_data_pmem_range(translated, len))
+            if (!in_pmem_range(translated, len))
             {
                 return false;
             }
@@ -1636,12 +1624,12 @@ bool rv64_jit_translate_ifetch_collect(vaddr_t pc, paddr_t *paddr, bool *transla
         {
             const paddr_t pte_addr = pt_base + (paddr_t)(vpn[level] * RISCV64_SV39_PTE_BYTES);
 
-            if (!jit_data_pmem_range(pte_addr, RISCV64_SV39_PTE_BYTES) || (refs != NULL && !jit_ifetch_ref_builder_append(refs, pt_base)))
+            if (!in_pmem_range(pte_addr, RISCV64_SV39_PTE_BYTES) || (refs != NULL && !jit_ifetch_ref_builder_append(refs, pt_base)))
             {
                 return false;
             }
 
-            const word_t pte = (word_t)paddr_read(pte_addr, RISCV64_SV39_PTE_BYTES);
+            const word_t pte = pmem_read64(pte_addr);
 
             if (!jit_sv39_pte_valid(pte))
             {
@@ -1683,7 +1671,7 @@ bool rv64_jit_translate_ifetch_ex(vaddr_t pc, paddr_t *paddr, bool *translated)
 /* Check whether a cache slot still describes the current PC and source bytes. */
 bool rv64_jit_block_matches(rv64_jit_block_t *block, vaddr_t pc)
 {
-    if (!block->valid || block->pc != pc || block->satp != cpu.csr.satp || block->ifetch_state != rv64_jit_ifetch_state())
+    if (!rv64_jit_block_has_key(block, pc, cpu.csr.satp, rv64_jit_ifetch_state()))
     {
         return false;
     }

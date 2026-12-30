@@ -6,11 +6,11 @@
 #include <cpu/cpu.h>
 #include <cpu/decode.h>
 #include <cpu/difftest.h>
-#include <cpu/ifetch.h>
 #if defined(CONFIG_RV32_JIT) || defined(CONFIG_RV64_JIT)
 #include <isa-jit.h>
 #endif
 
+#include <memory/atomic.h>
 #include <memory/vaddr.h>
 #include <utils.h>
 
@@ -201,11 +201,12 @@ static bool decode_operand(Decode *s, int *rd, int *rs1, int *rs2, word_t *src1,
     {
     case TYPE_R:
         /*
-         * Register-register arithmetic, logical, multiply/divide, and W-form
-         * operations all read rs1/rs2 and may write rd.
+         * Validate all three register fields before reading operands. This
+         * also rejects x16..x31 on RV32E before an AMO can modify memory.
          */
         if (!riscv_reg_ok(s, *rd) || !riscv_reg_ok(s, *rs1) || !riscv_reg_ok(s, *rs2))
             return false;
+
         *src1 = R(*rs1);
         *src2 = R(*rs2);
         break;
@@ -328,7 +329,6 @@ static void riscv_load(Decode *s, uint32_t rd, word_t addr, int len, bool sign_e
     }
 
     word_t value;
-#ifdef CONFIG_RV64
     vaddr_fault_t fault;
 
     if (!vaddr_try_read(addr, len, &value, &fault))
@@ -336,9 +336,6 @@ static void riscv_load(Decode *s, uint32_t rd, word_t addr, int len, bool sign_e
         riscv_raise_trap(s, fault.cause, fault.addr);
         return;
     }
-#else
-    value = vaddr_read(addr, len);
-#endif
 
     /* Full-width LD already has its XLEN representation; narrower loads extend. */
     if (sign_extend)
@@ -370,17 +367,111 @@ static void riscv_store(Decode *s, word_t addr, int len, word_t value)
         return;
     }
 
-#ifdef CONFIG_RV64
     vaddr_fault_t fault;
 
     if (!vaddr_try_write(addr, len, value, &fault))
     {
         riscv_raise_trap(s, fault.cause, fault.addr);
     }
-#else
-    vaddr_write(addr, len, value);
-#endif
 }
+
+#ifdef RISCV_HAS_A
+/* The A extension combines Zalrsc and Zaamo. Reject reserved encodings before
+ * checking the address, even if the same operand would also fault. */
+static void riscv_atomic(Decode *s, int rd, word_t addr, word_t value)
+{
+    const uint32_t inst = s->isa.inst;
+    const unsigned width = BITS(inst, 14, 12);
+    const int len = width == 2 ? 4 : 8;
+    const unsigned funct5 = BITS(inst, 31, 27);
+    const bool acquire = BITS(inst, 26, 26);
+    const bool release = BITS(inst, 25, 25);
+    const bool lr = funct5 == 2;
+    const bool sc = funct5 == 3;
+
+    if ((width != 2 && (width != 3 || sizeof(word_t) != 8)) || (lr && rs2_idx(inst) != 0))
+    {
+        riscv_raise_trap(s, RISCV_CAUSE_ILLEGAL_INST, inst);
+        return;
+    }
+
+    AtomicOp op;
+    switch (funct5)
+    {
+    case 0x00:
+        op = ATOMIC_ADD;
+        break;
+    case 0x01:
+        op = ATOMIC_EXCHANGE;
+        break;
+    case 0x02:
+        op = ATOMIC_LOAD;
+        break;
+    case 0x03:
+        op = ATOMIC_COMPARE_EXCHANGE;
+        break;
+    case 0x04:
+        op = ATOMIC_XOR;
+        break;
+    case 0x08:
+        op = ATOMIC_OR;
+        break;
+    case 0x0c:
+        op = ATOMIC_AND;
+        break;
+    case 0x10:
+        op = ATOMIC_MIN;
+        break;
+    case 0x14:
+        op = ATOMIC_MAX;
+        break;
+    case 0x18:
+        op = ATOMIC_MINU;
+        break;
+    case 0x1c:
+        op = ATOMIC_MAXU;
+        break;
+    default:
+        riscv_raise_trap(s, RISCV_CAUSE_ILLEGAL_INST, inst);
+        return;
+    }
+
+    if (lr ? !riscv_check_load_alignment(s, addr, len) : !riscv_check_store_alignment(s, addr, len))
+        return;
+
+    /* AMOs report store faults, including failure of the implicit read. */
+    AtomicAddress access;
+    const AtomicStatus status = atomic_resolve(addr, len, !lr, &access);
+    if (status != ATOMIC_OK)
+    {
+        const word_t page_fault = lr ? RISCV_CAUSE_LOAD_PAGE_FAULT : RISCV_CAUSE_STORE_PAGE_FAULT;
+        const word_t access_fault = lr ? RISCV_CAUSE_LOAD_ACCESS_FAULT : RISCV_CAUSE_STORE_ACCESS_FAULT;
+        riscv_raise_trap(s, status == ATOMIC_PAGE_FAULT ? page_fault : access_fault, addr);
+        return;
+    }
+
+    /* AMOs and successful SCs use sequentially consistent host RMWs for
+     * all four aq/rl pairs. A failed SC may skip the host operation, so
+     * preserve the requested ordering even on that path. */
+    if (sc)
+    {
+        const bool stored = pmem_store_conditional(&access, value);
+        if (!stored && (acquire || release))
+            __atomic_thread_fence(__ATOMIC_SEQ_CST);
+
+        R(rd) = !stored;
+        return;
+    }
+
+    /* The host load already provides acquire semantics. LR.aqrl additionally
+     * orders preceding stores before the load, which needs a store-load fence. */
+    if (lr && release)
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+
+    const word_t old = lr ? pmem_load_reserved(&access) : pmem_atomic(&access, op, value, 0);
+    R(rd) = len == 4 ? riscv_sext32(old) : old;
+}
+#endif
 
 /*
  * Check JAL, JALR, and taken-branch targets.  This implementation has no
@@ -626,9 +717,7 @@ static inline word_t riscv_remuw(word_t src1, word_t src2)
 /*
  * Execute MRET in architectural order: validate privilege and MPP, restore MIE
  * from MPIE, set MPIE, clear MPP, optionally clear MPRV, update privilege, and
- * finally redirect to MEPC.  The target PC is not alignment-checked here because
- * RISC-V defines the return target through the CSR value and the next fetch path
- * owns instruction-address faults.
+ * finally redirect to MEPC. Its two low bits are cleared on every CSR write.
  */
 static inline void riscv_mret(Decode *s)
 {
@@ -668,6 +757,9 @@ static inline void riscv_mret(Decode *s)
         mstatus &= ~RISCV_MSTATUS_MPRV;
     }
 
+    /* xRET is permitted to clear LR. Also discard reservations taken by
+     * the trap handler itself before any other context resumes. */
+    pmem_clear_reservation();
     cpu.csr.mstatus = riscv_mstatus_normalise(mstatus);
     cpu.prvi = mpp;
     s->dnpc = cpu.csr.mepc;
@@ -693,6 +785,7 @@ static inline void riscv_sfence_vma(Decode *s)
         return;
     }
 
+    pmem_clear_reservation();
 #if defined(CONFIG_RV64_JIT)
     isa_jit_sfence_vma(rs1, rs2);
 #elif defined(CONFIG_RV32_JIT)
@@ -930,12 +1023,12 @@ static int decode_exec(Decode *s)
         }
     });
 
-    /*
-     * FENCE and FENCE.I are ordering hints for this single-threaded interpreter.
-     * There is no host-side reordering model to update here, so they retire as
-     * no-ops while still consuming the instruction and advancing snpc.
-     */
-    INSTPAT("??????? ????? ????? 000 ????? 00011 11", fence, N, );
+#ifdef RISCV_HAS_A
+    INSTPAT("??????? ????? ????? ??? ????? 01011 11", amo, R, riscv_atomic(s, rd, src1, src2));
+#endif
+
+    /* Stores already invalidate translated code on each physical write. */
+    INSTPAT("??????? ????? ????? 000 ????? 00011 11", fence, N, __atomic_thread_fence(__ATOMIC_SEQ_CST));
     INSTPAT("??????? ????? ????? 001 ????? 00011 11", fence_i, N, );
 
     /*
@@ -1086,22 +1179,15 @@ static int decode_exec(Decode *s)
 /* Fetch one 32-bit RISC-V instruction and execute it through the direct matcher. */
 int isa_exec_once(Decode *s)
 {
-#ifdef CONFIG_RV64
-    word_t inst;
-    vaddr_fault_t fault;
-
-    if (!vaddr_try_ifetch(s->snpc, 4, &inst, &fault))
+    const RiscvAccess fetch = riscv_resolve_ifetch(s->snpc);
+    if (unlikely(fetch.cause != INTR_EMPTY))
     {
-        /* No instruction bits are valid on a fetch fault: do not enter decode. */
         s->isa.inst = 0;
-        riscv_raise_trap(s, fault.cause, fault.addr);
+        riscv_raise_trap(s, fetch.cause, s->snpc);
         return 0;
     }
 
-    s->isa.inst = (uint32_t)inst;
-    s->snpc += 4;
-#else
-    s->isa.inst = inst_fetch(&s->snpc, 4);
-#endif
+    s->isa.inst = pmem_read32(fetch.physical);
+    s->snpc += RISCV_BASE_INSN_BYTES;
     return decode_exec(s);
 }

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 source "$(dirname -- "${BASH_SOURCE[0]}")/net-test-common.sh"
-setup_net_test "$@"
+setup_net_test --bare "$@"
 
 guests=(net-loopback)
 modes=(default off loopback)

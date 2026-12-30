@@ -29,6 +29,11 @@ int nanos_pagewalk_visit(void *root, uintptr_t start, uintptr_t end, NanosPageVi
  */
 int nanos_pagewalk_unmap(void *root, uintptr_t va);
 
+/* Release a fully mapped, page-aligned range of private user leaves.
+ * Drop references to shared data and prune empty page tables, keeping the
+ * root alive. The caller flushes translations before reusing any page. */
+void nanos_pagewalk_release_range(void *root, uintptr_t start, uintptr_t end, void (*release)(void *));
+
 /* Release user data pages, their private tables, and the root. The interval
  * must cover complete root entries. protect() borrows kernel subtrees outside
  * this interval and x86 supervisor subtrees inside it; leave both untouched.

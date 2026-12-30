@@ -16,6 +16,14 @@ config RVE
   depends on ISA_riscv32
   default n
 
+config RV32E_A
+  bool "Enable the A atomic extension on RV32E"
+  depends on RVE
+  default n
+  help
+    Enable word-sized LR/SC and AMOs for Nanos-lite while retaining the
+    sixteen-register RV32E base ISA. Leave this off for RV32EM-only guests.
+
 config RV32_FPU
   bool "Enable RV32 F floating-point extension"
   depends on ISA_riscv32 && !RVE

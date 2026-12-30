@@ -25,10 +25,13 @@ make -C nemu riscv64-am-sdl_defconfig
 make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm FS_MODE=fat32 NEMUFLAGS=-b update run
 ```
 
-Use `riscv32-nemu`, `riscv64-nemu`, `x86-nemu` or `mips32-nemu` for `ARCH`.
-The NEMU configuration must select the corresponding ISA, 128 MiB of memory
-and the display/input devices. Headless configurations disable the visible
-window; enable the VGA screen in `make -C nemu menuconfig` for interaction.
+Use `riscv32-nemu`, `riscv32e-nemu` or `riscv64-nemu` for `ARCH`.
+The NEMU configuration must select the matching ISA, 128 MiB of memory
+and the display and input devices. For RV32E+A, start with
+`make -C nemu riscv32e-nanos-headless_defconfig`. In
+`make -C nemu menuconfig`, enable the VGA screen for interaction and
+disable dummy audio for audible playback. Plain RV32E is for bare-metal
+applications. Guest x86 and MIPS32 ports are future work.
 
 The default NWM image includes Terminal, FCEUX and
 [NavyMusicPlayer](../navy-apps/apps/NavyMusicPlayer/README.md). Click an icon or
@@ -43,7 +46,10 @@ make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm \
   NAVY_APPS="nwm nterm NavyMusicPlayer" NAVY_TESTS="" FS_MODE=fat32 NEMUFLAGS=-b update run
 ```
 
-Use `NANOS_INIT=games` to return to the games image.
+To switch back to the five games, back up the guest disk and rebuild it with
+`NANOS_INIT=games` and `update`. Changing the boot setting alone leaves the
+previous applications on the disk. For another boot of the same image,
+omit `update`.
 
 ## Supported services and limits
 
@@ -62,29 +68,44 @@ files cannot shrink while mapped: `ftruncate` returns `EBUSY`. Unmap first, then
 resize. Partial unmapping is supported for regions created by `mmap`.
 
 There are 128 descriptors per process, 512 shared open descriptions, 64 pipes,
-64 memory files and 64 mapping records per process. The process table reserves
-the original four workload slots and allows 16 forked children. Mapping allocation
-and fork fail when their resource bounds are reached. This is the NWM service set,
-not a complete POSIX kernel: general signals, process groups in `waitpid`,
-arbitrary disk-file mappings and executable/protection-changing mmap are absent.
+64 memory files and 64 mapping records per process. Thread stacks and TLS
+reservations share that mapping budget. NWM occupies slot zero of 20 process
+slots, leaving up to 19 children. A child awaiting `waitpid` still holds its
+slot. The system supports 64 thread slots across all applications. Memory or
+other resource limits may be reached earlier. General signals, process groups
+in `waitpid`, arbitrary disk-file mappings and changing mapping protections
+are unsupported.
 
-Only the selected application's process group and the optional background slot
-are scheduled. NWM's children inherit its group, so they run alongside the
-manager. Other games remain dormant until selected in games mode.
+## Window focus and CPU time
+
+NWM owns the physical display and input queue. It forwards events to a window
+over a pipe and composites its canvas. Every runnable application receives
+[CPU time](THREADS.md). The focused application has weight four, and each
+other application and the manager have weight one. When the manager takes
+focus its own weight becomes four. Only the focused group's PCM reaches the
+host output.
+
+Only the manager may use the [application group calls](../navy-apps/libs/libos/include/navy/app.h).
+`navy_spawn_group()` forks a client into its own group before it becomes
+runnable. Ordinary forks inherit their group. `navy_focus_group(pid)` selects
+the group by its launch PID, and zero returns focus to the manager. A group's
+identity remains valid until its final member exits. NWM checks
+`navy_group_alive(pid)` before closing the window and reaps adopted children
+even if their launcher has already exited.
 
 ## Verification
 
-The end-to-end check builds and boots the IPC, two-window canvas and real-terminal
-launcher tests sequentially on all four ISAs:
+The end-to-end check builds and boots the audio, IPC, two-window canvas
+and real-terminal launcher tests on RV32, RV32E+A and RV64.
 
 ```bash
 bash tools/check-nwm-nanos.sh
 ```
 
-Pass ISA names to run a subset, for example:
+Pass ISA names to run a subset.
 
 ```bash
-bash tools/check-nwm-nanos.sh x86 mips32
+bash tools/check-nwm-nanos.sh riscv32 riscv64
 ```
 
 The check uses a temporary filesystem image, retains its logs and restores the
@@ -95,9 +116,11 @@ and repeated allocation totalling more than guest RAM. The NWM smoke test checks
 both clients' canvas pixels, a composited pixel, and successful child exits.
 The launcher test opens real NTerm through a click and through Return, checks its
 negotiated canvas, types `selftest` and `exit`, and verifies both child exits.
+The launcher also hands one canvas and input pipe down through 24 generations
+of children to check that the window stays open and process slots are reused.
 Mouse input is injected at NWM's event handler in this headless check.
 
-Focused host checks are available separately:
+Run the focused host checks separately with the following commands.
 
 ```bash
 make -C nanos-lite/tests/fat32 test

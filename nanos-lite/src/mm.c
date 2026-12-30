@@ -6,6 +6,7 @@ static uint16_t *page_refs;
 static uintptr_t page_start;
 static size_t page_count;
 static size_t available_pages;
+static size_t peak_pages;
 static size_t search_start;
 
 static uintptr_t page_round_up(uintptr_t value)
@@ -45,6 +46,12 @@ void *new_page(size_t count)
                 }
 
                 available_pages -= count;
+                size_t used = page_count - available_pages;
+                if (used > peak_pages)
+                {
+                    peak_pages = used;
+                }
+
                 search_start = index + 1;
                 return (void *)(page_start + first * PGSIZE);
             }
@@ -104,21 +111,35 @@ void free_page(void *page)
     }
 }
 
+size_t peak_page_count(void)
+{
+    return peak_pages;
+}
+
 size_t free_page_count(void)
 {
     return available_pages;
 }
 
-#ifdef HAS_VME
 static void *pg_alloc(int bytes)
 {
     assert(bytes > 0 && bytes % PGSIZE == 0);
-    void *page = new_page((size_t)bytes / PGSIZE);
+
+    /* Page boundaries are naturally aligned on all four targets. Clear
+     * whole words before exposing a reused page. The byte loop in klib
+     * otherwise holds up every runnable thread during large brk calls. */
+    typedef uintptr_t PageWord __attribute__((__may_alias__));
+    _Static_assert(PGSIZE % sizeof(PageWord) == 0, "A page must contain whole words");
+    PageWord *page = new_page((size_t)bytes / PGSIZE);
     assert(page != NULL);
-    memset(page, 0, (size_t)bytes);
+
+    for (size_t word = 0; word < (size_t)bytes / sizeof(*page); word++)
+    {
+        page[word] = 0;
+    }
+
     return page;
 }
-#endif
 
 int mm_brk(uintptr_t brk)
 {
@@ -129,7 +150,7 @@ int mm_brk(uintptr_t brk)
 
     const uintptr_t begin = page_round_up(current->max_brk);
     const uintptr_t end = page_round_up(brk);
-    const uintptr_t stack_base = (uintptr_t)current->as.area.end - 8u * PGSIZE;
+    const uintptr_t stack_base = (uintptr_t)current->as.area.end - NANOS_STACK_RESERVED;
 
     if (brk < (uintptr_t)current->as.area.start || brk > stack_base || end < brk)
     {
@@ -169,9 +190,7 @@ int mm_brk(uintptr_t brk)
 
     for (uintptr_t address = begin; address < end; address += PGSIZE)
     {
-        void *page = new_page(1);
-        assert(page != NULL);
-        memset(page, 0, PGSIZE);
+        void *page = pg_alloc(PGSIZE);
         map(&current->as, (void *)address, page, MMAP_READ | MMAP_WRITE);
     }
 
@@ -191,6 +210,7 @@ void init_mm(void)
     page_start = page_round_up(begin + maximum_pages * sizeof(*page_refs));
     page_count = (end - page_start) / PGSIZE;
     available_pages = page_count;
+    peak_pages = 0;
     search_start = 0;
     memset(page_refs, 0, maximum_pages * sizeof(*page_refs));
     Log("physical allocator: %zu pages starting at %p", page_count, (void *)page_start);

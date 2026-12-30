@@ -180,13 +180,13 @@ int fat32_is_bad_cluster(uint32_t value)
     return (value & FAT32_ENTRY_MASK) == FAT32_BAD_CLUSTER;
 }
 
-int fat32_read_fat_entry(const Fat32Volume *vol, uint32_t cluster, uint32_t *next_cluster)
+int fat32_read_fat_run(const Fat32Volume *vol, uint32_t cluster, uint32_t limit, uint32_t *next_cluster)
 {
     uint64_t byte_offset;
     size_t entry_offset;
     size_t cache_offset;
 
-    if (vol == 0 || next_cluster == 0)
+    if (vol == 0 || next_cluster == 0 || limit == 0)
     {
         return -1;
     }
@@ -230,8 +230,47 @@ int fat32_read_fat_entry(const Fat32Volume *vol, uint32_t cluster, uint32_t *nex
     }
 
     cache_offset = (size_t)((byte_offset + entry_offset) - cache->fat_sector_cache_offset);
-    *next_cluster = get_le32(&cache->fat_sector_cache[cache_offset]) & FAT32_ENTRY_MASK;
-    return 0;
+    const uint8_t *entries = &cache->fat_sector_cache[cache_offset];
+    *next_cluster = get_le32(entries) & FAT32_ENTRY_MASK;
+
+    if (limit == 1 || *next_cluster != cluster + 1u)
+    {
+        return 1;
+    }
+
+    /*
+     * A far seek through an archive can visit millions of entries in a
+     * non-preemptible syscall. Check every link, but pay for the cache lookup
+     * and FAT geometry checks just once per window. Stop before a fragment
+     * so the caller can remember the exact end of the contiguous prefix.
+     */
+    const size_t available = (cache->fat_sector_cache_size - cache_offset) / FAT32_ENTRY_SIZE;
+    const uint32_t remaining = vol->cluster_count - (cluster - 1u);
+
+    if (limit > available)
+    {
+        limit = (uint32_t)available;
+    }
+
+    if (limit > remaining)
+    {
+        limit = remaining;
+    }
+
+    uint32_t links = 1;
+
+    while (links < limit && (get_le32(&entries[links * FAT32_ENTRY_SIZE]) & FAT32_ENTRY_MASK) == cluster + links + 1u)
+    {
+        links++;
+    }
+
+    *next_cluster = cluster + links;
+    return (int)links;
+}
+
+int fat32_read_fat_entry(const Fat32Volume *vol, uint32_t cluster, uint32_t *next_cluster)
+{
+    return fat32_read_fat_run(vol, cluster, 1, next_cluster) == 1 ? 0 : -1;
 }
 
 int fat32_write_fat_entry(const Fat32Volume *vol, uint32_t cluster, uint32_t value)

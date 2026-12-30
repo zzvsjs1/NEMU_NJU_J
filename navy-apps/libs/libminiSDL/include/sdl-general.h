@@ -43,30 +43,14 @@ int SDL_SetError(const char *fmt, ...);
 int SDL_ShowCursor(int toggle);
 void SDL_WM_SetCaption(const char *title, const char *icon);
 
-typedef struct SDL_mutex
-{
-} SDL_mutex;
+/* SDL mutexes are recursive. Keep the platform's pthread types private. */
+typedef struct SDL_mutex SDL_mutex;
+SDL_mutex *SDL_CreateMutex(void);
+void SDL_DestroyMutex(SDL_mutex *mutex);
+int SDL_mutexP(SDL_mutex *mutex);
+int SDL_mutexV(SDL_mutex *mutex);
 
-static inline SDL_mutex *SDL_CreateMutex()
-{
-    return NULL;
-}
-
-static inline void SDL_DestroyMutex(SDL_mutex *mutex)
-{
-    (void)mutex;
-}
-
-static inline int SDL_mutexP(SDL_mutex *mutex)
-{
-    (void)mutex;
-    return 0;
-}
-
-static inline int SDL_mutexV(SDL_mutex *mutex)
-{
-    (void)mutex;
-    return 0;
-}
+#define SDL_LockMutex SDL_mutexP
+#define SDL_UnlockMutex SDL_mutexV
 
 #endif

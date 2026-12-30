@@ -31,7 +31,7 @@
  * operation has no side effect, and mepc/mtval identify the instruction and
  * effective address that caused the trap.
  */
-static void jit_raise_trap_tval(uint32_t cause, vaddr_t pc, vaddr_t tval)
+void rv32_jit_raise_trap_tval(uint32_t cause, vaddr_t pc, vaddr_t tval)
 {
     cpu.pc = isa_raise_intr_tval((word_t)cause, pc, (word_t)tval);
     difftest_skip_ref();
@@ -1375,20 +1375,9 @@ static bool emit_direct_pmem_guard(rv32_jit_writer_t *w, uint32_t len, rv32_jit_
      * in-PMEM byte range. Any boundary, MMIO, paging, or wraparound case falls
      * back to the existing helper path.
      *
-     * Blocks are tagged by satp and `rv32_jit_block_matches()` rejects a cached block
-     * if satp changes. A block compiled in Bare mode can therefore omit the
-     * runtime satp reload on every memory access; translated-mode blocks still
-     * jump straight to the helper path.
+     * The block tag includes effective data translation, so this path also
+     * covers M-mode direct accesses with Sv32 enabled and MPRV clear.
      */
-
-    if ((cpu.csr.satp & RV32_JIT_SATP_MODE_MASK) != RISCV_SATP_MODE_BARE)
-    {
-        if (!emit_jmp_rel32_placeholder(w, &patch->satp_slow_disp))
-        {
-            return false;
-        }
-    }
-
     return emit_lea_edx_eax_imm(w, 0u - (uint32_t)CONFIG_MBASE) && emit_cmp_edx_imm(w, (uint32_t)CONFIG_MSIZE - len) &&
            emit_jcc_rel32_placeholder(w, 0x87, &patch->range_slow_disp);
 }
@@ -1396,11 +1385,6 @@ static bool emit_direct_pmem_guard(rv32_jit_writer_t *w, uint32_t len, rv32_jit_
 /* Patch every slow-path branch emitted by emit_direct_pmem_guard(). */
 static void patch_direct_pmem_guard(const rv32_jit_pmem_guard_patch_t *patch, const uint8_t *slow_path)
 {
-    if (patch->satp_slow_disp != NULL)
-    {
-        patch_rel32(patch->satp_slow_disp, slow_path);
-    }
-
     patch_rel32(patch->range_slow_disp, slow_path);
 }
 
@@ -1635,7 +1619,7 @@ static bool emit_trap_side_exit_from_eax(rv32_jit_writer_t *w, rv32_jit_reg_cach
                                          bool loop_count_needed)
 {
     return jit_reg_emit_flush_all_dirty(w, regs) && emit_mov_edx_eax(w) && emit_mov_edi_imm(w, cause) && emit_mov_esi_imm(w, cur_pc) &&
-           emit_call_abs(w, (uintptr_t)jit_raise_trap_tval) &&
+           emit_call_abs(w, (uintptr_t)rv32_jit_raise_trap_tval) &&
            (loop_count_needed ? emit_epilogue_return_loop_count(w, exit_count) : emit_epilogue_return_count(w, exit_count));
 }
 
@@ -1666,6 +1650,22 @@ static bool emit_memory_alignment_guard(rv32_jit_writer_t *w, rv32_jit_reg_cache
     }
 
     patch_rel32(aligned_disp, w->cur);
+    return true;
+}
+
+/* A paged memory helper returns RV32_JIT_MEMORY_FAULT after entering the
+ * guest trap handler. Test RAX (TEST rax,rax / JNS) before using EAX or
+ * publishing the next sequential PC. Successful RV32 values have bit 63 zero. */
+static bool emit_memory_fault_guard(rv32_jit_writer_t *w, uint32_t exit_count, bool loop_count_needed)
+{
+    uint8_t *success_disp = NULL;
+    if (!emit_u8(w, 0x48) || !emit_test_eax_eax(w) || !emit_jcc_rel32_placeholder(w, 0x89, &success_disp) ||
+        !(loop_count_needed ? emit_epilogue_return_loop_count(w, exit_count) : emit_epilogue_return_count(w, exit_count)))
+    {
+        return false;
+    }
+
+    patch_rel32(success_disp, w->cur);
     return true;
 }
 
@@ -1713,7 +1713,7 @@ static bool emit_load_instr(rv32_jit_writer_t *w, rv32_jit_reg_cache_t *regs, ui
         return false;
     }
 
-    if ((cpu.csr.satp & RV32_JIT_SATP_MODE_MASK) != RISCV_SATP_MODE_BARE)
+    if (rv32_jit_data_translated())
     {
         rv32_jit_tlb_load_patch_t tlb_guard = {0};
         uint8_t *done_disp = NULL;
@@ -1734,8 +1734,8 @@ static bool emit_load_instr(rv32_jit_writer_t *w, rv32_jit_reg_cache_t *regs, ui
          */
 
         if (!emit_mov_eax_ecx(w) || !jit_reg_emit_flush_all_dirty(w, regs) || !emit_set_pc_imm(w, cur_pc) || !emit_u8(w, 0x89) || !emit_u8(w, 0xc7) ||
-            !emit_call_abs(w, helper) || !emit_load_cpu_base(w) || !emit_load_pmem_base(w) ||
-            (regs->source_refs_loaded && !emit_load_source_refs_base(w)))
+            !emit_call_abs(w, helper) || !emit_memory_fault_guard(w, exit_count, loop_count_needed) || !emit_load_cpu_base(w) ||
+            !emit_load_pmem_base(w) || (regs->source_refs_loaded && !emit_load_source_refs_base(w)))
         {
             return false;
         }
@@ -1812,7 +1812,7 @@ static bool emit_store_instr(rv32_jit_writer_t *w, rv32_jit_reg_cache_t *regs, u
         return false;
     }
 
-    if ((cpu.csr.satp & RV32_JIT_SATP_MODE_MASK) != RISCV_SATP_MODE_BARE)
+    if (rv32_jit_data_translated())
     {
         rv32_jit_tlb_load_patch_t tlb_guard = {0};
         uint8_t *cross_chunk_disp = NULL;
@@ -1845,8 +1845,8 @@ static bool emit_store_instr(rv32_jit_writer_t *w, rv32_jit_reg_cache_t *regs, u
         patch_rel32(page_table_disp, slow_path);
 
         if (!jit_reg_emit_flush_all_dirty(w, regs) || !emit_set_pc_imm(w, cur_pc) || !emit_u8(w, 0x89) || !emit_u8(w, 0xce) ||
-            !emit_call_abs(w, continue_helper) || !emit_load_cpu_base(w) || !emit_test_eax_eax(w) ||
-            !emit_jcc_rel32_placeholder(w, 0x84, &exit_disp) || !emit_load_pmem_base(w) ||
+            !emit_call_abs(w, continue_helper) || !emit_memory_fault_guard(w, exit_count, loop_count_needed) || !emit_load_cpu_base(w) ||
+            !emit_test_eax_eax(w) || !emit_jcc_rel32_placeholder(w, 0x84, &exit_disp) || !emit_load_pmem_base(w) ||
             (regs->source_refs_loaded && !emit_load_source_refs_base(w)) || !emit_jmp_rel32_placeholder(w, &helper_done_disp))
         {
             return false;
@@ -1874,12 +1874,14 @@ static bool emit_store_instr(rv32_jit_writer_t *w, rv32_jit_reg_cache_t *regs, u
      * Stores have two native continuations. Plain PMEM data stores commit inline
      * and continue in the same block; stores that might touch translated source
      * bytes divert to the helper, which invalidates by physical address and exits
-     * before the dispatcher performs the next block lookup.
+     * before the dispatcher performs the next block lookup. Preserve the guest
+     * address in EDI first, since the page-table guard reuses RAX for its table
+     * base even on a direct M-mode store after MPRV has been cleared.
      */
 
     if (!jit_reg_read_eax(w, regs, rs1) || !emit_add_eax_imm(w, (uint32_t)imm_s(instr)) ||
         !emit_memory_alignment_guard(w, regs, len, RISCV32_CAUSE_STORE_ADDR_MISALIGNED, cur_pc, exit_count, loop_count_needed) ||
-        !jit_reg_read_ecx(w, regs, rs2) || !emit_direct_pmem_guard(w, len, &guard) ||
+        !jit_reg_read_ecx(w, regs, rs2) || !emit_mov_edi_eax(w) || !emit_direct_pmem_guard(w, len, &guard) ||
         !emit_store_source_chunk_guard(w, regs, len, &cross_chunk_disp, &source_chunk_disp) || !emit_store_page_table_guard(w, &page_table_disp) ||
         !emit_direct_pmem_store_from_ecx(w, len) || !emit_jmp_rel32_placeholder(w, &done_disp))
     {
@@ -1900,8 +1902,8 @@ static bool emit_store_instr(rv32_jit_writer_t *w, rv32_jit_reg_cache_t *regs, u
      * dispatcher may run another block, but it will start from the post-store PC.
      */
 
-    if (!jit_reg_emit_flush_all_dirty(w, regs) || !emit_set_pc_imm(w, cur_pc) || !emit_u8(w, 0x89) || !emit_u8(w, 0xc7) || !emit_u8(w, 0x89) ||
-        !emit_u8(w, 0xce) || !emit_call_abs(w, helper) || !emit_load_cpu_base(w) || !emit_set_pc_imm(w, next_pc) ||
+    if (!jit_reg_emit_flush_all_dirty(w, regs) || !emit_set_pc_imm(w, cur_pc) || !emit_u8(w, 0x89) || !emit_u8(w, 0xce) ||
+        !emit_call_abs(w, helper) || !emit_load_cpu_base(w) || !emit_set_pc_imm(w, next_pc) ||
         !(loop_count_needed ? emit_epilogue_return_loop_count(w, exit_count) : emit_epilogue_return_count(w, exit_count)))
     {
         return false;

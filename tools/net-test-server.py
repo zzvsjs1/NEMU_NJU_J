@@ -70,28 +70,32 @@ def echo_datagram(sock, report):
     sock.sendto(data, peer)
 
 
+def receive_request(connection):
+    request = bytearray()
+    while len(request) < len(TCP_REQUEST):
+        chunk = connection.recv(len(TCP_REQUEST) - len(request))
+        if not chunk:
+            raise RuntimeError("guest closed before the complete TCP request")
+
+        request.extend(chunk)
+
+    if request != TCP_REQUEST:
+        raise RuntimeError("corrupt TCP request")
+
+    return request
+
+
 def exchange_stream(listener, report):
     connection, _ = listener.accept()
 
     with connection:
         connection.settimeout(15)
-        request = bytearray()
-
-        while len(request) < len(TCP_REQUEST):
-            chunk = connection.recv(len(TCP_REQUEST) - len(request))
-
-            if not chunk:
-                raise RuntimeError("guest closed before the complete TCP request")
-
-            request.extend(chunk)
-
-        if request != TCP_REQUEST:
-            raise RuntimeError("corrupt TCP request")
-
+        request = receive_request(connection)
         connection.sendall(b"first part")
 
         # Require a guest acknowledgement instead of timing two write calls.
-        if connection.recv(1) != b"+":
+        acknowledgement = connection.recv(1)
+        if acknowledgement not in (b"+", b">"):
             raise RuntimeError("unexpected TCP acknowledgement")
 
         connection.sendall(request)
@@ -101,6 +105,11 @@ def exchange_stream(listener, report):
             print(f"TCP {len(request)}", file=report, flush=True)
 
         connection.sendall(b"second part")
+        if acknowledgement == b">":
+            # TCP FIN ends only our sending direction. The kernel probe
+            # fills its own send window after it observes the EOF.
+            connection.shutdown(socket.SHUT_WR)
+            receive_request(connection)
 
 
 def main():

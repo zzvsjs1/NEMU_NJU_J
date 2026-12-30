@@ -2,7 +2,6 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/times.h>
-#include <assert.h>
 #include <time.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -20,6 +19,9 @@
 #include "syscall.h"
 #include "syscall_trap.h"
 #include "nanos_abi.h"
+
+#include <malloc.h>
+#include "pthread/internal.h"
 
 #ifndef CLOCK_REALTIME
 #define CLOCK_REALTIME ((clockid_t)1)
@@ -77,17 +79,54 @@ void _exit(int status)
         ;
 }
 
+/* Deliver cancellation at the public POSIX boundary. Newlib calls the _r
+ * variants while it owns temporary buffers or reserved FILE slots. Those
+ * paths use the raw entries below so a syscall error returns to their
+ * cleanup code before the next cancellation point can exit this thread. */
+int open(const char *path, int flags, ...)
+{
+    mode_t mode = 0;
+    if (flags & O_CREAT)
+    {
+        va_list args;
+        va_start(args, flags);
+        mode = va_arg(args, int);
+        va_end(args);
+    }
+
+    /* Nonblocking open and close are also used for Newlib's internal
+     * cleanup. Only their public POSIX wrappers consume cancellation. */
+    pthread_testcancel();
+    return syscall_result(nanos_trap(SYS_open, (intptr_t)path, flags, mode));
+}
+
+_READ_WRITE_RETURN_TYPE read(int fd, void *buf, size_t count)
+{
+    return syscall_result(nanos_cancellable_trap(SYS_read, fd, (intptr_t)buf, count));
+}
+
+_READ_WRITE_RETURN_TYPE write(int fd, const void *buf, size_t count)
+{
+    return syscall_result(nanos_cancellable_trap(SYS_write, fd, (intptr_t)buf, count));
+}
+
+int close(int fd)
+{
+    pthread_testcancel();
+    return syscall_result(nanos_trap(SYS_close, fd, 0, 0));
+}
+
 int _open(const char *path, int flags, mode_t mode)
 {
-    return syscall_result(_syscall_(SYS_open, (intptr_t)path, (intptr_t)flags, (intptr_t)mode));
+    return syscall_result(_syscall_(SYS_open, (intptr_t)path, flags, mode));
 }
 
 _READ_WRITE_RETURN_TYPE _write(int fd, const void *buf, size_t count)
 {
-    return syscall_result(_syscall_(SYS_write, (intptr_t)fd, (intptr_t)buf, (intptr_t)count));
+    return syscall_result(_syscall_(SYS_write, fd, (intptr_t)buf, count));
 }
 
-void *_sbrk(ptrdiff_t increment)
+static void *adjust_break(ptrdiff_t increment)
 {
     extern char _end;
     static uintptr_t program_break;
@@ -140,14 +179,24 @@ void *_sbrk(ptrdiff_t increment)
     return (void *)old_break;
 }
 
+void *_sbrk(ptrdiff_t increment)
+{
+    /* Direct sbrk callers must serialise with the allocator. Newlib's heap
+     * lock is recursive because malloc also calls through this entry point. */
+    __malloc_lock(_REENT);
+    void *result = adjust_break(increment);
+    __malloc_unlock(_REENT);
+    return result;
+}
+
 _READ_WRITE_RETURN_TYPE _read(int fd, void *buf, size_t count)
 {
-    return syscall_result(_syscall_(SYS_read, (intptr_t)fd, (intptr_t)buf, (intptr_t)count));
+    return syscall_result(_syscall_(SYS_read, fd, (intptr_t)buf, count));
 }
 
 int _close(int fd)
 {
-    return syscall_result(_syscall_(SYS_close, (intptr_t)fd, (intptr_t)0, (intptr_t)0));
+    return syscall_result(_syscall_(SYS_close, fd, 0, 0));
 }
 
 /*
@@ -170,7 +219,7 @@ int socket(int domain, int type, int protocol)
 
 int connect(int fd, const struct sockaddr *address, socklen_t length)
 {
-    return syscall_result(_syscall_(SYS_connect, fd, (intptr_t)address, length));
+    return syscall_result(nanos_cancellable_trap(SYS_connect, fd, (intptr_t)address, length));
 }
 
 /* The descriptor, buffer and length occupy all three argument registers.
@@ -183,7 +232,7 @@ static ssize_t socket_transfer(int operation, int fd, const void *buffer, size_t
         return -1;
     }
 
-    return syscall_result(_syscall_(operation, fd, (intptr_t)buffer, (intptr_t)length));
+    return syscall_result(nanos_cancellable_trap(operation, fd, (intptr_t)buffer, (intptr_t)length));
 }
 
 ssize_t send(int fd, const void *buffer, size_t length, int flags)
@@ -214,7 +263,7 @@ int resolve_ipv4(const char *name, struct in_addr *address)
         return -1;
     }
 
-    return syscall_result(_syscall_(SYS_resolve_ipv4, (intptr_t)name, (intptr_t)length, (intptr_t)address));
+    return syscall_result(nanos_cancellable_trap(SYS_resolve_ipv4, (intptr_t)name, (intptr_t)length, (intptr_t)address));
 }
 
 off_t _lseek(int fd, off_t offset, int whence)
@@ -222,9 +271,16 @@ off_t _lseek(int fd, off_t offset, int whence)
     return syscall_result(_syscall_(SYS_lseek, (intptr_t)fd, (intptr_t)offset, (intptr_t)whence));
 }
 
+/* Both traps validate and write the caller's buffer directly, so an
+ * inaccessible fractional field must be detected before either store. */
+_Static_assert(sizeof(time_t) == sizeof(long) || sizeof(time_t) == sizeof(int64_t), "unsupported Navy time_t width");
+_Static_assert(offsetof(struct timeval, tv_usec) == sizeof(time_t) && sizeof(suseconds_t) == sizeof(long), "unsupported Navy timeval layout");
+_Static_assert(offsetof(struct timespec, tv_nsec) == sizeof(time_t) && sizeof(((struct timespec *)0)->tv_nsec) == sizeof(long),
+               "unsupported Navy timespec layout");
+
 int _gettimeofday(struct timeval *tv, void *tz)
 {
-    return _syscall_(SYS_gettimeofday, (intptr_t)tv, (intptr_t)tz, (intptr_t)0);
+    return syscall_result(_syscall_(SYS_gettimeofday, (intptr_t)tv, (intptr_t)tz, NAVY_CLOCK_LAYOUT));
 }
 
 time_t _time(time_t *t)
@@ -254,7 +310,7 @@ int clock_gettime(clockid_t clock_id, struct timespec *tp)
         return -1;
     }
 
-    ret = _syscall_(SYS_clock_gettime, (intptr_t)clock_id, (intptr_t)tp, 0);
+    ret = _syscall_(SYS_clock_gettime, (intptr_t)clock_id, (intptr_t)tp, NAVY_CLOCK_LAYOUT);
 
     if (ret < 0)
     {
@@ -370,7 +426,9 @@ int _mkdir(const char *path, mode_t mode)
 
 int _kill(int pid, int sig)
 {
-    _exit(-SYS_kill);
+    (void)pid;
+    (void)sig;
+    errno = ENOTSUP;
     return -1;
 }
 
@@ -381,7 +439,7 @@ pid_t _getpid()
 
 pid_t _fork()
 {
-    return syscall_result(_syscall_(SYS_fork, 0, 0, 0));
+    return syscall_result(navy_fork());
 }
 
 pid_t vfork()
@@ -392,14 +450,9 @@ pid_t vfork()
 
 int _link(const char *d, const char *n)
 {
-#ifdef __NAVY_CXX_RUNTIME__
-    /* The filesystem has no hard-link operation. Report this to error_code. */
     (void)d;
     (void)n;
     errno = ENOSYS;
-#else
-    assert(0);
-#endif
     return -1;
 }
 
@@ -489,21 +542,23 @@ pid_t _wait(int *status)
 
 pid_t waitpid(pid_t pid, int *status, int options)
 {
-    return syscall_result(_syscall_(SYS_wait, (intptr_t)pid, (intptr_t)status, options));
+    return syscall_result(nanos_cancellable_trap(SYS_wait, (intptr_t)pid, (intptr_t)status, options));
 }
 
 clock_t _times(struct tms *buf)
 {
-    /* RV64 clock ticks are 64-bit; narrowing first loses time after 2^31 us. */
-    intptr_t ret = _syscall_(SYS_times, (intptr_t)buf, 0, 0);
-
-    if (ret < 0)
+    /* A wrapping elapsed word can look just like a negative errno on a
+     * 32-bit guest. Request a separate status and specify the units so
+     * the kernel can convert its 64-bit counters before narrowing them. */
+    _Static_assert(1000000u % CLOCKS_PER_SEC == 0, "Newlib ticks must divide the kernel microsecond timebase");
+    _Static_assert(sizeof(clock_t) == sizeof(uintptr_t), "the times ABI uses native-width counters");
+    uintptr_t elapsed;
+    if (syscall_result(_syscall_(SYS_times, (intptr_t)buf, (intptr_t)&elapsed, 1000000u / CLOCKS_PER_SEC)) < 0)
     {
-        errno = EFAULT;
         return (clock_t)-1;
     }
 
-    return (clock_t)ret;
+    return (clock_t)elapsed;
 }
 
 int pipe(int pipefd[2])
@@ -595,39 +650,20 @@ int munmap(void *address, size_t length)
     return syscall_result(_syscall_(SYS_munmap, (intptr_t)address, length, 0));
 }
 
-unsigned int sleep(unsigned int seconds)
-{
-#ifdef __NAVY_CXX_RUNTIME__
-    errno = ENOSYS;
-    return seconds;
-#else
-    assert(0);
-    return -1;
-#endif
-}
-
 ssize_t readlink(const char *pathname, char *buf, size_t bufsiz)
 {
-#ifdef __NAVY_CXX_RUNTIME__
     (void)pathname;
     (void)buf;
     (void)bufsiz;
     errno = ENOSYS;
-#else
-    assert(0);
-#endif
     return -1;
 }
 
 int symlink(const char *target, const char *linkpath)
 {
-#ifdef __NAVY_CXX_RUNTIME__
     (void)target;
     (void)linkpath;
     errno = ENOSYS;
-#else
-    assert(0);
-#endif
     return -1;
 }
 

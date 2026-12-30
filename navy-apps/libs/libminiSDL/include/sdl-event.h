@@ -173,6 +173,7 @@ typedef union
 } SDL_Event;
 
 int SDL_PushEvent(SDL_Event *ev);
+void SDL_PumpEvents(void);
 int SDL_PollEvent(SDL_Event *ev);
 int SDL_WaitEvent(SDL_Event *ev);
 int SDL_PeepEvents(SDL_Event *ev, int numevents, int action, uint32_t mask);

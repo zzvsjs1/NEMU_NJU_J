@@ -1,17 +1,107 @@
 #include <NDL.h>
-#include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <sdl-audio.h>
+#include <sdl-general.h>
+#include "internal.h"
 
-static char sdl_error_message[256] = "No SDL error recorded";
+#include <sched.h>
+#include <stdbool.h>
+
+static _Thread_local char sdl_error_message[256] = "No SDL error recorded";
+
+pthread_mutex_t SDL_QueueMutex;
+pthread_mutex_t SDL_AudioMutex;
+
+static int reserve_mutexes(void)
+{
+    /* Navy recycles idle static mutexes. Reserve both explicitly before
+     * publishing either, even when an entry point precedes SDL_Init.
+     * Keep them for the process lifetime so SDL_Quit cannot destroy a
+     * lock underneath a late event post or an audio operation. */
+    enum
+    {
+        EMPTY,
+        INITIALISING,
+        READY
+    };
+
+    static unsigned state;
+    while (__atomic_load_n(&state, __ATOMIC_ACQUIRE) != READY)
+    {
+        unsigned expected = EMPTY;
+        if (!__atomic_compare_exchange_n(&state, &expected, INITIALISING, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+        {
+            sched_yield();
+            continue;
+        }
+
+        /* pthread_once cannot report failure and allow another attempt. */
+        int error = pthread_mutex_init(&SDL_QueueMutex, NULL);
+        if (!error)
+        {
+            error = pthread_mutex_init(&SDL_AudioMutex, NULL);
+            if (error)
+                pthread_mutex_destroy(&SDL_QueueMutex);
+        }
+
+        __atomic_store_n(&state, error ? EMPTY : READY, __ATOMIC_RELEASE);
+        return error;
+    }
+
+    return 0;
+}
+
+int SDL_LockInternal(pthread_mutex_t *mutex, int *previous)
+{
+    int error = pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, previous);
+    if (error)
+        return SDL_SetError("miniSDL: cannot disable cancellation (%d)", error);
+
+    error = reserve_mutexes();
+    if (!error)
+        error = pthread_mutex_lock(mutex);
+
+    if (error)
+    {
+        pthread_setcancelstate(*previous, NULL);
+        return SDL_SetError("miniSDL: mutex unavailable (%d)", error);
+    }
+
+    return 0;
+}
+
+void SDL_UnlockInternal(pthread_mutex_t *mutex, int previous)
+{
+    int error = pthread_mutex_unlock(mutex);
+    if (error)
+        SDL_SetError("miniSDL: mutex unlock failed (%d)", error);
+
+    pthread_setcancelstate(previous, NULL);
+}
 
 int SDL_Init(uint32_t flags)
 {
+    if (SDL_InitEvents() < 0)
+        return -1;
+
     return NDL_Init(flags);
 }
 
 void SDL_Quit()
 {
+    if (!SDL_RequireGuiThread())
+        return;
+
+    /* The callback can post an event. Join before closing either the wake
+     * pipe or any descriptors and mappings owned by NDL. */
+    if (SDL_ShutdownAudio() < 0)
+        return;
+
+    SDL_ResetTimers();
+    SDL_QuitEvents();
+
     NDL_Quit();
 }
 
@@ -37,14 +127,6 @@ char *SDL_GetError()
 
 int SDL_SetError(const char *fmt, ...)
 {
-    /*
-     * SDL callers often report a failed operation by immediately printing
-     * SDL_GetError().  Returning a fixed placeholder hides the useful reason,
-     * which made video-mode failures look like a generic Navy limitation.  A
-     * single process-local buffer matches miniSDL's single-threaded execution
-     * model and is enough to carry the most recent failure across that API
-     * boundary.
-     */
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(sdl_error_message, sizeof(sdl_error_message), fmt, ap);
@@ -52,6 +134,80 @@ int SDL_SetError(const char *fmt, ...)
 
     sdl_error_message[sizeof(sdl_error_message) - 1] = '\0';
     return -1;
+}
+
+struct SDL_mutex
+{
+    pthread_mutex_t handle;
+};
+
+SDL_mutex *SDL_CreateMutex(void)
+{
+    SDL_mutex *mutex = calloc(1, sizeof(*mutex));
+    if (!mutex)
+    {
+        SDL_SetError("SDL_CreateMutex: allocation failed");
+        return NULL;
+    }
+
+    pthread_mutexattr_t attributes;
+    int error = pthread_mutexattr_init(&attributes);
+
+    if (!error)
+    {
+        error = pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_RECURSIVE);
+        if (!error)
+            error = pthread_mutex_init(&mutex->handle, &attributes);
+
+        pthread_mutexattr_destroy(&attributes);
+    }
+
+    if (error)
+    {
+        SDL_SetError("SDL_CreateMutex: pthread error %d", error);
+        free(mutex);
+        return NULL;
+    }
+
+    return mutex;
+}
+
+void SDL_DestroyMutex(SDL_mutex *mutex)
+{
+    if (!mutex)
+        return;
+
+    if (pthread_mutex_destroy(&mutex->handle) != 0)
+    {
+        SDL_SetError("SDL_DestroyMutex: mutex is still in use");
+        return;
+    }
+
+    free(mutex);
+}
+
+int SDL_mutexP(SDL_mutex *mutex)
+{
+    if (!mutex)
+        return SDL_SetError("SDL_LockMutex: null mutex");
+
+    int error = pthread_mutex_lock(&mutex->handle);
+    if (error)
+        return SDL_SetError("SDL_LockMutex: pthread error %d", error);
+
+    return 0;
+}
+
+int SDL_mutexV(SDL_mutex *mutex)
+{
+    if (!mutex)
+        return SDL_SetError("SDL_UnlockMutex: null mutex");
+
+    int error = pthread_mutex_unlock(&mutex->handle);
+    if (error)
+        return SDL_SetError("SDL_UnlockMutex: pthread error %d", error);
+
+    return 0;
 }
 
 int SDL_ShowCursor(int toggle)

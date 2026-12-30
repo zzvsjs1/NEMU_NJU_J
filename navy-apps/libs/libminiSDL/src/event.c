@@ -1,7 +1,17 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
 #include <NDL.h>
 #include <SDL.h>
 #include <assert.h>
 #include <string.h>
+#include <errno.h>
+#include "internal.h"
+
+#include <fcntl.h>
+#include <pthread.h>
+#include <unistd.h>
 
 #define keyname(k) #k,
 
@@ -28,6 +38,83 @@ static uint8_t mouseButtons = 0;
 static SDL_Event eventQueue[EVENT_QUEUE_SIZE];
 static int queueHead = 0;
 static int queueTail = 0;
+
+static _Thread_local int queue_cancel_state;
+static _Thread_local bool gui_thread;
+static int wake_pipe[2] = {-1, -1};
+static bool wake_pending;
+
+int SDL_IsGuiThread(void)
+{
+    return gui_thread;
+}
+
+int SDL_RequireGuiThread(void)
+{
+    if (!gui_thread)
+        SDL_SetError("This operation requires the SDL GUI thread");
+
+    return gui_thread;
+}
+
+static int lock_queue(void)
+{
+    /* The non-recursive queue lock covers device I/O and wake pipe updates.
+     * A cancellation point must leave neither a locked mutex nor a token
+     * without its corresponding event. Callbacks run after unlock_queue. */
+    return SDL_LockInternal(&SDL_QueueMutex, &queue_cancel_state);
+}
+
+static void unlock_queue(void)
+{
+    SDL_UnlockInternal(&SDL_QueueMutex, queue_cancel_state);
+}
+
+int SDL_InitEvents(void)
+{
+    int result = 0;
+    if (lock_queue() < 0)
+        return -1;
+
+    if (wake_pipe[0] >= 0 && !gui_thread)
+        result = SDL_SetError("SDL_Init: another thread owns the GUI");
+    else if (wake_pipe[0] < 0 && pipe2(wake_pipe, O_CLOEXEC | O_NONBLOCK) < 0)
+        result = SDL_SetError("SDL_Init: event pipe error %d", errno);
+    else
+        gui_thread = true;
+
+    unlock_queue();
+    return result;
+}
+
+void SDL_QuitEvents(void)
+{
+    if (lock_queue() < 0)
+        return;
+
+    close(wake_pipe[0]);
+    close(wake_pipe[1]);
+    wake_pipe[0] = wake_pipe[1] = -1;
+    wake_pending = gui_thread = false;
+    queueHead = queueTail = 0;
+    memset(keyStates, 0, sizeof(keyStates));
+    mouseX = mouseY = mouseButtons = 0;
+    unlock_queue();
+}
+
+static int notify_gui(void)
+{
+    /* One token covers every queued user event. Add it while holding the
+     * queue lock so a post between the empty check and poll cannot be lost. */
+    if (gui_thread || wake_pending)
+        return 0;
+
+    if (wake_pipe[1] < 0 || write(wake_pipe[1], "e", 1) != 1)
+        return SDL_SetError("SDL_PushEvent: cannot wake the GUI");
+
+    wake_pending = true;
+    return 0;
+}
 
 static int queueEmpty(void)
 {
@@ -183,15 +270,19 @@ static int dequeueEvent(SDL_Event *ev)
         return 0;
     }
 
-    *ev = eventQueue[queueHead];
-    queueHead = (queueHead + 1) % EVENT_QUEUE_SIZE;
+    if (ev)
+    {
+        *ev = eventQueue[queueHead];
+        queueHead = (queueHead + 1) % EVENT_QUEUE_SIZE;
+    }
+
     return 1;
 }
 
 // Find the index of 'name' in keyname[], or -1 if not found.
 static int lookupKeycode(const char *name)
 {
-    for (int i = 0; i < KEANAME_COUNT; i++)
+    for (size_t i = 0; i < KEANAME_COUNT; i++)
     {
         if (strcmp(name, keyname[i]) == 0)
         {
@@ -202,12 +293,12 @@ static int lookupKeycode(const char *name)
     return -1;
 }
 
-/* Read every raw NDL input record and enqueue translated SDL events. */
+/* Bound each pump so continuous input cannot monopolise SDL_PollEvent. */
 static void pumpInputEvents(void)
 {
     char buf[64];
 
-    while (true)
+    for (int i = 0; i < EVENT_QUEUE_SIZE / 2; ++i)
     {
         const int n = NDL_PollEvent(buf, sizeof(buf));
 
@@ -216,7 +307,7 @@ static void pumpInputEvents(void)
             break;
         }
 
-        buf[(n < (int)sizeof(buf) ? n : sizeof(buf) - 1)] = '\0';
+        buf[n < (int)sizeof(buf) ? n : (int)sizeof(buf) - 1] = '\0';
 
         char prefix[3] = {};
 
@@ -318,45 +409,82 @@ int SDL_PushEvent(SDL_Event *ev)
 {
     if (ev == NULL)
         return -1;
-    /*
-     * User events share the same queue as device events.  Updating derived state
-     * here is harmless for non-input events and keeps manually injected input
-     * consistent with events read from NDL.
-     */
-    enqueueEvent(ev);
-    return 0;
+
+    if (lock_queue() < 0)
+        return -1;
+
+    int result = notify_gui();
+    if (result == 0)
+        enqueueEvent(ev);
+
+    unlock_queue();
+    return result;
 }
 
 void SDL_PumpEvents(void)
 {
-    void SDL_CheckTimers(void);
+    if (!SDL_RequireGuiThread())
+        return;
 
-    /*
-     * miniSDL has no background event thread.  Polling events is also the safe
-     * point for timers and audio because games call it frequently and all three
-     * services remain serialised on the main thread.
-     */
+    if (lock_queue() < 0)
+        return;
+
     pumpInputEvents();
-    SDL_CheckTimers();
+    unlock_queue();
 
-    SDL_PumpAudio();
+    /* Timer callbacks can enqueue events and must run outside the lock. */
+    SDL_CheckTimers();
 }
 
 int SDL_PollEvent(SDL_Event *ev)
 {
+    if (!SDL_RequireGuiThread())
+        return 0;
+
     SDL_PumpEvents();
-    return dequeueEvent(ev);
+    if (lock_queue() < 0)
+        return 0;
+
+    const int result = dequeueEvent(ev);
+    unlock_queue();
+    return result;
 }
 
 int SDL_WaitEvent(SDL_Event *event)
 {
-    /*
-     * The Navy environment does not provide a blocking SDL wait primitive.  The
-     * busy wait still calls SDL_PollEvent(), so timers and audio continue to be
-     * pumped while the application waits for input.
-     */
+    if (!SDL_RequireGuiThread())
+        return 0;
+
     while (!SDL_PollEvent(event))
-    { /* busy-wait */
+    {
+        if (lock_queue() < 0)
+            return 0;
+
+        if (wake_pending)
+        {
+            char token;
+            if (read(wake_pipe[0], &token, 1) != 1)
+            {
+                unlock_queue();
+                SDL_SetError("SDL_WaitEvent: invalid wake pipe");
+                return 0;
+            }
+
+            wake_pending = false;
+        }
+
+        const bool queued = !queueEmpty();
+        const int wake_fd = wake_pipe[0];
+        unlock_queue();
+
+        if (queued)
+            continue;
+
+        if (NDL_WaitInput(SDL_NextWaitMs(), wake_fd) < 0 && errno != EINTR)
+        {
+            SDL_SetError("SDL_WaitEvent: input wait error %d", errno);
+            return 0;
+        }
     }
 
     return 1;
@@ -369,13 +497,31 @@ int SDL_PeepEvents(SDL_Event *ev, int numevents, int action, uint32_t mask)
 
     if (action == SDL_ADDEVENT)
     {
+        if (!ev)
+            return -1;
+
+        if (lock_queue() < 0)
+            return -1;
+
+        if (notify_gui() < 0)
+        {
+            unlock_queue();
+            return -1;
+        }
+
         for (int i = 0; i < numevents; i++)
             enqueueEvent(&ev[i]);
 
+        unlock_queue();
         return numevents;
     }
 
+    if (!SDL_RequireGuiThread())
+        return -1;
+
     SDL_PumpEvents();
+    if (lock_queue() < 0)
+        return -1;
 
     int matched = 0;
     SDL_Event tmp[EVENT_QUEUE_SIZE];
@@ -411,12 +557,20 @@ int SDL_PeepEvents(SDL_Event *ev, int numevents, int action, uint32_t mask)
     for (int i = 0; i < tmp_count; i++)
         enqueueEventRaw(&tmp[i]);
 
+    unlock_queue();
     return matched;
 }
 
 uint8_t *SDL_GetKeyState(int *numkeys)
 {
+    if (!SDL_RequireGuiThread())
+        return NULL;
+
+    if (lock_queue() < 0)
+        return NULL;
+
     pumpInputEvents();
+    unlock_queue();
 
     // Return size of our array
 
@@ -431,6 +585,12 @@ uint8_t *SDL_GetKeyState(int *numkeys)
 
 uint8_t SDL_GetMouseState(int *x, int *y)
 {
+    if (!SDL_RequireGuiThread())
+        return 0;
+
+    if (lock_queue() < 0)
+        return 0;
+
     pumpInputEvents();
 
     if (x)
@@ -438,5 +598,8 @@ uint8_t SDL_GetMouseState(int *x, int *y)
 
     if (y)
         *y = mouseY;
-    return mouseButtons;
+
+    const uint8_t buttons = mouseButtons;
+    unlock_queue();
+    return buttons;
 }

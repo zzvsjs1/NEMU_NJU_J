@@ -6,9 +6,6 @@
 #include "../../../abstract-machine/am/src/platform/nemu/include/nemu.h"
 #undef NEMU_PLATFORM_CONSTANTS_ONLY
 
-#if (NEMU_SC55_PREPARED || NEMU_SCEMU_PREPARED) && (defined(CONFIG_ISA_riscv32) || defined(CONFIG_ISA_riscv64))
-#include <isa-jit.h>
-#endif
 #if NEMU_SC55_PREPARED
 #include "../../../navy-apps/apps/doom/sc55/navy_sc55.h"
 #endif
@@ -106,11 +103,9 @@ static bool synth_command(unsigned model)
     if (!run_command(model, command, arg, guest_to_host(addr)))
         return false;
 
-#if (NEMU_SC55_PREPARED || NEMU_SCEMU_PREPARED) && (defined(CONFIG_ISA_riscv32) || defined(CONFIG_ISA_riscv64))
-    // DMA bypasses paddr_write(), including its translated-code invalidation.
-    if (command == NEMU_SYNTH_RENDER && unlikely(isa_jit_invalidation_active))
-        isa_jit_invalidate_paddr(addr, (int)*arg);
-#endif
+    if (command == NEMU_SYNTH_RENDER)
+        paddr_written(addr, *arg);
+
     return true;
 }
 

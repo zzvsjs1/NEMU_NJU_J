@@ -3,6 +3,10 @@
 #include <assert.h>
 #include <fcntl.h>
 #include <errno.h>
+/* glibc marks the poll buffer write-only. Our stub also checks its inputs. */
+#define poll host_poll
+#include <poll.h>
+#undef poll
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -21,7 +25,17 @@ static int canvas_mapped;
 /* NULL chunks model EAGAIN between fragments; reads never add a terminator. */
 static const char *input_chunks[16];
 static size_t input_count, input_index, input_offset;
-static unsigned read_calls;
+static unsigned read_calls, wait_calls;
+static short poll_events = POLLIN;
+
+int poll(struct pollfd *fds, nfds_t count, int timeout)
+{
+    /* Every simulated EAGAIN in the handshake must sleep on fd 3. */
+    assert(count == 1 && fds[0].fd == 3 && fds[0].events == POLLIN && timeout == -1);
+    ++wait_calls;
+    fds[0].revents = poll_events;
+    return 1;
+}
 
 static void set_input(const char *const chunks[], size_t count)
 {
@@ -51,6 +65,12 @@ int clock_gettime(clockid_t clock_id, struct timespec *result)
 
 int open(const char *path, int flags, ...)
 {
+    if (standalone && !strcmp(path, "/dev/keyboard"))
+    {
+        errno = EMFILE;
+        return -1;
+    }
+
     /* Managed clients must never reopen the physical event or framebuffer device. */
     assert(standalone && !strcmp(path, "/dev/framebuffer") && (flags & O_ACCMODE) == O_WRONLY);
     return 6;
@@ -232,9 +252,22 @@ static void check_event_stream(void)
     set_input(coalesced, 1);
     assert(NDL_PollMouse(event, sizeof(event)) == 0 && read_calls == 0);
     assert(NDL_PollKeyboard(event, sizeof(event)) == 5 && memcmp(event, "kd A\n", 5) == 0);
+    assert(NDL_WaitInput(-1, -1) == 1 && wait_calls == 0);
     expect_event("ku A\n");
     assert(NDL_PollKeyboard(event, sizeof(event)) == 0);
     expect_event("nwm smoke ok\n");
+
+    /* Drain a last complete record before signalling a closed manager.
+     * Invalid descriptors and I/O errors need different diagnostics. */
+    poll_events = POLLIN | POLLHUP;
+    assert(NDL_WaitInput(-1, -1) == 1);
+    poll_events = POLLHUP;
+    assert(NDL_WaitInput(-1, -1) == -1 && errno == EPIPE);
+    poll_events = POLLNVAL;
+    assert(NDL_WaitInput(-1, -1) == -1 && errno == EBADF);
+    poll_events = POLLERR;
+    assert(NDL_WaitInput(-1, -1) == -1 && errno == EIO);
+    poll_events = POLLIN;
 
     /* A short caller buffer must leave the complete record available to retry. */
     const char *fragmented[] = {"kd ", NULL, "B\nku", NULL, " B\n"};
@@ -278,7 +311,9 @@ static void check_canvas(int request_default_size, int mouse, int cursor)
 
     int width = request_default_size ? 0 : 4;
     int height = request_default_size ? 0 : 3;
+    wait_calls = 0;
     NDL_OpenCanvas(&width, &height);
+    assert(wait_calls == (request_default_size || cursor ? 1u : 0u));
     assert(width == 4 && height == 3 && control_closed == 1);
     assert(canvas_map_calls == 1 && canvas_mapped);
 
@@ -353,6 +388,7 @@ static void check_standalone_cursor(void)
     assert(unsetenv("NWM_APP") == 0);
     assert(NDL_Init(0) == 0);
     assert(NDL_SetCursor(FRAMEBUFFER_CURSOR_ARROW) == -1 && errno == ENODEV);
+    assert(NDL_WaitInput(0, -1) == -1 && errno == EMFILE);
 
     int width = 0, height = 0;
     NDL_OpenCanvas(&width, &height);

@@ -93,7 +93,7 @@ int main(void)
     short samples[400 * 2] = {0};
     music_module_t *m = &DG_music_module;
 
-    assert(m->Init() && device_open && synth_open && hook && queue_blocks == 2);
+    assert(m->Init() && device_open && synth_open && hook && queue_blocks == 4);
 
     void *song = m->RegisterSong(mus, sizeof(mus));
     assert(song);
@@ -120,9 +120,9 @@ int main(void)
 
     /* The SFX module owns this mixer and its queue setting. */
     device_open = 1;
-    queue_blocks = 3;
-    assert(m->Init() && queue_blocks == 3);
+    queue_blocks = 2;
+    assert(m->Init() && queue_blocks == 2);
 
     m->Shutdown();
-    assert(device_open && device_closes == 1 && queue_blocks == 3);
+    assert(device_open && device_closes == 1 && queue_blocks == 2);
 }

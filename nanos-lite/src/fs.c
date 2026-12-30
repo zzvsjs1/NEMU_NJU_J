@@ -1,4 +1,6 @@
 #include <fs.h>
+#include <device.h>
+#include <poll.h>
 #include "fs_path.h"
 #include "fs_internal.h"
 
@@ -103,11 +105,6 @@ enum
 #endif
 };
 
-static int require_read_write(int flags)
-{
-    return (flags & FS_O_ACCMODE) == FS_O_RDWR ? 0 : -FS_EINVAL;
-}
-
 static SpecialFile special_files[] = {
     [FD_STDIN] = {.name = "stdin", .permissions = 0666u},
     [FD_STDOUT] = {.name = "stdout", .permissions = 0666u, .write = serial_write},
@@ -116,7 +113,13 @@ static SpecialFile special_files[] = {
     [FD_KEYBOARD] = {.name = "/dev/keyboard", .permissions = 0444u, .read = keyboard_read},
     [FD_MOUSE] = {.name = "/dev/mouse", .permissions = 0444u, .read = mouse_read},
     [FD_SERIAL] = {.name = "/dev/serial", .permissions = 0222u, .write = serial_write},
-    [FD_AUDIO] = {.name = "/dev/audio", .permissions = 0666u, .read = audio_read, .write = audio_write, .ioctl = audio_ioctl, .acquire = require_read_write},
+    [FD_AUDIO] = {.name = "/dev/audio",
+                  .permissions = 0666u,
+                  .read = audio_read,
+                  .write = audio_write,
+                  .ioctl = audio_ioctl,
+                  .acquire = audio_acquire,
+                  .release = audio_release},
 #if defined(__PLATFORM_NEMU)
 #define SYNTH_DEVICE(path, prefix)                                                                                       \
     {.name = path, .permissions = 0666u, .read = prefix##_read, .write = prefix##_write, .ioctl = prefix##_ioctl,       \
@@ -415,7 +418,10 @@ static void close_descriptor(FsProcess *process, int fd)
     if (descriptor->open != NULL)
     {
         release_description(descriptor->open);
-        memset(descriptor, 0, sizeof(*descriptor));
+        /* Wait registrations refer to the fd and its generation. Closing a
+         * descriptor cancels them even if open or dup2 immediately reuses it. */
+        unsigned next = descriptor->generation + 1;
+        *descriptor = (FsDescriptor){.generation = next};
     }
 }
 
@@ -466,6 +472,20 @@ void fs_process_clone(FsProcess *destination, const FsProcess *source)
         if (destination->entries[fd].open != NULL)
         {
             destination->entries[fd].open->references++;
+        }
+    }
+}
+
+void fs_process_drop_audio(FsProcess *process)
+{
+    /* A spawned group's stream belongs to that group alone. The manager
+     * keeps its reference, so dropping the clone cannot release its endpoint. */
+    for (int fd = 0; fd < FS_MAX_DESCRIPTORS; fd++)
+    {
+        OpenFile *open = process->entries[fd].open;
+        if (open && open->kind == OPEN_SPECIAL && open->special == FD_AUDIO)
+        {
+            close_descriptor(process, fd);
         }
     }
 }
@@ -711,7 +731,6 @@ size_t fs_write(int fd, const void *buffer, size_t length)
 
     if (open->kind == OPEN_PIPE_WRITE)
     {
-        open->pending_write = length;
         return fs_pipe_write(open->pipe, buffer, length);
     }
 
@@ -1002,16 +1021,61 @@ bool fs_is_nonblocking(int fd)
     return open != NULL && (open->flags & FS_O_NONBLOCK) != 0;
 }
 
-bool fs_would_block(int fd, bool writing)
+bool fs_would_block(int fd, bool writing, size_t length)
 {
     OpenFile *open = open_file(fd);
+
+    if (open && open->kind == OPEN_SPECIAL && open->special == FD_AUDIO && writing)
+    {
+        return true;
+    }
 
     if (open == NULL || open->kind != (writing ? OPEN_PIPE_WRITE : OPEN_PIPE_READ))
     {
         return false;
     }
 
-    return fs_pipe_blocked(open->pipe, writing, open->pending_write);
+    return fs_pipe_blocked(open->pipe, writing, length);
+}
+
+int fs_poll_events(const FsProcess *process, int fd, int events, size_t length, int display, int group)
+{
+    if (fd < 0)
+    {
+        return 0;
+    }
+
+    if (fd >= FS_MAX_DESCRIPTORS || process->entries[fd].open == NULL)
+    {
+        return POLLNVAL;
+    }
+
+    const OpenFile *open = process->entries[fd].open;
+    int ready = (open->readable ? POLLIN : 0) | (open->writable ? POLLOUT : 0);
+
+    if (open->kind == OPEN_PIPE_READ || open->kind == OPEN_PIPE_WRITE)
+    {
+        ready = fs_pipe_events(open->pipe, open->kind == OPEN_PIPE_WRITE, length);
+    }
+    else if (open->kind == OPEN_SPECIAL)
+    {
+        if (open->special == FD_KEYBOARD || open->special == FD_MOUSE)
+        {
+            ready = device_input_pending(display, open->special == FD_MOUSE) ? POLLIN : 0;
+        }
+        else if (open->special == FD_AUDIO)
+        {
+            ready = POLLIN | (device_audio_writable(group) ? POLLOUT : 0);
+        }
+    }
+#ifdef NANOS_NET
+    else if (open->kind == OPEN_SOCKET)
+    {
+        ready = net_poll_events(open->socket);
+    }
+#endif
+
+    return ready & (events | POLLERR | POLLHUP | POLLNVAL);
 }
 
 #ifdef NANOS_NET
@@ -1287,7 +1351,7 @@ static int fill_nanos_dirent(NanosDirent *dent, const FsDirent *entry, int64_t n
  */
 int fs_getdents(int fd, void *buf, int len)
 {
-    NanosDirent *dst = (NanosDirent *)buf;
+    unsigned char *dst = buf;
     size_t used = 0;
     const size_t record_len = sizeof(NanosDirent);
 
@@ -1320,7 +1384,9 @@ int fs_getdents(int fd, void *buf, int len)
             break;
         }
 
-        if (fill_nanos_dirent(&dst[used / record_len], &entry, next_offset) != 0)
+        /* A raw getdents destination may start at any mapped byte. */
+        NanosDirent record;
+        if (fill_nanos_dirent(&record, &entry, next_offset) != 0)
         {
             open->dir = saved_dir;
 
@@ -1332,6 +1398,7 @@ int fs_getdents(int fd, void *buf, int len)
             break;
         }
 
+        memcpy(dst + used, &record, record_len);
         used += record_len;
         open->offset = open->dir.u.fat32.next_entry_index;
     }

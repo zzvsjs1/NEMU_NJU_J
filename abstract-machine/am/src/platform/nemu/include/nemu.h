@@ -46,6 +46,7 @@ enum
     NEMU_RTC_EPOCH_US_LO = 0x10u,
     NEMU_RTC_EPOCH_US_HI = 0x14u,
     NEMU_RTC_MMIO_SIZE = 0x18u,
+    NEMU_RTC_CPU_US_LO = 0x20u, /* A separate 8-byte range after the keyboard. */
 };
 
 /*
@@ -74,6 +75,11 @@ enum
 /* CURSOR uses BLIT_SRC as a shape number, never as a guest address.
  * Keeping the command in the existing block lets older devices ignore it. */
 #define NEMU_VGACTL_BLIT_CMD_CURSOR 2u
+/* BACKING copies a single page-bounded byte range between guest mappings.
+ * SRC and POS are source and destination addresses. SIZE is the byte count.
+ * Only an explicit acknowledgement permits skipping the guest fallback. */
+#define NEMU_VGACTL_BLIT_CMD_BACKING 3u
+#define NEMU_VGACTL_BLIT_BACKING_DONE 4u
 #define NEMU_VGACTL_CAPTURE_CMD_COPY 1u
 
 #define AUDIO_ADDR (DEVICE_BASE + 0x0000200)

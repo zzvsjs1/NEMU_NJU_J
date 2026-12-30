@@ -21,6 +21,9 @@ enum
     SYS_link,
     SYS_unlink,
     SYS_wait,
+    /* A null second argument returns raw elapsed microseconds, as before.
+     * Supply a uintptr_t output pointer and microseconds per tick in the
+     * last two arguments to receive scaled counters and a separate status. */
     SYS_times,
     SYS_gettimeofday,
     SYS_stat,
@@ -43,7 +46,21 @@ enum
     SYS_connect,
     SYS_send,
     SYS_recv,
-    SYS_resolve_ipv4
+    SYS_resolve_ipv4,
+    SYS_thread_create,
+    SYS_thread_self,
+    SYS_thread_exit,
+    SYS_thread_join,
+    SYS_thread_detach,
+    SYS_thread_wait,
+    SYS_thread_wake,
+    SYS_thread_cancel,
+    SYS_thread_cancel_state,
+    SYS_nanosleep,
+    SYS_poll,
+    SYS_spawn_group,
+    SYS_focus_group,
+    SYS_group_alive
 };
 
 #endif

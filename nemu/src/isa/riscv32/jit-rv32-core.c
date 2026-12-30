@@ -3,6 +3,7 @@
 #ifndef CONFIG_RV64
 
 #include "jit-rv32-internal.h"
+#include <memory/atomic.h>
 
 #if RV32_JIT_ENABLED
 #include <sys/mman.h>
@@ -193,13 +194,14 @@ void isa_jit_invalidate_paddr(paddr_t addr, int len)
 
     /*
      * Physical writes are the common point shared by interpreter stores, JIT
-     * helper stores, interpreter stores, and devices.  Two independent JIT caches
+     * helper stores, atomic operations and devices. Two independent JIT caches
      * can become stale here:
      *
      *   1. native blocks translated from overwritten instruction bytes;
      *   2. local Sv32 translations whose root or level-0 PTE page was modified.
      *
-     * The source-code check below uses the half-open interval [addr, addr + len).
+     * The exclusive end of the last word in RV32 can be 2^32. Widen both
+     * intervals before adding their lengths so the overlap check still works.
      */
 
     if (len <= 0 || rv32_jit_code == NULL)
@@ -218,7 +220,7 @@ void isa_jit_invalidate_paddr(paddr_t addr, int len)
         return;
     }
 
-    const paddr_t end = addr + (paddr_t)len;
+    const uint64_t end = (uint64_t)addr + len;
 
     for (size_t i = 0; i < RV32_JIT_CACHE_SIZE; i++)
     {
@@ -229,7 +231,7 @@ void isa_jit_invalidate_paddr(paddr_t addr, int len)
             continue;
         }
 
-        const paddr_t block_end = block->paddr_start + block->source_len;
+        const uint64_t block_end = (uint64_t)block->paddr_start + block->source_len;
 
         if (addr < block_end && end > block->paddr_start)
         {
@@ -250,6 +252,13 @@ void isa_jit_invalidate_paddr(paddr_t addr, int len)
 bool isa_jit_exec(uint64_t remaining, uint32_t device_budget, uint32_t *executed)
 {
     *executed = 0;
+
+    /* AMOs and LR/SC fall back to the interpreter. Its physical store hook
+     * must also see every intervening write, including a same-value store.
+     * Native direct stores bypass that hook, so defer dispatch until SC or
+     * an invalidation consumes this CPU's reservation. */
+    if (unlikely(pmem_has_reservation()))
+        return false;
 
     if (remaining == 0 || device_budget == 0)
     {

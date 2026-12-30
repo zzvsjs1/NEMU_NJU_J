@@ -2,10 +2,11 @@
 
 [English](README.md) · 简体中文
 
-本项目基于[南京大学的 NEMU](https://github.com/NJU-ProjectN/nemu)，可以在模拟的 RISC-V 或 IA-32 机器上启动 Nanos-lite。
+本项目基于[南京大学的 NEMU](https://github.com/NJU-ProjectN/nemu)。
 仓库包含模拟器、内核和 Navy 应用，从单步调试指令到运行图形桌面都可以在这里完成。
+[Nanos-lite 调度器和线程运行库](nanos-lite/THREADS.md)目前面向 RV32、RV32E+A 和 RV64，x86（IA-32）和 MIPS32 客户机移植留待后续完成。
 
-- 支持 RV32、RV64 和 IA-32。在 x86-64 主机上可启用即时编译（JIT）加速。
+- 在 x86-64 主机上运行 RV32 和 RV64 程序时，可启用即时编译（JIT）加速。
 - 可以单步执行指令、查看寄存器和内存，或用 DiffTest 对比执行结果。
 - 在 [NWM 桌面](nanos-lite/NWM.md)上用键盘和鼠标操作应用，播放音频，读写 FAT32 磁盘。
 
@@ -45,6 +46,7 @@ make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm FS_MODE=fat32 NEMUFLAGS=
 | 指南 | 内容 |
 | --- | --- |
 | [CPU 和 JIT](guide/execution.zh-CN.md) | 指令集、浮点运算、异常处理与 JIT 配置 |
+| [调度与线程](nanos-lite/THREADS.md) | 前后台 CPU 份额、pthread、线程局部存储与单进程检查 |
 | [设备](guide/devices.zh-CN.md) | 显示、输入、时钟、音频与磁盘 |
 | [Navy 应用](navy-apps/README.md#中文) | 编译应用、在 Linux 上运行、安装到客户机 |
 | [窗口管理器](navy-apps/apps/nwm/README.md) | 快捷键与应用通信协议 |

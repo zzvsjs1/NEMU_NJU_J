@@ -1,4 +1,5 @@
 #include "fs_internal.h"
+#include <poll.h>
 
 /* One page also matches the maximum write size guaranteed atomic by this pipe. */
 enum
@@ -53,6 +54,22 @@ bool fs_pipe_blocked(const FsPipe *pipe, bool writing, size_t length)
     }
 
     return pipe->writers != 0 && pipe->used == 0;
+}
+
+int fs_pipe_events(const FsPipe *pipe, bool writing, size_t length)
+{
+    if (writing)
+    {
+        if (!pipe->readers)
+        {
+            return POLLERR;
+        }
+
+        return fs_pipe_blocked(pipe, true, length) ? 0 : POLLOUT;
+    }
+
+    /* Data queued before the final close remains readable alongside HUP. */
+    return (pipe->used ? POLLIN : 0) | (pipe->writers ? 0 : POLLHUP);
 }
 
 size_t fs_pipe_read(FsPipe *pipe, void *buffer, size_t length)

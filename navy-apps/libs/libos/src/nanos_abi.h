@@ -6,6 +6,13 @@
 
 #include "nanos_syscall_abi.h"
 
+/* Keep public clock calls and pthread's internal monotonic reads on the
+ * same layout. LP64 already carries 64-bit seconds in the original ABI. */
+enum
+{
+    NAVY_CLOCK_LAYOUT = sizeof(time_t) == sizeof(long) ? 0 : NANOS_TIME64
+};
+
 /*
  * Translate a project-owned Nanos stat record into newlib's public struct stat.
  * The caller passes a libc struct, but the kernel never sees that libc layout.

@@ -2,6 +2,7 @@
 #include <SDL_mixer.h>
 #include <assert.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +24,10 @@ typedef struct
 
 static int lock_calls;
 static int unlock_calls;
+static int audio_lock_depth;
+static int device_open;
+static void (*before_shutdown)(void);
+static char audio_error[256];
 static unsigned queue_target, first_refill_target;
 static void *tracked_free_forbidden;
 static int tracked_free_forbidden_count;
@@ -52,16 +57,50 @@ static void tracked_free(void *ptr)
         } \
     } while (0)
 
+char *SDL_GetError(void)
+{
+    return audio_error;
+}
+
+int SDL_SetError(const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    vsnprintf(audio_error, sizeof(audio_error), format, args);
+    va_end(args);
+    return -1;
+}
+
 int SDL_OpenAudio(SDL_AudioSpec *desired, SDL_AudioSpec *obtained)
 {
+    if (device_open)
+        return -1;
+
+    device_open = 1;
     queue_target = UINT_MAX;
+
     if (obtained != NULL)
         *obtained = *desired;
+
+    return 0;
+}
+
+int SDL_ShutdownAudio(void)
+{
+    /* A callback holds this lock too. Joining its worker here would deadlock. */
+    if (audio_lock_depth != 0)
+        return SDL_SetError("audio lock held");
+
+    if (before_shutdown)
+        before_shutdown();
+
+    device_open = 0;
     return 0;
 }
 
 void SDL_CloseAudio(void)
 {
+    (void)SDL_ShutdownAudio();
 }
 
 void SDL_SetAudioQueueTarget(unsigned blocks)
@@ -77,11 +116,14 @@ void SDL_PauseAudio(int pause_on)
 
 void SDL_LockAudio(void)
 {
+    audio_lock_depth++;
     lock_calls++;
 }
 
 void SDL_UnlockAudio(void)
 {
+    CHECK(audio_lock_depth > 0);
+    audio_lock_depth--;
     unlock_calls++;
 }
 
@@ -418,6 +460,29 @@ static void test_music_hook_mixes_before_effects(void)
     Mix_CloseAudio();
 }
 
+static void test_idle_channels_and_music_hook(void)
+{
+    Uint8 stream[4] = {0};
+    Uint8 sample = 142;
+    CHECK(Mix_OpenAudio(22050, AUDIO_U8, 1, 64) == 0);
+    CHECK(Mix_AllocateChannels(56) == 56);
+
+    mixer_callback(NULL, stream, sizeof(stream));
+    CHECK(memcmp(stream, (Uint8[4]){128, 128, 128, 128}, sizeof(stream)) == 0);
+    Mix_HookMusic(write_hook_music, &sample);
+    mixer_callback(NULL, stream, sizeof(stream));
+    CHECK(memcmp(stream, (Uint8[4]){142, 142, 142, 142}, sizeof(stream)) == 0);
+
+    /* The worker can finish a source or invoke a completion hook while
+     * another thread is reading playback state or replacing the hook. */
+    reset_lock_counts();
+    Mix_ChannelFinished(NULL);
+    Mix_HookMusicFinished(NULL);
+    CHECK(!Mix_PlayingMusic());
+    CHECK(lock_calls == 3 && unlock_calls == 3);
+    Mix_CloseAudio();
+}
+
 static void test_music_replacement_clears_previous_music(void)
 {
     Mix_Music *first = Mix_LoadMUS("navy-apps/fsimg/share/music/rhythm/empty.ogg");
@@ -553,6 +618,95 @@ static void test_first_refill_uses_requested_queue(void)
     Mix_CloseAudio();
 }
 
+static void test_locked_close_preserves_playback(void)
+{
+    Mix_Chunk *chunk = make_test_chunk(1);
+    CHECK(Mix_OpenAudio(22050, AUDIO_S16SYS, 1, 64) == 0);
+    CHECK(Mix_PlayChannel(0, chunk, -1) == 0);
+
+    SDL_LockAudio();
+    Mix_CloseAudio();
+    SDL_UnlockAudio();
+
+    CHECK(device_open);
+    CHECK(strcmp(Mix_GetError(), "audio lock held") == 0);
+    reset_lock_counts();
+    CHECK(Mix_QuerySpec(NULL, NULL, NULL) == 1);
+    CHECK(lock_calls == 1 && unlock_calls == 1);
+    CHECK(Mix_Playing(0) == 1);
+
+    Mix_CloseAudio();
+    CHECK(!device_open);
+    CHECK(Mix_QuerySpec(NULL, NULL, NULL) == 0);
+    CHECK(Mix_Playing(0) == 0);
+    Mix_FreeChunk(chunk);
+}
+
+static void close_from_hook(void *userdata, Uint8 *stream, int len)
+{
+    int *calls = userdata;
+    (*calls)++;
+    Mix_CloseAudio();
+    memset(stream, 139, len);
+}
+
+static void service_last_callback(void)
+{
+    /* Model the worker acquiring the lock between Mix_CloseAudio dropping
+     * it and SDL_ShutdownAudio stopping the device. */
+    Uint8 stream[2];
+    SDL_LockAudio();
+    mixer_callback(NULL, stream, sizeof(stream));
+    SDL_UnlockAudio();
+
+    CHECK(stream[0] == 128 && stream[1] == 128);
+    CHECK(Mix_OpenAudio(22050, AUDIO_U8, 1, 64) == -1);
+}
+
+static void test_callback_close_preserves_hook(void)
+{
+    Uint8 stream[2];
+    int calls = 0;
+    CHECK(Mix_OpenAudio(22050, AUDIO_U8, 1, 64) == 0);
+    Mix_HookMusic(close_from_hook, &calls);
+
+    for (int i = 0; i < 2; i++)
+    {
+        SDL_LockAudio();
+        mixer_callback(NULL, stream, sizeof(stream));
+        SDL_UnlockAudio();
+        CHECK(stream[0] == 139 && stream[1] == 139);
+    }
+
+    before_shutdown = service_last_callback;
+    Mix_CloseAudio();
+    before_shutdown = NULL;
+
+    CHECK(calls == 2);
+    CHECK(!device_open);
+    CHECK(Mix_OpenAudio(22050, AUDIO_U8, 1, 64) == 0);
+    Mix_CloseAudio();
+}
+
+static void test_failed_open_keeps_existing_channels(void)
+{
+    SDL_AudioSpec raw = {.freq = 22050, .format = AUDIO_U8, .channels = 1, .samples = 64};
+    CHECK(SDL_OpenAudio(&raw, NULL) == 0);
+    CHECK(Mix_OpenAudio(22050, AUDIO_U8, 1, 64) == -1);
+    CHECK(Mix_QuerySpec(NULL, NULL, NULL) == 0);
+    CHECK(Mix_AllocateChannels(-1) == 0);
+
+    CHECK(Mix_AllocateChannels(2) == 2);
+    CHECK(Mix_OpenAudio(22050, AUDIO_U8, 1, 64) == -1);
+    CHECK(Mix_AllocateChannels(-1) == 2);
+    CHECK(device_open);
+
+    SDL_CloseAudio();
+    CHECK(Mix_OpenAudio(22050, AUDIO_U8, 1, 64) == 0);
+    CHECK(Mix_AllocateChannels(-1) == 2);
+    Mix_CloseAudio();
+}
+
 typedef void (*TestFn)(void);
 
 typedef struct
@@ -562,8 +716,12 @@ typedef struct
 } TestCase;
 
 static const TestCase tests[] = {
+    {"locked-close", test_locked_close_preserves_playback},
+    {"callback-close", test_callback_close_preserves_hook},
+    {"failed-open", test_failed_open_keeps_existing_channels},
     {"first-refill", test_first_refill_uses_requested_queue},
     {"music-hook", test_music_hook_mixes_before_effects},
+    {"idle-channels", test_idle_channels_and_music_hook},
     {"muted-channel", test_muted_channel_stays_muted_on_play},
     {"replace-channel", test_specific_channel_replacement_finishes_old_channel},
     {"free-chunk", test_free_chunk_respects_allocated_and_reports_finished_channel},

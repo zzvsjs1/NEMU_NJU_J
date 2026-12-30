@@ -1,6 +1,8 @@
 #include <cpu/cpu.h>
+#include <device/alarm.h>
 #include <cpu/exec.h>
 #include <cpu/difftest.h>
+#include <memory/atomic.h>
 #include <inttypes.h>
 #if !defined(CONFIG_ISA_riscv32) && !defined(CONFIG_ISA_riscv64) && !defined(CONFIG_ISA_x86) && !defined(CONFIG_ISA_mips32)
 #include <isa-all-instr.h>
@@ -20,7 +22,7 @@
  */
 #define MAX_INSTR_TO_PRINT 10
 /*
- * device_update() itself is wall-clock gated to TIMER_HZ, so checking it after
+ * device_update() itself is wall-clock gated to DEVICE_HZ, so checking it after
  * every tiny translated batch mostly pays repeated get_time() and dispatch
  * overhead.  Keep this value a power of two: should_update_device_after() uses a
  * cheap mask to carry the leftover guest-instruction count after each check.
@@ -35,6 +37,7 @@ const rtlreg_t rzero = 0;
 rtlreg_t tmp_reg[6];
 
 void device_update();
+void audio_shutdown(void);
 
 #if !defined(CONFIG_ISA_riscv32) && !defined(CONFIG_ISA_riscv64) && !defined(CONFIG_ISA_x86) && !defined(CONFIG_ISA_mips32)
 void fetch_decode(Decode *s, vaddr_t pc);
@@ -266,6 +269,7 @@ static void statistic(void)
 #if defined(CONFIG_ISA_riscv32) || defined(CONFIG_ISA_riscv64) || defined(CONFIG_ISA_x86)
     isa_jit_dump_stats();
 #endif
+    pmem_atomic_stats();
 }
 
 /*
@@ -332,6 +336,13 @@ void fetch_decode(Decode *s, vaddr_t pc)
  */
 static inline word_t query_pending_intr()
 {
+#if defined(CONFIG_DEVICE) && !defined(CONFIG_TARGET_AM)
+    if (unlikely(__atomic_load_n(&alarm_pending, __ATOMIC_RELAXED)))
+    {
+        alarm_dispatch();
+    }
+#endif
+
 #if defined(CONFIG_ISA_riscv32) || defined(CONFIG_ISA_riscv64)
     /*
      * Most JIT batches have no pending interrupt. Avoid the heavier ISA
@@ -416,6 +427,10 @@ void cpu_exec(uint64_t n)
         printf("Program execution has ended. To restart the program, exit NEMU and run again.\n");
         return;
     default:
+#if defined(CONFIG_DEVICE) && !defined(CONFIG_TARGET_AM)
+        /* Ignore virtual-timer events accumulated while the monitor was stopped. */
+        __atomic_store_n(&alarm_pending, 0, __ATOMIC_RELAXED);
+#endif
         nemu_state.state = NEMU_RUNNING;
     }
 
@@ -599,6 +614,7 @@ void cpu_exec(uint64_t n)
         }
         // fall through
     case NEMU_QUIT:
+        IFDEF(CONFIG_HAS_AUDIO, audio_shutdown());
         statistic();
     }
 }

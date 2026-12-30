@@ -3,6 +3,9 @@
 #include <unistd.h>
 #include <stdlib.h>
 #include <NDL.h>
+#if defined(__NAVY__) && !defined(__ISA_NATIVE__)
+#include <navy/app.h>
+#endif
 
 const int tile_shift = 4;
 
@@ -223,10 +226,21 @@ void WindowManager::set_focus(Window *win)
 {
     leave_client();
 
+    if (focus == win)
+        return;
+
     if (focus)
     {
+        release_keys();
         focus->draw();
     }
+
+#if defined(__NAVY__) && !defined(__ISA_NATIVE__)
+    /* NWM still owns the physical input and framebuffer. The foreground
+     * window supplies the scheduled group and the audible PCM stream. */
+    if (navy_focus_group(win ? win->child_pid : 0) < 0)
+        perror("nwm: focus");
+#endif
 
     focus = win;
 

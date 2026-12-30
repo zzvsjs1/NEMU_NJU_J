@@ -13,6 +13,11 @@ enum
     RTC_EPOCH_US_LO = 16,
     RTC_EPOCH_US_HI = 20,
     RTC_MMIO_SIZE = 24,
+
+    /* The original RTC ends immediately before the keyboard at 0x60.
+     * Keep its ABI and put the CPU clock in the unused 0x68..0x6f gap. */
+    RTC_CPU_US_LO = 0x20,
+    RTC_CPU_SIZE = 8,
 };
 
 static void publish_u64(uint32_t low_offset, uint64_t value)
@@ -56,6 +61,15 @@ static void rtc_io_handler(uint32_t offset, int len, bool is_write)
     }
 }
 
+static void cpu_time_handler(uint32_t offset, int len, bool is_write)
+{
+    assert(offset + len <= RTC_CPU_SIZE);
+    if (!is_write && offset == 0)
+    {
+        publish_u64(RTC_CPU_US_LO, get_cpu_time_us());
+    }
+}
+
 #ifndef CONFIG_TARGET_AM
 static void timer_intr()
 {
@@ -74,11 +88,14 @@ static void timer_intr()
 
 void init_timer()
 {
-    rtc_port_base = (uint32_t *)new_space(RTC_MMIO_SIZE);
+    rtc_port_base = (uint32_t *)new_space(RTC_CPU_US_LO + RTC_CPU_SIZE);
+    uint8_t *cpu_port = (uint8_t *)rtc_port_base + RTC_CPU_US_LO;
 #ifdef CONFIG_HAS_PORT_IO
     add_pio_map("rtc", CONFIG_RTC_PORT, rtc_port_base, RTC_MMIO_SIZE, rtc_io_handler);
+    add_pio_map("cpu-time", CONFIG_RTC_PORT + RTC_CPU_US_LO, cpu_port, RTC_CPU_SIZE, cpu_time_handler);
 #else
     add_mmio_map("rtc", CONFIG_RTC_MMIO, rtc_port_base, RTC_MMIO_SIZE, rtc_io_handler);
+    add_mmio_map("cpu-time", CONFIG_RTC_MMIO + RTC_CPU_US_LO, cpu_port, RTC_CPU_SIZE, cpu_time_handler);
 #endif
 
     IFNDEF(CONFIG_TARGET_AM, add_alarm_handle(timer_intr));

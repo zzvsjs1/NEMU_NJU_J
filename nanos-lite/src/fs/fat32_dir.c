@@ -1478,7 +1478,10 @@ int fat32_create_path(Fat32Volume *vol, const char *path, uint8_t attr, Fat32Dir
 
     if ((attr & FAT32_ATTR_DIRECTORY) != 0)
     {
-        const int result = fat32_alloc_cluster(vol, parent_cluster, &first_cluster);
+        /* A child directory starts a new chain. Asking for the cluster
+         * after its parent can scan all installed game data from the root.
+         * Let the allocator validate the volume's next-free hint instead. */
+        const int result = fat32_alloc_cluster(vol, 0, &first_cluster);
         if (result != 0)
             return result;
 

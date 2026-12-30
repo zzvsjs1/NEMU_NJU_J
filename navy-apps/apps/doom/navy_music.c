@@ -210,7 +210,11 @@ static void play(void *handle, boolean looping)
 
 static boolean is_playing(void)
 {
-    return playing != NULL;
+    SDL_LockAudio();
+    const boolean active = playing != NULL;
+    SDL_UnlockAudio();
+
+    return active;
 }
 
 static snddevice_t devices[] = {SNDDEVICE_SB, SNDDEVICE_GENMIDI, SNDDEVICE_SOUNDCANVAS};

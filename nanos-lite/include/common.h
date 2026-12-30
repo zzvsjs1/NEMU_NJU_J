@@ -1,11 +1,9 @@
 #ifndef __COMMON_H__
 #define __COMMON_H__
 
-/* Uncomment these macros to enable corresponding functionality. */
+/* Every user programme enters an AM context in its own address space. */
 #define HAS_CTE
 #define HAS_VME
-//#define MULTIPROGRAM
-//#define TIME_SHARING
 
 // #define STRACE
 
@@ -16,11 +14,9 @@
 #include <inttypes.h>
 
 /*
- * These time types are part of the Nanos-to-Navy syscall ABI.  Navy newlib in
- * this tree defines _USE_LONG_TIME_T, so 32-bit user programs lay out
- * timeval/timespec as two long-sized fields.  Keep the kernel definitions in
- * lock-step with that ABI; otherwise tv_usec/tv_nsec lands at the wrong offset
- * and user-space timers degrade to whole-second precision.
+ * The original Nanos-to-Navy syscall ABI uses two native longs for timeval
+ * and timespec. Keep that layout for existing binaries. New ILP32 pthread
+ * callers request 64-bit seconds explicitly with the NANOS_TIME64 tag.
  */
 typedef long time_t;
 typedef long suseconds_t;

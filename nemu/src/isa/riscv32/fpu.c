@@ -395,7 +395,6 @@ static bool fp_check_store_alignment(Decode *s, word_t address, int length)
 /* Preserve FP registers, fflags and FS when address translation faults. */
 static bool fp_read_memory(Decode *s, word_t address, int length, word_t *value)
 {
-#ifdef CONFIG_RV64
     vaddr_fault_t fault;
 
     if (!vaddr_try_read(address, length, value, &fault))
@@ -403,16 +402,12 @@ static bool fp_read_memory(Decode *s, word_t address, int length, word_t *value)
         fp_raise_trap(s, fault.cause, fault.addr);
         return false;
     }
-#else
-    *value = vaddr_read(address, length);
-#endif
 
     return true;
 }
 
 static bool fp_write_memory(Decode *s, word_t address, int length, word_t value)
 {
-#ifdef CONFIG_RV64
     vaddr_fault_t fault;
 
     if (!vaddr_try_write(address, length, value, &fault))
@@ -420,9 +415,6 @@ static bool fp_write_memory(Decode *s, word_t address, int length, word_t value)
         fp_raise_trap(s, fault.cause, fault.addr);
         return false;
     }
-#else
-    vaddr_write(address, length, value);
-#endif
 
     return true;
 }
@@ -449,10 +441,11 @@ static bool fp_load_doubleword(Decode *s, word_t address, uint64_t *value)
 
     *value = data;
 #else
-    const uint64_t low = (uint32_t)vaddr_read(address, RISCV_FP32_BYTES);
-    const uint64_t high = (uint32_t)vaddr_read(address + RISCV_FP32_BYTES, RISCV_FP32_BYTES);
+    word_t low, high;
+    if (!fp_read_memory(s, address, RISCV_FP32_BYTES, &low) || !fp_read_memory(s, address + RISCV_FP32_BYTES, RISCV_FP32_BYTES, &high))
+        return false;
 
-    *value = low | (high << 32);
+    *value = low | ((uint64_t)high << 32);
 #endif
 
     return true;
@@ -463,8 +456,8 @@ static void fp_store_doubleword(Decode *s, word_t address, uint64_t value)
 #ifdef CONFIG_RV64
     fp_write_memory(s, address, RISCV_FP64_BYTES, value);
 #else
-    vaddr_write(address, RISCV_FP32_BYTES, (uint32_t)value);
-    vaddr_write(address + RISCV_FP32_BYTES, RISCV_FP32_BYTES, (uint32_t)(value >> 32));
+    if (fp_write_memory(s, address, RISCV_FP32_BYTES, (uint32_t)value))
+        fp_write_memory(s, address + RISCV_FP32_BYTES, RISCV_FP32_BYTES, (uint32_t)(value >> 32));
 #endif
 }
 #endif

@@ -1,4 +1,5 @@
 #include <net.h>
+#include <poll.h>
 #include <errno.h>
 #include <lwip/netif.h>
 #include <lwip/prot/ip4.h>
@@ -31,6 +32,7 @@ struct NetSocket
     /* A completed handshake leaves both flags set until the caller retries connect(). */
     bool connecting;
     bool connected;
+    bool awaiting_ack;
     bool eof;
     int error;
 };
@@ -41,6 +43,43 @@ struct NetSocket
  */
 static NetSocket sockets[NANOS_MAX_SOCKETS];
 
+static bool tcp_writable(const NetSocket *socket)
+{
+    /* A sequence of small writes can exhaust the pbuf queue before the
+     * byte window is full. Poll and send must agree on both limits. */
+    return !socket->awaiting_ack && tcp_sndbuf(socket->tcp) && tcp_sndqueuelen(socket->tcp) < TCP_SND_QUEUELEN;
+}
+
+int net_poll_events(const NetSocket *socket)
+{
+    if (socket->type == NANOS_SOCK_DGRAM)
+    {
+        return (socket->datagram != NULL ? POLLIN : 0) | (net_ready() ? POLLOUT : 0);
+    }
+
+    int events = socket->stream.used ? POLLIN : 0;
+    if (socket->error)
+    {
+        return events | POLLERR;
+    }
+
+    if (socket->eof)
+    {
+        /* FIN only closes the peer's sending direction. An unrequested
+         * POLLHUP would also wake a writer still waiting for an ACK. */
+        events |= POLLIN;
+    }
+
+    /* An unstarted connect may retry after DHCP. During a handshake a TCP
+     * socket is writable only once the established callback has fired. */
+    if (socket->connected ? tcp_writable(socket) : (!socket->connecting && net_ready()))
+    {
+        events |= POLLOUT;
+    }
+
+    return events;
+}
+
 static int socket_error(err_t error)
 {
     switch (error)
@@ -49,6 +88,7 @@ static int socket_error(err_t error)
         return 0;
     case ERR_MEM:
     case ERR_BUF:
+        return -ENOBUFS;
     case ERR_WOULDBLOCK:
         return -EAGAIN;
     case ERR_TIMEOUT:
@@ -79,6 +119,13 @@ static void tcp_failure(void *arg, err_t error)
     /* lwIP has already freed the PCB. Queued bytes remain readable before the error is reported. */
     socket->tcp = NULL;
     socket->error = !socket->connected && error == ERR_RST ? -ECONNREFUSED : socket_error(error);
+}
+
+static err_t tcp_acknowledged(void *arg, struct tcp_pcb *pcb, u16_t length)
+{
+    NetSocket *socket = arg;
+    socket->awaiting_ack = false;
+    return ERR_OK;
 }
 
 static err_t tcp_established(void *arg, struct tcp_pcb *pcb, err_t error)
@@ -189,6 +236,7 @@ int net_socket(int domain, int type, int protocol, NetSocket **out)
             tcp_arg(socket->tcp, socket);
             tcp_err(socket->tcp, tcp_failure);
             tcp_recv(socket->tcp, tcp_receive);
+            tcp_sent(socket->tcp, tcp_acknowledged);
         }
         else
         {
@@ -297,7 +345,7 @@ static intptr_t send_datagram(NetSocket *socket, const void *data, size_t length
 
     if (packet == NULL)
     {
-        return -EAGAIN;
+        return -ENOBUFS;
     }
 
     err_t result = length ? pbuf_take(packet, data, length) : ERR_OK;
@@ -334,14 +382,22 @@ intptr_t net_send(NetSocket *socket, const void *data, size_t length)
         return 0;
     }
 
-    const u16_t count = LWIP_MIN(length, tcp_sndbuf(socket->tcp));
-
-    if (!count)
+    if (!tcp_writable(socket))
     {
         return -EAGAIN;
     }
 
+    const u16_t count = LWIP_MIN(length, tcp_sndbuf(socket->tcp));
     err_t result = tcp_write(socket->tcp, data, count, TCP_WRITE_FLAG_COPY);
+
+    /* A large write can need more than the remaining queue slots. Wait
+     * for an ACK only when this socket has outstanding data. Otherwise
+     * a shared pool shortage has no socket event to wake the sender. */
+    if (result == ERR_MEM && tcp_sndqueuelen(socket->tcp))
+    {
+        socket->awaiting_ack = true;
+        return -EAGAIN;
+    }
 
     if (result != ERR_OK)
     {
@@ -437,6 +493,7 @@ void net_close(NetSocket *socket)
         tcp_arg(socket->tcp, NULL);
         tcp_err(socket->tcp, NULL);
         tcp_recv(socket->tcp, NULL);
+        tcp_sent(socket->tcp, NULL);
 
         if (tcp_close(socket->tcp) != ERR_OK)
         {

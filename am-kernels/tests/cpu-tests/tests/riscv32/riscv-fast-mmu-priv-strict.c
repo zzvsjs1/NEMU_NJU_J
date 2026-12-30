@@ -62,11 +62,17 @@ static inline void write_mstatus(uintptr_t v)
     asm volatile("csrw mstatus, %0" : : "r"(v) : "memory");
 }
 
-static inline uint32_t load_word(uintptr_t addr)
+/* Reuse the same PCs before and after MPRV changes to exercise the cache tag. */
+static __attribute__((noinline)) uint32_t load_word(uintptr_t addr)
 {
     uint32_t v;
     asm volatile("lw %0, 0(%1)" : "=r"(v) : "r"(addr) : "memory");
     return v;
+}
+
+static __attribute__((noinline)) void store_word(uintptr_t addr, uint32_t value)
+{
+    asm volatile("sw %1, 0(%0)" : : "r"(addr), "r"(value) : "memory");
 }
 
 static uint32_t pte_for_page(const void *page, uint32_t flags)
@@ -98,7 +104,9 @@ static void map_identity_window(void)
 static void install_page_tables(void)
 {
     const uint32_t table_flags = PTE_V;
-    const uint32_t leaf_flags = PTE_V | PTE_R | PTE_W | PTE_X | PTE_A | PTE_D;
+    /* Legacy scalar Sv32 mappings supply R/W/X without pre-setting A or D.
+     * The stricter atomic checks must not change these loads and stores. */
+    const uint32_t leaf_flags = PTE_V | PTE_R | PTE_W;
 
     clear_page_table(root_pt);
     clear_page_table(identity_l0);
@@ -118,7 +126,7 @@ static void enable_sv32(void)
     write_satp(satp);
 }
 
-static void test_satp_uses_effective_privilege_for_explicit_loads(void)
+static void test_satp_uses_effective_privilege_for_data(void)
 {
     const uintptr_t old_satp = read_satp();
     const uintptr_t old_mstatus = read_mstatus();
@@ -138,9 +146,15 @@ static void test_satp_uses_effective_privilege_for_explicit_loads(void)
     mstatus_mprv_s |= MSTATUS_MPRV | MSTATUS_MPP_S;
     write_mstatus(mstatus_mprv_s);
     check(load_word(PROBE_VA) == TRANSLATED_VALUE);
+    store_word(PROBE_VA, TRANSLATED_VALUE + 1);
+    check(load_word(PROBE_VA) == TRANSLATED_VALUE + 1);
 
     write_mstatus(old_mstatus & ~MSTATUS_MPRV);
     check(load_word(PROBE_VA) == DIRECT_VALUE);
+    check(translated_page[0] == TRANSLATED_VALUE + 1);
+    store_word(PROBE_VA, DIRECT_VALUE + 1);
+    check(load_word(PROBE_VA) == DIRECT_VALUE + 1);
+    check(translated_page[0] == TRANSLATED_VALUE + 1);
 
     write_mstatus(old_mstatus);
     write_satp(old_satp);
@@ -151,7 +165,7 @@ static void test_satp_uses_effective_privilege_for_explicit_loads(void)
 int main(void)
 {
 #if defined(__riscv) && __riscv_xlen == 32
-    test_satp_uses_effective_privilege_for_explicit_loads();
+    test_satp_uses_effective_privilege_for_data();
 #endif
 
     return 0;

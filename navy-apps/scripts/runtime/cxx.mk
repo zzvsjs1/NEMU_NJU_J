@@ -1,4 +1,4 @@
-NAVY_CXX_SYSROOT ?= $(NAVY_HOME)/runtime/cxx/build/sysroot/riscv64-unknown-elf
+NAVY_CXX_SYSROOT ?= $(NAVY_HOME)/runtime/cxx/build/pthread/sysroot/riscv64-unknown-elf
 export NAVY_CXX_SYSROOT
 NAVY_CXX_VERSION = 16.1.0
 NAVY_CXX_ADAPTER = $(NAVY_HOME)/runtime/cxx/build/navy-cxx-$(BUILD_ISA).a
@@ -17,8 +17,13 @@ ifeq ($(wildcard $(NAVY_CXX_SYSROOT)/build-manifest.txt),)
   $(error missing Navy C++ sysroot; run bash tools/build-navy-cxx-runtime.sh from the repository root)
 endif
 
+# Reject an override pointing at the former single-thread sysroot.
+ifeq ($(shell grep -Fxq 'runtime=cxx-pthread' "$(NAVY_CXX_SYSROOT)/build-manifest.txt" && echo yes),)
+  $(error NAVY_CXX_SYSROOT requires a threaded Navy C++ sysroot)
+endif
+
 ifneq ($(filter libc compiler-rt,$(NAME) $(LIBS) $(LIB_DEP) $(LIBS_INC)),)
-  $(error the C++ profile must use its matching sysroot instead of legacy libc/compiler-rt)
+  $(error the C++ runtime supplies its own libc and compiler support libraries)
 endif
 
 ifneq ($(shell $(CXX) -dumpfullversion),$(NAVY_CXX_VERSION))
@@ -26,7 +31,7 @@ ifneq ($(shell $(CXX) -dumpfullversion),$(NAVY_CXX_VERSION))
 endif
 
 # Header and symbol ownership travel together. Do not let the compiler search
-# its default multilib's C++ headers or the legacy Navy Newlib headers.
+# its default multilib's C++ headers or the separate Navy C runtime headers.
 CFLAGS := $(filter-out -fno-asynchronous-unwind-tables,$(CFLAGS))
 CFLAGS += -D__NAVY_CXX_RUNTIME__ -nostdinc \
           -isystem $(shell $(CC) -print-file-name=include) \
@@ -41,6 +46,8 @@ CXXFLAGS := -nostdinc++ -frtti -fexceptions \
 
 # The CRT reference is weak. Explicit extraction makes the unwinder registry
 # available before any global constructor, including priority constructors.
-LDFLAGS += -u __register_frame_info
+# Drain the current thread's C++ TLS before Newlib starts process callbacks.
+# This covers return from main and explicit std::exit in any thread.
+LDFLAGS += -u __register_frame_info --wrap=exit
 $(OBJS): $(NAVY_CXX_SYSROOT)/build-manifest.txt
 endif

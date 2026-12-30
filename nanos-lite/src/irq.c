@@ -1,6 +1,7 @@
 #include <common.h>
 #include <memory.h>
-#include <proc.h>
+#include <thread.h>
+#include <device.h>
 
 #ifdef NANOS_NET
 #include <net.h>
@@ -11,15 +12,14 @@
 #define X86_EFLAGS_ZF (1u << 6)
 #endif
 
-Context *schedule(Context *prev);
-
-// Provided by syscall.c
-int syscall_need_resched_and_clear(void);
-Context *syscall_replacement_context_and_clear(void);
-
 static Context *do_event(Event e, Context *c)
 {
     mm_reap_retired(c);
+
+    if (current_thread != NULL)
+    {
+        current_thread->cp = c;
+    }
 
 #ifdef NANOS_NET
     /*
@@ -33,36 +33,17 @@ static Context *do_event(Event e, Context *c)
     {
     case EVENT_YIELD:
     {
-#if defined(__ISA_MIPS32__)
-        /* An image entered directly through naive_uload() has no scheduler-owned PCB. */
-        if (current == NULL)
-        {
-            return c;
-        }
-#endif
-
         return schedule(c);
     }
 
     case EVENT_SYSCALL:
     {
-        void do_syscall(Context * c);
-        do_syscall(c);
+        void do_syscall(Context * c, uintptr_t restart_pc);
+        do_syscall(c, e.ref);
 
-        /*
-         * execve() is special: it replaces the current PCB's saved Context on
-         * the same kernel stack. Returning the old syscall frame would resume
-         * memory that now belongs to the new image's initial context.
-         */
-        Context *replacement = syscall_replacement_context_and_clear();
-
-        if (replacement != NULL)
-        {
-            return replacement;
-        }
-
-        // Perform scheduling once if the syscall requested it.
-        if (syscall_need_resched_and_clear())
+        /* The syscall has committed its state. Schedule only here, after
+         * the handler has left any non-reentrant filesystem or lwIP code. */
+        if (current_thread != NULL && (current_thread->reschedule || current_thread->state != THREAD_RUNNABLE))
         {
             return schedule(c);
         }
@@ -72,8 +53,9 @@ static Context *do_event(Event e, Context *c)
 
     case EVENT_IRQ_TIMER:
     {
-        // Timer IRQs are the pre-emptive path. They do not need a syscall return
-        // value, only a scheduler decision based on the interrupted context.
+#ifndef NANOS_NET_TEST
+        device_poll();
+#endif
         return schedule(c);
     }
 

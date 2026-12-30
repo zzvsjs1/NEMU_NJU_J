@@ -17,14 +17,12 @@ void rv32_jit_tlb_flush(void)
 
 static bool jit_pmem_page_index(paddr_t page, size_t *idx)
 {
-    const paddr_t base = (paddr_t)CONFIG_MBASE;
-
-    if (page < base || page >= base + (paddr_t)CONFIG_MSIZE)
+    if (!in_pmem(page))
     {
         return false;
     }
 
-    *idx = (size_t)((page - base) >> PAGE_SHIFT);
+    *idx = (size_t)((page - (paddr_t)CONFIG_MBASE) >> PAGE_SHIFT);
     return *idx < RV32_JIT_PMEM_PAGE_COUNT;
 }
 
@@ -98,12 +96,6 @@ static bool jit_cross_page(vaddr_t addr, uint32_t len)
     return off + (word_t)len > PAGE_SIZE;
 }
 
-static bool jit_pmem_range(paddr_t addr, uint32_t len)
-{
-    const paddr_t end = addr + (paddr_t)len - 1u;
-    return len > 0 && end >= addr && likely(in_pmem(addr) && in_pmem(end));
-}
-
 static uint32_t jit_required_perm(int type)
 {
     switch (type)
@@ -126,20 +118,18 @@ static uint32_t jit_required_perm(int type)
  * path so generated code does not need to inline page walks.  A
  * false result is not an error; it only means the existing vaddr path must handle
  * the edge case, such as MMIO, cross-page accesses, invalid PTEs, or superpages.
- * Permission checks intentionally match the simplified interpreter MMU in
- * system/mmu.c: valid 4 KiB leaves with the required R/W/X bit can use the fast
- * path; privilege-sensitive rules such as U/SUM/MXR and accessed/dirty-bit
- * management are not implemented by the current interpreter MMU.
+ * A miss uses the interpreter's scalar walker. In particular, no Sv32
+ * physical address is narrowed to paddr_t before its high bits are checked.
  */
 static bool jit_translate_pmem(vaddr_t addr, uint32_t len, int type, paddr_t *paddr)
 {
     const uint32_t satp = cpu.csr.satp;
 
-    if ((satp & RV32_JIT_SATP_MODE_MASK) == RISCV_SATP_MODE_BARE)
+    if (!rv32_jit_data_translated())
     {
         const paddr_t direct = (paddr_t)addr;
 
-        if (!jit_pmem_range(direct, len))
+        if (!in_pmem_range(direct, len))
         {
             return false;
         }
@@ -162,7 +152,7 @@ static bool jit_translate_pmem(vaddr_t addr, uint32_t len, int type, paddr_t *pa
     {
         const paddr_t translated = entry->pg_paddr | (paddr_t)(addr & PAGE_MASK);
 
-        if (!jit_pmem_range(translated, len))
+        if (!in_pmem_range(translated, len))
         {
             return false;
         }
@@ -171,47 +161,9 @@ static bool jit_translate_pmem(vaddr_t addr, uint32_t len, int type, paddr_t *pa
         return true;
     }
 
-    const paddr_t root = ((paddr_t)(satp & RV32_JIT_SATP_PPN_MASK)) << PAGE_SHIFT;
-    const word_t vpn1 = (word_t)((addr >> (PAGE_SHIFT + RISCV32_SV32_ROOT_LEVEL * RISCV32_SV32_VPN_BITS)) & RISCV32_SV32_VPN_MASK);
-    const word_t vpn0 = (word_t)((addr >> PAGE_SHIFT) & RISCV32_SV32_VPN_MASK);
-    const paddr_t pte1_addr = root + (paddr_t)(vpn1 * RISCV32_SV32_PTE_BYTES);
-    const uint32_t pte1 = (uint32_t)paddr_read(pte1_addr, RISCV32_SV32_PTE_BYTES);
-
-    if ((pte1 & RV32_JIT_PTE_V) == 0)
-    {
-        return false;
-    }
-
-    /*
-     * Nanos-lite uses normal 4 KiB leaves for this workload.  Superpages are left
-     * to the full MMU path, which already owns those less common checks.
-     */
-    const uint32_t pte1_rwx = pte1 & (RV32_JIT_PTE_R | RV32_JIT_PTE_W | RV32_JIT_PTE_X);
-
-    if (pte1_rwx != 0)
-    {
-        return false;
-    }
-
-    const paddr_t l0_pt = ((paddr_t)(pte1 >> RISCV_PTE_PPN_SHIFT)) << PAGE_SHIFT;
-    const paddr_t pte0_addr = l0_pt + (paddr_t)(vpn0 * RISCV32_SV32_PTE_BYTES);
-    const uint32_t pte0 = (uint32_t)paddr_read(pte0_addr, RISCV32_SV32_PTE_BYTES);
-
-    if ((pte0 & RV32_JIT_PTE_V) == 0)
-    {
-        return false;
-    }
-
-    const uint32_t perm = pte0 & (RV32_JIT_PTE_R | RV32_JIT_PTE_W | RV32_JIT_PTE_X);
-
-    if (perm == 0 || (perm & need_perm) == 0)
-    {
-        return false;
-    }
-
-    const paddr_t pg_paddr = ((paddr_t)(pte0 >> RISCV_PTE_PPN_SHIFT)) << PAGE_SHIFT;
-
-    if (!jit_pmem_range(pg_paddr | (paddr_t)(addr & PAGE_MASK), len))
+    riscv32_sv32_mapping_t mapping;
+    const paddr_t pg_paddr = riscv32_sv32_scalar(addr, (int)len, type, &mapping);
+    if ((pg_paddr & PAGE_MASK) != MEM_RET_OK || !in_pmem_range(pg_paddr | (paddr_t)(addr & PAGE_MASK), len))
     {
         return false;
     }
@@ -226,36 +178,30 @@ static bool jit_translate_pmem(vaddr_t addr, uint32_t len, int type, paddr_t *pa
     *entry = (rv32_jit_tlb_entry_t){
         .satp = satp,
         .vpn = vpn,
-        .perm = perm,
+        .perm = mapping.permissions,
         .pg_paddr = pg_paddr,
-        .pt_page = l0_pt,
+        .pt_page = mapping.table,
         .valid = true,
     };
-    jit_tlb_ref_page(root);
-    jit_tlb_ref_page(l0_pt);
+    jit_tlb_ref_page(mapping.root);
+    jit_tlb_ref_page(mapping.table);
     *paddr = pg_paddr | (paddr_t)(addr & PAGE_MASK);
     return true;
 }
 
-/*
- * Shared load helper for generated code.
- *
- * The generated block passes a guest virtual address and byte width. This
- * helper takes a direct PMEM shortcut only when it can prove the normal memory
- * path would be an ordinary RAM read; otherwise it calls vaddr_read().
- */
-static uint32_t jit_load_raw(vaddr_t addr, uint32_t len)
+/* Helpers run after earlier dirty registers and the instruction PC have
+ * been committed. A fault must exit before writing rd or advancing that PC. */
+static uint64_t jit_memory_fault(vaddr_fault_t fault)
+{
+    rv32_jit_raise_trap_tval(fault.cause, cpu.pc, fault.addr);
+    return RV32_JIT_MEMORY_FAULT;
+}
+
+static uint64_t jit_load_raw(vaddr_t addr, uint32_t len, bool sign_extend)
 {
     JIT_STAT_INC(helper_loads);
-
-    /*
-     * The direct helper path is still semantically a memory access by the guest:
-     * it is allowed only after Bare or simple Sv32 translation proves the final
-     * physical byte range is ordinary PMEM. Devices, cross-page accesses, and
-     * exception-sensitive cases delegate to vaddr_read().
-     */
-    paddr_t paddr = 0;
-    uint32_t value = 0;
+    paddr_t paddr;
+    word_t value;
 
     if (jit_translate_pmem(addr, len, MEM_TYPE_READ, &paddr))
     {
@@ -265,53 +211,55 @@ static uint32_t jit_load_raw(vaddr_t addr, uint32_t len)
     else
     {
         JIT_STAT_INC(helper_load_slow);
-        value = vaddr_read(addr, (int)len);
+        vaddr_fault_t fault;
+        if (!vaddr_try_read(addr, (int)len, &value, &fault))
+            return jit_memory_fault(fault);
     }
+
+    /* Sign extension stops at XLEN so successful negative loads never set
+     * the 64-bit helper's fault indicator. */
+    if (sign_extend)
+        value = len == 1 ? (uint32_t)(int32_t)(int8_t)value : (uint32_t)(int32_t)(int16_t)value;
 
     return value;
 }
 
-/* Load one signed byte and extend it to the RV32 register width. */
-uint32_t rv32_jit_load_i8(vaddr_t addr)
+uint64_t rv32_jit_load_i8(vaddr_t addr)
 {
-    return (uint32_t)(int32_t)(int8_t)jit_load_raw(addr, 1);
+    return jit_load_raw(addr, 1, true);
 }
 
-/* Load one signed halfword and extend it to the RV32 register width. */
-uint32_t rv32_jit_load_i16(vaddr_t addr)
+uint64_t rv32_jit_load_i16(vaddr_t addr)
 {
-    return (uint32_t)(int32_t)(int16_t)jit_load_raw(addr, 2);
+    return jit_load_raw(addr, 2, true);
 }
 
-/* Load one 32-bit word; no extension is needed for RV32. */
-uint32_t rv32_jit_load_u32(vaddr_t addr)
+uint64_t rv32_jit_load_u32(vaddr_t addr)
 {
-    return jit_load_raw(addr, 4);
+    return jit_load_raw(addr, 4, false);
 }
 
-/* Load one unsigned byte and zero-extend it to the RV32 register width. */
-uint32_t rv32_jit_load_u8(vaddr_t addr)
+uint64_t rv32_jit_load_u8(vaddr_t addr)
 {
-    return jit_load_raw(addr, 1);
+    return jit_load_raw(addr, 1, false);
 }
 
-/* Load one unsigned halfword and zero-extend it to the RV32 register width. */
-uint32_t rv32_jit_load_u16(vaddr_t addr)
+uint64_t rv32_jit_load_u16(vaddr_t addr)
 {
-    return jit_load_raw(addr, 2);
+    return jit_load_raw(addr, 2, false);
 }
 
 /*
  * Shared store helper for generated code.
  *
- * Returns non-zero only when the caller may continue executing the current
+ * Returns one only when the caller may continue executing the current
  * native block.  That is safe for ordinary translated PMEM data stores whose
  * physical page is not a page table and whose bytes are not compiled source.
  * MMIO, page-table writes, and self-modifying-code cases still force an exit so
  * the dispatcher observes the changed machine state before more translated code
  * runs.
  */
-static uint32_t jit_store_raw_continue(vaddr_t addr, uint32_t len, uint32_t data)
+static uint64_t jit_store_raw_continue(vaddr_t addr, uint32_t len, uint32_t data)
 {
     JIT_STAT_INC(helper_stores);
 
@@ -333,7 +281,10 @@ static uint32_t jit_store_raw_continue(vaddr_t addr, uint32_t len, uint32_t data
     }
 
     JIT_STAT_INC(helper_store_slow);
-    vaddr_write(addr, (int)len, data);
+    vaddr_fault_t fault;
+    if (!vaddr_try_write(addr, (int)len, data, &fault))
+        return jit_memory_fault(fault);
+
     /*
      * A failed local translation can still write PMEM through the normal memory
      * subsystem, for example on a cross-page or otherwise unsupported Sv32 case.
@@ -373,17 +324,17 @@ void rv32_jit_store_u32(vaddr_t addr, uint32_t data)
     jit_store_raw(addr, 4, data);
 }
 
-uint32_t rv32_jit_store_u8_continue(vaddr_t addr, uint32_t data)
+uint64_t rv32_jit_store_u8_continue(vaddr_t addr, uint32_t data)
 {
     return jit_store_raw_continue(addr, 1, data);
 }
 
-uint32_t rv32_jit_store_u16_continue(vaddr_t addr, uint32_t data)
+uint64_t rv32_jit_store_u16_continue(vaddr_t addr, uint32_t data)
 {
     return jit_store_raw_continue(addr, 2, data);
 }
 
-uint32_t rv32_jit_store_u32_continue(vaddr_t addr, uint32_t data)
+uint64_t rv32_jit_store_u32_continue(vaddr_t addr, uint32_t data)
 {
     return jit_store_raw_continue(addr, 4, data);
 }

@@ -8,6 +8,11 @@
 #define RISCV_GPR_NUM MUXDEF(CONFIG_RVE, 16, 32)
 #endif
 
+/* Only NEMU's RV32E targets can omit A. Keep decode and misa in sync. */
+#if !defined(CONFIG_RVE) || defined(CONFIG_RV32E_A)
+#define RISCV_HAS_A 1
+#endif
+
 /*
  * Every instruction supported by this target is a fixed-width, four-byte base
  * instruction.  The compressed C extension is not implemented, so IALIGN is 32
@@ -32,6 +37,13 @@ enum
     RISCV64_SHAMT_WIDTH = 6,
     RISCV32_WORD_SHAMT_MASK = (1u << RISCV32_SHAMT_WIDTH) - 1u,
 };
+
+/* The implemented ISA has fixed IALIGN=32. Both software writes and
+ * trap entry must leave the low two bits of mepc clear. */
+static inline word_t riscv_mepc_value(word_t pc)
+{
+    return pc & ~(word_t)RISCV_IALIGN_32_MASK;
+}
 
 #define RISCV_XLEN_SHAMT_MASK MUXDEF(CONFIG_RV64, ((1u << RISCV64_SHAMT_WIDTH) - 1u), RISCV32_WORD_SHAMT_MASK)
 
@@ -66,8 +78,7 @@ enum
  * A standard CSR address is twelve bits.  Address bits [11:10] encode its
  * access class, with 0b11 denoting read-only, while bits [9:8] encode the
  * lowest privilege allowed to access it.  The addresses below are the CSRs
- * backed by this simplified NEMU CPU state, plus misa when a floating-point
- * target exposes its fixed extension set; they are not a complete CSR catalogue.
+ * backed by this simplified NEMU CPU state, plus the fixed misa extension set.
  */
 enum
 {
@@ -193,6 +204,7 @@ enum
 #define RISCV_FRM_VALUE_MASK ((UINT32_C(1) << RISCV_FRM_WIDTH) - 1)
 #define RISCV_FRM_MASK (RISCV_FRM_VALUE_MASK << RISCV_FRM_SHIFT)
 #define RISCV_FCSR_MASK (RISCV_FFLAGS_MASK | RISCV_FRM_MASK)
+#endif
 
 /*
  * misa places its two-bit MXL field at the top of XLEN.  RV32 uses encoding 1
@@ -209,7 +221,6 @@ enum
 
 #define RISCV_MISA_MXL_SHIFT MUXDEF(CONFIG_RV64, RISCV64_MISA_MXL_SHIFT, RISCV32_MISA_MXL_SHIFT)
 #define RISCV_MISA_MXL_ENCODING MUXDEF(CONFIG_RV64, RISCV64_MISA_MXL_ENCODING, RISCV32_MISA_MXL_ENCODING)
-#endif
 
 typedef struct riscv_CPU_state
 {
@@ -427,13 +438,29 @@ enum
  */
 #define RISCV64_PTE_UNSUPPORTED_HIGH_MASK (UINT64_C(0x3ff) << 54)
 
+#ifndef CONFIG_RV64
+/* The RV32 JIT also tracks the two page-table pages for invalidation. */
+typedef struct
+{
+    paddr_t root;
+    paddr_t table;
+    uint32_t permissions;
+} riscv32_sv32_mapping_t;
+
+paddr_t riscv32_sv32_scalar(vaddr_t addr, int len, int type, riscv32_sv32_mapping_t *mapping);
+paddr_t riscv32_mmu_translate_atomic(vaddr_t addr, int len, int type);
+#endif
+
 enum
 {
     RISCV_CAUSE_INST_ADDR_MISALIGNED = 0,
+    RISCV_CAUSE_INST_ACCESS_FAULT = 1,
     RISCV_CAUSE_ILLEGAL_INST = 2,
     RISCV_CAUSE_BREAKPOINT = 3,
     RISCV_CAUSE_LOAD_ADDR_MISALIGNED = 4,
+    RISCV_CAUSE_LOAD_ACCESS_FAULT = 5,
     RISCV_CAUSE_STORE_ADDR_MISALIGNED = 6,
+    RISCV_CAUSE_STORE_ACCESS_FAULT = 7,
     RISCV_CAUSE_ECALL_U = 8,
     RISCV_CAUSE_ECALL_S = 9,
     RISCV_CAUSE_ECALL_M = 11,

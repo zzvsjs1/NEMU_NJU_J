@@ -21,6 +21,15 @@ enum
     NANOS_NAME_MAX = 260
 };
 
+/* SYS_gettimeofday and ordinary SYS_clock_gettime take a layout tag in
+ * argument three. Zero keeps the original pair of native longs. This tag
+ * widens only the seconds field to int64_t, followed by one native long
+ * in microseconds or nanoseconds respectively, with no trailing padding. */
+enum
+{
+    NANOS_TIME64 = 0x4e430002
+};
+
 /*
  * POSIX file type and permission bits.  These numeric values are part of the
  * portable POSIX API surface, so it is reasonable for the Nanos syscall ABI to

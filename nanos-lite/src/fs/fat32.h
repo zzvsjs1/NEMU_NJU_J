@@ -264,6 +264,10 @@ int fat32_mount_from_disk(uint32_t disk_block_size, Fat32Volume *out);
 int fat32_first_sector_of_cluster(const Fat32Volume *vol, uint32_t cluster, uint32_t *out_sector);
 int fat32_is_end_of_chain(uint32_t value);
 int fat32_is_bad_cluster(uint32_t value);
+/* Follow at most limit links in one cache window. Return the number of
+ * links read, or -1 on error. A non-adjacent first link (including a chain
+ * marker) is reported verbatim so the caller can apply its own policy. */
+int fat32_read_fat_run(const Fat32Volume *vol, uint32_t cluster, uint32_t limit, uint32_t *next_cluster);
 int fat32_read_fat_entry(const Fat32Volume *vol, uint32_t cluster, uint32_t *next_cluster);
 int fat32_write_fat_entry(const Fat32Volume *vol, uint32_t cluster, uint32_t value);
 int fat32_load_fsinfo(Fat32Volume *vol);

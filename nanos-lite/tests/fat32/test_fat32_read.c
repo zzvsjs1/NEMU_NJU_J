@@ -237,6 +237,7 @@ static void test_reads_fat_chain_from_image(void)
     assert(fat32_read_fat_entry(&vol, next, &next) == 0);
     assert(fat32_is_end_of_chain(next));
 
+    assert(fat32_read_fat_run(&vol, 2, 0, &next) == -1);
     assert(fat32_read_fat_entry(0, 2, &next) == -1);
     assert(fat32_read_fat_entry(&vol, 2, 0) == -1);
     assert(fat32_read_fat_entry(&vol, 0, &next) == -1);
@@ -380,6 +381,7 @@ static void test_backend_uses_contiguous_cache_for_random_large_reads(void)
 static void test_backend_open_batches_fat_chain_discovery(void)
 {
     Fat32File file;
+    uint8_t buf[4096];
 
     build_huge_test_image();
     fat32_test_disk_open("fat32-read-work/ramdisk.img");
@@ -396,6 +398,73 @@ static void test_backend_open_batches_fat_chain_discovery(void)
      */
     assert(fat32_test_disk_read_calls() <= 16);
 
+    /* Opening a multi-megabyte archive must leave work for the first
+     * distant seek. A complete walk can stall every other application
+     * even when the disk cache batches the underlying sector reads. */
+    const size_t cluster_size = (size_t)file.volume->bytes_per_sector * file.volume->sectors_per_cluster;
+    assert(file.contiguous_cluster_count < file.size / cluster_size);
+    const size_t offset = file.size - sizeof(buf);
+    assert(fat32_backend_read(&file, offset, buf, sizeof(buf)) == sizeof(buf));
+    expect_pattern(buf, offset, sizeof(buf));
+
+    fat32_test_disk_reset_stats();
+    assert(fat32_backend_read(&file, offset / 2, buf, sizeof(buf)) == sizeof(buf));
+    expect_pattern(buf, offset / 2, sizeof(buf));
+    assert(fat32_test_disk_read_calls() == 1);
+
+    assert(fat32_backend_close(&file) == 0);
+    fat32_test_disk_close();
+}
+
+static void test_distant_seek_respects_fragmented_chain(void)
+{
+    Fat32File file;
+    uint8_t byte;
+    uint32_t sector, next;
+
+    build_huge_test_image();
+    fat32_test_disk_open("fat32-read-work/ramdisk.img");
+    fat32_test_reset_backend();
+    assert(fat32_backend_init() == 0);
+    assert(fat32_backend_open("/huge.bin", &file) == 0);
+
+    /* Swap two adjacent clusters beyond the initial read run. A marker
+     * distinguishes them even though the pattern repeats every 256 bytes.
+     * Upper FAT bits are reserved and do not interrupt a contiguous run. */
+    const uint32_t first = file.first_cluster;
+    const uint32_t split = first + 600;
+    overwrite_fat_entry_raw(file.volume, first + 350, 0xa0000000u | (first + 351));
+    overwrite_fat_entry_raw(file.volume, split, split + 2);
+    overwrite_fat_entry_raw(file.volume, split + 2, split + 1);
+    overwrite_fat_entry_raw(file.volume, split + 1, split + 3);
+    overwrite_fat_entry_raw(file.volume, split + 20, 0x0fffffffu);
+    assert(fat32_first_sector_of_cluster(file.volume, split + 2, &sector) == 0);
+    byte = 0xa5;
+    image_write_at((size_t)sector * 512, &byte, 1);
+    assert(fat32_backend_close(&file) == 0);
+
+    fat32_test_reset_backend();
+    assert(fat32_backend_init() == 0);
+    assert(fat32_backend_open("/huge.bin", &file) == 0);
+    /* Simulate the last sector of a window. The next lookup must refill
+     * the cache even though the chain continues without a fragment. */
+    Fat32Volume *vol = file.volume;
+    const uint32_t boundary = (first + 300u + 128u) & ~127u;
+    const uint64_t end = (uint64_t)vol->reserved_sector_count * 512u + (uint64_t)boundary * 4u;
+    assert(vol->fat_sector_cache_valid && end > vol->fat_sector_cache_offset && end - vol->fat_sector_cache_offset < vol->fat_sector_cache_size);
+    vol->fat_sector_cache_size = (size_t)(end - vol->fat_sector_cache_offset);
+    const int links = fat32_read_fat_run(vol, first + 300, 256, &next);
+    assert(links == (int)(boundary - first - 300) && next == boundary);
+    assert(fat32_read_fat_run(vol, boundary, 10, &next) == 10 && next == boundary + 10);
+
+    assert(fat32_read_fat_run(file.volume, first + 300, 100, &next) == 100 && next == first + 400);
+    assert(fat32_read_fat_run(file.volume, first + 300, 400, &next) == 300 && next == split);
+    assert(fat32_read_fat_run(file.volume, split, 400, &next) == 1 && next == split + 2);
+
+    assert(fat32_backend_read(&file, 601u * 512, &byte, 1) == 1 && byte == 0xa5);
+    assert(fat32_backend_read(&file, 602u * 512, &byte, 1) == 1 && byte == 0);
+    assert(fat32_backend_read(&file, 621u * 512, &byte, 1) == 0);
+    assert(file.contiguous_cluster_count == 601);
     assert(fat32_backend_close(&file) == 0);
     fat32_test_disk_close();
 }
@@ -575,6 +644,7 @@ int main(void)
     test_backend_batches_contiguous_large_reads();
     test_backend_uses_contiguous_cache_for_random_large_reads();
     test_backend_open_batches_fat_chain_discovery();
+    test_distant_seek_respects_fragmented_chain();
     test_backend_handles_empty_files_and_rejects_directories();
     test_backend_returns_partial_read_when_chain_ends_early();
     test_backend_rejects_non_empty_files_with_invalid_first_cluster();

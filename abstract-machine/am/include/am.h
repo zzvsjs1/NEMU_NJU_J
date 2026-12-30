@@ -21,7 +21,8 @@ typedef struct
 // Arch-dependent processor context
 typedef struct Context Context;
 
-// An event of type @event, caused by @cause of pointer @ref
+/* The meaning of ref depends on the event. On RISC-V, EVENT_SYSCALL
+ * records the address of the ECALL so a blocked call can be retried. */
 typedef struct
 {
     enum
@@ -77,6 +78,11 @@ extern "C"
     void unprotect(AddrSpace *as);
     void map(AddrSpace *as, void *vaddr, void *paddr, int prot);
     Context *ucontext(AddrSpace *as, Area kstack, void *entry);
+
+    /* NEMU user threads share the caller's address space. The new entry
+     * receives one pointer and must terminate through the runtime. */
+    void ucontext_thread(Context *ctx, const Context *parent, uintptr_t top, uintptr_t arg);
+    void am_switch_tls(Context *ctx, uintptr_t base);
 
     // ---------------------- MPE: Multi-Processing ----------------------
     bool mpe_init(void (*entry)());

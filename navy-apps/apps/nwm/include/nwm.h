@@ -24,6 +24,10 @@ class WindowManager;
 
 class Window
 {
+  public:
+    static constexpr unsigned key_capacity = 128;
+    using KeyName = char[20];
+
   protected:
     void draw_raw_px(int x, int y, uint32_t color);
     void draw_raw_ch(BDF_Font *font, int x, int y, char ch, uint32_t color);
@@ -31,6 +35,10 @@ class Window
     WindowManager *wm;
     int app_to_nwm[2], nwm_to_app[2]; // file descriptors connecting the window's children
     size_t fb_bytes = 0;
+
+    /* A slow client can drain its pending releases after focus has moved. */
+    KeyName pending_keys[key_capacity];
+    unsigned pending_head = 0, pending_count = 0;
 
   public:
     static const int border_px = 1;
@@ -49,9 +57,11 @@ class Window
     int fbdev_fd;
     pid_t child_pid;
     int child_status;
+    bool leader_exited = false;
     bool smoke_canvas_seen;
     bool mouse_events = false;
     bool cursor_events = false;
+    bool leave_pending = false;
 
     uint32_t *canvas;
     uint32_t *fb; // directly drawn by children
@@ -68,6 +78,9 @@ class Window
     void draw();
 
     bool update();
+    bool press_key(const KeyName &name);
+    void release_key(const KeyName &name);
+    void flush_releases();
 };
 
 class BgImage;
@@ -85,6 +98,21 @@ class WindowManager
     AppFinder *appfinder;
     bool display_switcher, display_appfinder;
     bool mouse_inside = false, mouse_captured = false;
+    int client_buttons = 0;
+    bool ctrl = false, alt = false;
+
+    /* The physical keyboard belongs to NWM. A held key must stay
+     * suppressed across window switches until its real release. */
+    struct Key
+    {
+        Window::KeyName name;
+        bool suppressed;
+    };
+
+    Key held_keys[Window::key_capacity];
+    unsigned key_count = 0;
+    unsigned find_key(const char *name) const;
+    void release_keys();
 
     void set_focus(Window *);
     void leave_client();

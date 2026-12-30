@@ -12,6 +12,7 @@
 #include <sys/mman.h>
 #include <time.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <assert.h>
 #include <errno.h>
 
@@ -185,7 +186,12 @@ static uint32_t monotonic_ms(void)
 {
     struct timespec ts;
 
-    assert(clock_gettime(CLOCK_MONOTONIC, &ts) == 0);
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0)
+    {
+        perror("clock_gettime(CLOCK_MONOTONIC)");
+        abort();
+    }
+
     return (uint32_t)((uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull);
 }
 
@@ -195,19 +201,23 @@ uint32_t NDL_GetTicks()
     return monotonic_ms() - initTick;
 }
 
+static int open_input(int *fd, const char *path)
+{
+    if (*fd < 0)
+        *fd = open(path, O_RDONLY | O_CLOEXEC);
+
+    return *fd;
+}
+
 static int poll_device(int *fd, const char *path, char *buf, int len)
 {
     if (!buf || len <= 0)
         return 0;
 
-    if (*fd < 0)
+    if (open_input(fd, path) < 0)
     {
-        *fd = open(path, O_RDONLY | O_CLOEXEC);
-        if (*fd < 0)
-        {
-            perror(path);
-            exit(1);
-        }
+        perror(path);
+        exit(1);
     }
 
     const ssize_t count = read(*fd, buf, len);
@@ -262,6 +272,48 @@ int NDL_PollEvent(char *buf, int len)
     }
 
     return mouse_first ? NDL_PollKeyboard(buf, len) : NDL_PollMouse(buf, len);
+}
+
+int NDL_WaitInput(int timeout_ms, int wake_fd)
+{
+    struct pollfd fds[3];
+    nfds_t count = 0;
+
+    if (nwmEventFd >= 0)
+    {
+        /* A pipe read can contain several records. A complete buffered
+         * record remains readable even if the kernel pipe is now empty. */
+        if (memchr(nwm_input, '\n', nwm_input_used))
+            return 1;
+
+        fds[count++] = (struct pollfd){.fd = nwmEventFd, .events = POLLIN};
+    }
+    else
+    {
+        if (open_input(&keyboardFd, "/dev/keyboard") < 0 || open_input(&mouseFd, "/dev/mouse") < 0)
+            return -1;
+
+        fds[count++] = (struct pollfd){.fd = keyboardFd, .events = POLLIN};
+        fds[count++] = (struct pollfd){.fd = mouseFd, .events = POLLIN};
+    }
+
+    if (wake_fd >= 0)
+        fds[count++] = (struct pollfd){.fd = wake_fd, .events = POLLIN};
+
+    const int result = poll(fds, count, timeout_ms);
+    if (result <= 0)
+        return result;
+
+    short events = 0;
+    for (nfds_t i = 0; i < count; ++i)
+        events |= fds[i].revents;
+
+    /* Drain any records delivered alongside POLLHUP before EOF. */
+    if (events & POLLIN)
+        return 1;
+
+    errno = events & POLLNVAL ? EBADF : events & POLLHUP ? EPIPE : EIO;
+    return -1;
 }
 
 int NDL_GetDisplaySize(int *w, int *h)
@@ -372,7 +424,10 @@ void NDL_OpenCanvas(int *w, int *h)
 
             if (nread < 0)
             {
-                if (errno != EAGAIN && errno != EINTR)
+                if (errno == EAGAIN && NDL_WaitInput(-1, -1) >= 0)
+                    continue;
+
+                if (errno != EINTR)
                 {
                     perror("NWM window handshake");
                     exit(1);

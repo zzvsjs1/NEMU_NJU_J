@@ -4,6 +4,8 @@
 !*.c
 !*.cc
 !*.S
+!tests/atomics/report.py
+!tests/atomics/host.mk
 !Makefile
 !README
 !README.md

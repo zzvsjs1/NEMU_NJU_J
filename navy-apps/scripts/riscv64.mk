@@ -1,2 +1,2 @@
 include $(NAVY_HOME)/scripts/riscv/common.mk
-CFLAGS  += -march=rv64im_zicsr_zifencei -mabi=lp64
+CFLAGS  += -march=rv64ima_zicsr_zifencei -mabi=lp64

@@ -4,7 +4,8 @@
 
 需要单步执行、跟踪指令、设置监视点或使用 DiffTest 时，请选择解释器。
 在 x86-64 主机上，还可以用即时编译器（JIT）将一段 RV32、RV64 或 IA-32 指令翻译成主机指令。
-两种执行方式都会定期回到 CPU 主循环，按已执行的指令数检查设备和中断。
+两种执行方式都会定期回到 CPU 主循环，检查设备和中断。宿主虚拟计时器只设置待处理标志，
+中断等到执行边界再投递，因此多个时钟节拍可能合并。
 
 ## 选择构建配置
 
@@ -19,6 +20,8 @@
 | `riscv64-am-headless-jit_defconfig` | `riscv64-nemu` | 测量 JIT 性能，关闭统计计数器 |
 | `riscv64-am-headless-jit-stats_defconfig` | `riscv64-nemu` | 收集 JIT 诊断数据 |
 | `riscv32-am-headless-jit_defconfig` | `riscv32-nemu` | 带统计计数器的 RV32 JIT |
+| `riscv32e-am-headless_defconfig` | `riscv32e-nemu` | 裸机 RV32E 解释器，关闭 A 扩展 |
+| `riscv32e-nanos-headless_defconfig` | `riscv32e-nemu` | Nanos-lite 的 RV32E 解释器，开启 A 扩展 |
 | `x86-am-jit_defconfig` | `x86-nemu` | 带统计计数器的 IA-32 JIT |
 
 加载预设会覆盖 `nemu/.config`。下面的命令构建 RV64 JIT 并运行 CoreMark。
@@ -37,7 +40,16 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy make -C am-kernels/benchmarks/corema
 
 NEMU 使用主机编译器。AM 和 Navy 使用 GNU17 和 C++23，RISC-V 工具链前缀默认为 `riscv64-unknown-elf-`。
 可通过 `CROSS_COMPILE` 指定其他兼容工具链。
-RV32 使用 `rv32im_zicsr` 和 `ilp32`，RV64 使用 `rv64im_zicsr_zifencei` 和 `lp64`。
+独立 AM 裸机程序和运行在 Nanos-lite 上的 Navy 应用分别使用下列默认参数。
+
+| 目标 | 独立 AM 裸机程序 | Navy 应用 | ABI |
+| --- | --- | --- | --- |
+| RV32 | `rv32im_zicsr` | `rv32ima_zicsr` | `ilp32` |
+| RV32E | `rv32em_zicsr` | `rv32ema_zicsr` | `ilp32e` |
+| RV64 | `rv64im_zicsr_zifencei` | `rv64ima_zicsr_zifencei` | `lp64` |
+
+Nanos-lite 在构建 RV32E 的 AM 时设置 `RV32E_A=1`。
+[线程运行库](../nanos-lite/THREADS.md)对 IA-32 和 MIPS32 客户机的支持留待后续。
 参见[工具链检查](../navy-apps/tests/toolchain-test/README.md)和可选的 [RV64 C++ 运行库](../navy-apps/runtime/cxx/README.md)。
 
 ## 运行时选项
@@ -48,6 +60,8 @@ RV32 使用 `rv32im_zicsr` 和 `ilp32`，RV64 使用 `rv64im_zicsr_zifencei` 和
 | --- | --- |
 | `NEMU_DISABLE_JIT=1` | 本次运行关闭 JIT。RV32 仍可能使用快速执行器，若只想运行解释器，构建时选择 `CONFIG_RV32_ACCEL_NONE`。 |
 | `NEMU_JIT_STATS=1` | 输出统计信息，构建时须启用对应的 `CONFIG_*_JIT_STATS` 选项。 |
+| `NEMU_ATOMIC_STATS=1` | 输出宿主原生原子操作、串行回退及 SC 成功和失败计数。 |
+| `NEMU_SCHED_HZ` | 可选 60、125 或 250 Hz。独立 NEMU 默认 60 Hz，Nanos-lite 默认请求 250 Hz。 |
 | `NEMU_DISABLE_RV64_JIT_DIRECT_LINK=1` | RV64 每执行完一个翻译块就返回调度器。 |
 | `NEMU_X86_JIT=0` | 只关闭 IA-32 JIT。 |
 | `NEMU_X86_JIT_VERIFY_SOURCE=1` | 重新核对 IA-32 翻译块的原始指令字节。 |
@@ -62,17 +76,23 @@ RV32 使用 `rv32im_zicsr` 和 `ilp32`，RV64 使用 `rv64im_zicsr_zifencei` 和
 
 RV32 和 RV64 共用[指令解码器](../nemu/src/isa/riscv32/inst.c)。
 `nemu/src/isa/riscv64` 是指向 `riscv32` 的符号链接。
-解码器支持 RV32IM、RV64IM、RV64 字操作、CSR 访问和可选的标量浮点扩展。
-目前不支持压缩、原子、向量和虚拟化扩展指令。
+解码器支持 RV32IMA、RV64IMA、RV64 字操作、CSR 访问和可选的标量浮点扩展。
+RV32E 有 16 个整数寄存器，通过 `CONFIG_RV32E_A` 选择是否支持 A 扩展。
+目前不支持压缩、向量和虚拟化扩展指令。
+
+A 扩展支持字宽的 LR/SC 和 AMO，RV64 还支持双字形式。两种 RISC-V JIT 都把原子指令交给
+[统一实现](../nemu/src/memory/atomic.c)，预约解除后继续运行翻译块。
+在 x86-64 宿主上，对齐的 RAM 操作使用宿主原子指令。NEMU 负责处理陷入和重叠写入引起的预约失效，
+写回相同数值也会使预约失效。
 
 发生异常时，NEMU 把指令地址、异常原因和相关信息分别写入 `mepc`、`mcause` 和 `mtval`，
 更新 `mstatus` 和特权级，再跳转到 `mtvec` 指定的入口。
 AM 保存 `Context`，调用处理函数，最后通过 `mret` 返回。
-系统调用发生时，`mcause` 表示陷入原因，`a7` 保存系统调用号。
+系统调用发生时，`mcause` 表示陷入原因。RV32 和 RV64 将系统调用号放在 `a7`，RV32E 使用 `a5`。
 
 - 读取未对齐地址时，必须在写入目标寄存器前触发异常。写入未对齐地址时，必须在修改内存前触发异常。
   JIT 也需要在提交结果前完成这些检查。
-- 在单线程解释器中，`fence` 和 `fence.i` 按空操作执行，`wfi` 不会暂停计时。
+- 解释器为 `fence` 执行宿主内存屏障。`fence.i` 在解释器中无需额外操作，`wfi` 不会暂停计时。
   `sfence.vma` 检查特权级，并在启用 JIT 时刷新数据地址转换缓存。
 - 私有指令 `nemu_trap` 用于通知模拟器测试结束。`ebreak` 触发断点异常。
 - 普通异常进入机器模式。目前没有完整实现向监管模式委托异常、全部 CSR 写入约束以及客户机可见的 `mie` 和 `mip`。
@@ -100,8 +120,9 @@ RV32D 将单精度数据放在 64 位寄存器中，高 32 位全部置 1（NaN 
 ### 地址转换和缓存失效
 
 [内存管理单元](../nemu/src/isa/riscv32/system/mmu.c)分别处理两种页表。
-RV32 的 Sv32 支持普通的 4 KiB 页，权限检查有限。无效页表项和不支持的超级页可能触发模拟器断言。
-此实现不适合验证完整的监管模式或缺页异常行为。
+RV32 的 Sv32 支持 4 KiB 页。普通访存检查读、写或执行权限，原子操作还按访问类型检查特权级、
+访问位和脏位。无效页表项和不支持的超级页触发页故障。物理页表不可访问时触发访问故障。
+在 RAM 外取指会产生访问故障，且不会读取设备寄存器。
 
 RV64 的 Sv39 检查有效特权级、地址、页面权限、访问位和脏位。
 JIT 会根据地址空间和访问类型校验缓存项。访问设备寄存器、跨页访问或缓存未命中时，会转交给内存辅助函数。
@@ -121,7 +142,9 @@ JIT 生成的代码不覆盖 IA-32e、PAE、NX、x87、SSE、MMX、字符串指�
 安装对应工具链后，在仓库根目录运行检查。
 
 ```bash
+bash tools/check-nemu-atomics.sh all
 bash scripts/check-riscv-difftest-state.sh
+bash scripts/check-rv32-jit-correctness.sh
 bash scripts/check-rv64-jit-correctness.sh
 bash scripts/check-rv64-jit-io.sh
 bash scripts/check-rv64-jit-store-invalidation.sh

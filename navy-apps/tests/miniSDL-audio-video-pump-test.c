@@ -1,11 +1,12 @@
 #include "miniSDL-canvas-stub.h"
-#include <sdl-audio.h>
-#include <sdl-video.h>
+#include "../libs/libminiSDL/src/internal.h"
+#include <SDL.h>
 
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define CHECK(cond) \
     do \
@@ -17,23 +18,21 @@
         } \
     } while (0)
 
-static int fake_audio_capacity = 65536;
-static int fake_audio_free = 65536;
-static int callback_calls = 0;
-static int draw_calls = 0;
-static int calls_after_prefill = -1;
+static pthread_mutex_t observation = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t submitted = PTHREAD_COND_INITIALIZER;
+static int writes;
+static int draw_calls;
 
-uint32_t NDL_GetTicks(void)
-{
-    return 0;
-}
+/* One complete callback fits. The worker cannot write a second block
+ * until the simulated display consumes the first one inside DrawRect. */
+static int block_bytes;
+static int free_bytes;
 
 void NDL_OpenAudio(int freq, int channels, int samples)
 {
     (void)freq;
-    (void)channels;
-    (void)samples;
-    fake_audio_free = fake_audio_capacity;
+    block_bytes = channels * samples * (int)sizeof(int16_t);
+    free_bytes = block_bytes;
 }
 
 void NDL_CloseAudio(void)
@@ -42,44 +41,49 @@ void NDL_CloseAudio(void)
 
 int NDL_PlayAudio(void *buf, int len)
 {
-    CHECK(buf != NULL);
-    CHECK(len >= 0);
+    CHECK(buf && len == block_bytes && free_bytes == block_bytes);
+    free_bytes = 0;
 
-    int accepted = len;
-    if (accepted > fake_audio_free)
-        accepted = fake_audio_free;
+    CHECK(pthread_mutex_lock(&observation) == 0);
+    ++writes;
+    CHECK(pthread_cond_signal(&submitted) == 0);
+    CHECK(pthread_mutex_unlock(&observation) == 0);
 
-    fake_audio_free -= accepted;
-    return accepted;
+    return len;
 }
 
 int NDL_QueryAudio(void)
 {
-    return fake_audio_free;
+    return free_bytes;
+}
+
+static void wait_for_write(int expected)
+{
+    struct timespec deadline;
+    CHECK(clock_gettime(CLOCK_REALTIME, &deadline) == 0);
+    deadline.tv_sec += 5;
+
+    CHECK(pthread_mutex_lock(&observation) == 0);
+    while (writes < expected)
+        CHECK(pthread_cond_timedwait(&submitted, &observation, &deadline) == 0);
+
+    CHECK(writes == expected);
+    CHECK(pthread_mutex_unlock(&observation) == 0);
 }
 
 void NDL_DrawRect(uint32_t *pixels, int x, int y, int w, int h)
 {
-    (void)pixels;
-    (void)x;
-    (void)y;
-    (void)w;
-    (void)h;
-    CHECK(callback_calls > calls_after_prefill);
-    draw_calls++;
-}
+    CHECK(SDL_IsGuiThread());
+    CHECK(pixels && x == 0 && y == 0 && w == 2 && h == 2);
+    ++draw_calls;
 
-void NDL_TranslateMouse(int *x, int *y)
-{
-    (void)x;
-    (void)y;
-}
+    SDL_LockAudio();
+    CHECK(free_bytes == 0);
+    free_bytes = block_bytes;
+    SDL_UnlockAudio();
 
-int NDL_PollEvent(char *buf, int len)
-{
-    (void)buf;
-    (void)len;
-    return 0;
+    /* The GUI is blocked in a draw, with no event or timer pump. */
+    wait_for_write(2);
 }
 
 static void fill_audio(void *userdata, uint8_t *stream, int len)
@@ -87,7 +91,7 @@ static void fill_audio(void *userdata, uint8_t *stream, int len)
     (void)userdata;
     CHECK(stream != NULL);
     CHECK(len > 0);
-    callback_calls++;
+    CHECK(!SDL_IsGuiThread());
     memset(stream, 0, (size_t)len);
 }
 
@@ -101,27 +105,21 @@ int main(void)
     spec.samples = 1024;
     spec.callback = fill_audio;
 
+    CHECK(SDL_InitEvents() == 0);
     CHECK(SDL_OpenAudio(&spec, NULL) == 0);
     SDL_PauseAudio(0);
 
-    calls_after_prefill = callback_calls;
-    CHECK(calls_after_prefill > 0);
-
-    /*
-     * Simulate the host device consuming all queued audio while ONScripter is
-     * busy rendering.  A following video flush must pump audio too, otherwise
-     * voice playback stops after only the prefilled beginning.
-     */
-    fake_audio_free = fake_audio_capacity;
+    wait_for_write(1);
 
     SDL_Surface *surface = SDL_CreateRGBSurface(0, 2, 2, 32, DEFAULT_RMASK, DEFAULT_GMASK, DEFAULT_BMASK, DEFAULT_AMASK);
     CHECK(surface != NULL);
     SDL_UpdateRect(surface, 0, 0, 0, 0);
 
     CHECK(draw_calls == 1);
-    CHECK(callback_calls > calls_after_prefill);
 
     SDL_FreeSurface(surface);
-    SDL_CloseAudio();
+    CHECK(SDL_ShutdownAudio() == 0);
+    SDL_QuitEvents();
+    puts("miniSDL audio during video drawing passed");
     return 0;
 }

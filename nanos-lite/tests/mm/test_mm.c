@@ -11,6 +11,7 @@
 #define __PROC_H__
 #define PGSIZE 4096u
 #define NANOS_MAX_MAPPINGS 64
+#define NANOS_STACK_RESERVED (9u * PGSIZE)
 #define MMAP_READ 1
 #define MMAP_WRITE 2
 #define Log(...) ((void)0)
@@ -150,6 +151,37 @@ static void test_failed_allocation_preserves_count(void)
     assert(free_page_count() == free_before);
 }
 
+static void test_page_table_and_brk_clear_reused_pages(void)
+{
+    reset_allocator();
+
+    /* Simulate a previous owner leaving non-zero bytes in the heap. */
+    unsigned char *prior = new_page(3);
+    assert(prior != NULL);
+    memset(prior, 0x7c, 3 * PGSIZE);
+    free_page(prior);
+    free_page(prior + PGSIZE);
+    free_page(prior + 2 * PGSIZE);
+
+    assert(pg_alloc(2 * PGSIZE) == prior);
+    assert(prior[2 * PGSIZE] == 0x7c);
+
+    PCB process = {0};
+    process.as.area = (Area){.start = (void *)PGSIZE, .end = (void *)(32u * PGSIZE)};
+    process.max_brk = PGSIZE;
+    current = &process;
+    assert(mm_brk(PGSIZE + 1) == 0);
+    current = NULL;
+    assert(free_page_count() == 10);
+
+    for (size_t offset = 0; offset < 3 * PGSIZE; offset++)
+    {
+        assert(prior[offset] == 0);
+    }
+
+    assert(prior[3 * PGSIZE] == 0xa5);
+}
+
 static void test_invalid_counts_are_rejected(void)
 {
     reset_allocator();
@@ -165,6 +197,7 @@ int main(void)
     test_contiguous_run_crossing_search_boundary();
     test_references_delay_reuse();
     test_failed_allocation_preserves_count();
+    test_page_table_and_brk_clear_reused_pages();
     test_invalid_counts_are_rejected();
     puts("mm allocator tests passed");
     return 0;

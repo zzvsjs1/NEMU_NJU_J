@@ -30,8 +30,47 @@ void WindowManager::handle_event(const char *evt)
 
 // ---------- EVENT HANDLERS ----------
 
+#if defined(__NAVY__) && !defined(__ISA_NATIVE__)
+static void reap_clients(WindowManager &manager)
+{
+    /* Nanos reparents a departed client's descendants to NWM. Drain every
+     * status even when no windows remain, retaining only launch statuses
+     * for the smoke test. The launch PID still names a surviving group. */
+    for (;;)
+    {
+        int status;
+        pid_t pid = waitpid(-1, &status, WNOHANG);
+        if (pid < 0 && errno == EINTR)
+            continue;
+
+        if (pid <= 0)
+        {
+            if (pid < 0 && errno != ECHILD)
+                perror("nwm: waitpid");
+
+            return;
+        }
+
+        for (Window *window : manager.windows)
+        {
+            if (window && window->child_pid == pid)
+            {
+                window->leader_exited = true;
+                window->child_status = status;
+                printf("nwm: child %d exited with status %d\n", (int)pid, status);
+                break;
+            }
+        }
+    }
+}
+#endif
+
 void WindowManager::evt_timer(const char *evt)
 {
+#if defined(__NAVY__) && !defined(__ISA_NATIVE__)
+    reap_clients(*this);
+#endif
+
     for (Window *&w : windows)
     {
         if (w && !w->update())
@@ -50,12 +89,15 @@ void WindowManager::evt_timer(const char *evt)
 
             if (focus == w)
             {
-                focus = nullptr;
-                leave_client();
+                set_focus(nullptr);
             }
 
             delete w;
             w = nullptr;
+        }
+        else if (w)
+        {
+            w->flush_releases();
         }
     }
 
@@ -96,13 +138,11 @@ void WindowManager::evt_timer(const char *evt)
     }
 }
 
-static int ctrl = 0, alt = 0, shift = 0;
-
 static bool send_input(Window *win, const char *buf, size_t length)
 {
     /* Both Nanos and native pipes accept these short records atomically.
-     * A full pipe drops this event, keeping the rest of the desktop live.
-     * A departed reader is reaped by the next timer tick. */
+     * Keep the desktop live when a pipe fills. The caller retains pending
+     * releases and the next timer tick reaps any departed reader. */
     ssize_t n;
 
     do
@@ -124,16 +164,74 @@ static bool send_input(Window *win, const char *buf, size_t length)
     return true;
 }
 
-static void send_key_to_apps(Window *win, const char *key, int down)
+void Window::flush_releases()
 {
-    if (win->write_fd < 0)
-    {
+    if (write_fd < 0)
         return;
+
+    if (leave_pending)
+    {
+        const char leave[] = "mm 0 0 0\n";
+        if (!send_input(this, leave, sizeof(leave) - 1))
+            return;
+
+        leave_pending = false;
     }
 
-    char buf[64];
-    sprintf(buf, "k%c %s\n", (down ? 'd' : 'u'), key);
-    send_input(win, buf, strlen(buf));
+    while (pending_count)
+    {
+        char buf[32];
+        const int length = snprintf(buf, sizeof(buf), "ku %s\n", pending_keys[pending_head]);
+        if (!send_input(this, buf, length))
+            return;
+
+        pending_head = (pending_head + 1) % key_capacity;
+        --pending_count;
+    }
+}
+
+void Window::release_key(const KeyName &name)
+{
+    /* No new presses are sent while releases are outstanding, so one
+     * reserved record per accepted key suffices even for a stalled pipe. */
+    assert(pending_count < key_capacity);
+    strcpy(pending_keys[(pending_head + pending_count) % key_capacity], name);
+    ++pending_count;
+    flush_releases();
+}
+
+bool Window::press_key(const KeyName &name)
+{
+    flush_releases();
+    if (write_fd < 0 || leave_pending || pending_count)
+        return false;
+
+    char buf[32];
+    const int length = snprintf(buf, sizeof(buf), "kd %s\n", name);
+    return send_input(this, buf, length);
+}
+
+unsigned WindowManager::find_key(const char *name) const
+{
+    for (unsigned i = 0; i < key_count; ++i)
+    {
+        if (!strcmp(held_keys[i].name, name))
+            return i;
+    }
+
+    return key_count;
+}
+
+void WindowManager::release_keys()
+{
+    for (unsigned i = 0; i < key_count; ++i)
+    {
+        if (!held_keys[i].suppressed)
+        {
+            focus->release_key(held_keys[i].name);
+            held_keys[i].suppressed = true;
+        }
+    }
 }
 
 void WindowManager::launch_selected_app()
@@ -150,14 +248,15 @@ void WindowManager::launch_selected_app()
 
 void WindowManager::leave_client()
 {
-    if ((mouse_inside || mouse_captured) && focus && focus->cursor_events && focus->write_fd >= 0)
+    if ((mouse_inside || client_buttons) && focus && focus->write_fd >= 0)
     {
         /* The existing event stream has no leave record. Clear hover and
          * cancel a drag without synthesising a release that commits it. */
-        const char leave[] = "mm 0 0 0\n";
-        send_input(focus, leave, sizeof(leave) - 1);
+        focus->leave_pending = true;
+        focus->flush_releases();
     }
 
+    client_buttons = 0;
     mouse_inside = mouse_captured = false;
 }
 
@@ -232,13 +331,42 @@ void WindowManager::evt_mouse(const char *evt)
         return;
     }
 
+    if (focus->leave_pending)
+    {
+        focus->flush_releases();
+        if (focus->leave_pending)
+            return;
+    }
+
+    /* Only expose buttons pressed in this client. A drag started in
+     * another window must not resume when its physical button is held. */
+    int mask = 0;
+    if (type == 'd' || type == 'u')
+    {
+        if (!strcmp(button, "LEFT"))
+            mask = 1;
+        else if (!strcmp(button, "MIDDLE"))
+            mask = 2;
+        else if (!strcmp(button, "RIGHT"))
+            mask = 4;
+        else
+            return;
+    }
+
+    if (type == 'u' && !(client_buttons & mask))
+        return;
+
+    buttons &= client_buttons;
+    if (type == 'd')
+        buttons |= mask;
+
     /* Only the manager translates managed canvas coordinates. A left drag
      * started here continues across the title bar and other windows. */
     x -= focus->x + focus->dx;
     y -= focus->y + focus->dy;
 
     const bool inside = x >= 0 && x < focus->fw && y >= 0 && y < focus->fh;
-    const bool left = (type == 'd' || type == 'u') && !strcmp(button, "LEFT");
+    const bool left = mask == 1;
 
     if (!inside)
     {
@@ -282,35 +410,43 @@ void WindowManager::evt_mouse(const char *evt)
 
     if (length > 0 && (size_t)length < sizeof(buf) && send_input(focus, buf, (size_t)length))
     {
+        client_buttons = buttons;
         if (type == 'd' && left && focus->cursor_events)
         {
             mouse_captured = true;
         }
     }
+    else if (type == 'u')
+    {
+        leave_client();
+    }
 }
 
 void WindowManager::evt_keydown(const char *evt)
 {
-    char key[20];
+    Window::KeyName key;
 
     if (sscanf(evt, "%19s", key) != 1)
         return;
 
+    const unsigned index = find_key(key);
+    if (index < key_count && held_keys[index].suppressed)
+        return;
+
     if (strcmp(key, "LALT") == 0)
     {
-        alt = 1;
+        alt = true;
         return;
     }
 
     if (strcmp(key, "LCTRL") == 0)
     {
-        ctrl = 1;
+        ctrl = true;
         return;
     }
 
     if (strcmp(key, "LSHIFT") == 0 || strcmp(key, "RSHIFT") == 0)
     {
-        shift ^= 1;
         return;
     }
 
@@ -340,23 +476,30 @@ void WindowManager::evt_keydown(const char *evt)
                 appfinder->draw();
             }
         }
-        else if (focus)
+        else if (focus && index < Window::key_capacity)
         {
-            send_key_to_apps(focus, key, true);
+            /* Auto-repeat is delivered to the original client without
+             * reserving a second slot for the same physical key. */
+            if (focus->press_key(key) && index == key_count)
+            {
+                strcpy(held_keys[index].name, key);
+                held_keys[index].suppressed = false;
+                ++key_count;
+            }
         }
     }
 }
 
 void WindowManager::evt_keyup(const char *evt)
 {
-    char key[20];
+    Window::KeyName key;
 
     if (sscanf(evt, "%19s", key) != 1)
         return;
 
     if (strcmp(key, "LALT") == 0)
     {
-        alt = 0;
+        alt = false;
 
         if (display_switcher)
             switcher->draw();
@@ -366,19 +509,22 @@ void WindowManager::evt_keyup(const char *evt)
 
     if (strcmp(key, "LCTRL") == 0)
     {
-        ctrl = 0;
+        ctrl = false;
         return;
     }
 
     if (strcmp(key, "LSHIFT") == 0 || strcmp(key, "RSHIFT") == 0)
     {
-        shift ^= 1;
         return;
     }
 
-    if (focus && !display_appfinder && !alt)
+    const unsigned index = find_key(key);
+    if (index < key_count)
     {
-        send_key_to_apps(focus, key, false);
+        if (focus && !held_keys[index].suppressed)
+            focus->release_key(key);
+
+        held_keys[index] = held_keys[--key_count];
     }
 }
 
@@ -453,6 +599,9 @@ void WindowManager::evt_appfinder(const char *evt)
 {
     if (!display_switcher)
     {
+        if (focus)
+            release_keys();
+
         leave_client();
         display_appfinder = true;
         appfinder->draw();

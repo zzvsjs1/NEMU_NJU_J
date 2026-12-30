@@ -169,6 +169,11 @@ struct NetLookup
     bool abandoned;
 };
 
+bool net_lookup_ready(const NetLookup *lookup)
+{
+    return lookup == NULL ? net_ready() : lookup->result != -EAGAIN;
+}
+
 static void resolved(const char *name, const ip_addr_t *address, void *arg)
 {
     NetLookup *lookup = arg;
@@ -285,7 +290,9 @@ int net_resolve_ipv4(NetLookup **pending, const char *name, size_t length, uint3
 
     if (error != ERR_OK)
     {
-        return error == ERR_MEM ? -EAGAIN : -EHOSTUNREACH;
+        /* A full request table registered no callback. A NULL lookup
+         * waits for DHCP, which is already complete at this point. */
+        return error == ERR_MEM ? -ENOBUFS : -EHOSTUNREACH;
     }
 
     *address = ip4_addr_get_u32(&result);

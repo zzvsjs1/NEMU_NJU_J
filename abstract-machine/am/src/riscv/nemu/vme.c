@@ -6,6 +6,7 @@ static AddrSpace kas = {};
 static void *(*pgalloc_usr)(int) = NULL;
 static void (*pgfree_usr)(void *) = NULL;
 static int vme_enable = 0;
+static bool mappings_changed;
 
 static Area segments[] = { // Kernel memory mappings
     NEMU_PADDR_SPACE};
@@ -41,6 +42,13 @@ static Area segments[] = { // Kernel memory mappings
 #define PTE_PER_PAGE (PGSIZE / sizeof(PTE))
 #define VPN_MASK ((1ul << VPN_BITS) - 1)
 
+static inline uintptr_t read_satp(void)
+{
+    uintptr_t value;
+    asm volatile("csrr %0, satp" : "=r"(value));
+    return value;
+}
+
 static inline void set_satp(void *pdir)
 {
     // The AM kernel keeps page-table pages in identity-mapped physical memory.
@@ -52,9 +60,19 @@ static inline void set_satp(void *pdir)
     // because this small NEMU port does not maintain per-address-space ASIDs.
     // Flush translations after changing the root. This also invalidates NEMU's
     // JIT translation caches when a retired physical root is later reused.
-    uintptr_t root_ppn = ((uintptr_t)pdir >> PAGE_SHIFT) & SATP_PPN_MASK;
-    uintptr_t mode = SATP_MODE << SATP_MODE_SHIFT;
-    asm volatile("csrw satp, %0\n\tsfence.vma zero, zero" : : "r"(mode | root_ppn) : "memory");
+    const uintptr_t root_ppn = ((uintptr_t)pdir >> PAGE_SHIFT) & SATP_PPN_MASK;
+    const uintptr_t value = (SATP_MODE << SATP_MODE_SHIFT) | root_ppn;
+
+    /* Most syscalls and intra-process thread switches keep the same root.
+     * Compare the complete CSR, including MODE and ASID. On this single hart
+     * a global fence covers all AM table edits since the previous switch. */
+    if (!mappings_changed && read_satp() == value)
+    {
+        return;
+    }
+
+    asm volatile("csrw satp, %0\n\tsfence.vma zero, zero" : : "r"(value) : "memory");
+    mappings_changed = false;
 }
 
 static_assert(offsetof(Context, mcause) == (NR_REGS + 0) * sizeof(uintptr_t));
@@ -64,15 +82,12 @@ static_assert(offsetof(Context, ksp) == (NR_REGS + 4) * sizeof(uintptr_t));
 static_assert(offsetof(Context, np) == (NR_REGS + 5) * sizeof(uintptr_t));
 static_assert(sizeof(Context) == (NR_REGS + 3 + 1 + 1 + 3) * sizeof(uintptr_t));
 
-static inline uintptr_t get_satp()
+static inline uintptr_t active_root(void)
 {
-    uintptr_t satp;
-    asm volatile("csrr %0, satp" : "=r"(satp));
-
     // Keep the CTE contract unchanged: Context.pdir stores the root page-table
     // pointer, not the raw satp value. Masking with the active XLEN's PPN field
     // discards MODE and ASID before rebuilding the identity-mapped pointer.
-    uintptr_t ppn = satp & SATP_PPN_MASK;
+    uintptr_t ppn = read_satp() & SATP_PPN_MASK;
     return ppn << PAGE_SHIFT;
 }
 
@@ -115,6 +130,7 @@ void protect(AddrSpace *as)
     // Copying the kernel root table gives every user address space the same
     // machine-mode mappings. User leaf entries are added later with PTE_U.
     memcpy(updir, kas.ptr, PGSIZE);
+    mappings_changed = true;
 }
 
 void unprotect(AddrSpace *as)
@@ -128,7 +144,7 @@ void __am_get_cur_as(Context *c)
     // from U-mode needs its current satp saved in the Context; a trap from
     // M-mode is kernel-only and uses NULL to mean "no user address space".
     uintptr_t mpp = (c->mstatus >> 11) & 0x3;
-    c->pdir = (vme_enable && mpp == 0 ? (void *)get_satp() : NULL);
+    c->pdir = (vme_enable && mpp == 0 ? (void *)active_root() : NULL);
 }
 
 void __am_switch(Context *c)
@@ -242,6 +258,7 @@ void map(AddrSpace *as, void *va, void *pa, int prot)
     uintptr_t leaf_vpn = (v >> PAGE_SHIFT) & VPN_MASK;
     uintptr_t leaf_ppn = p >> PAGE_SHIFT;
     table[leaf_vpn] = (PTE)((leaf_ppn << PTE_PPN_SHIFT) | (flags & PTE_FLAG_MASK));
+    mappings_changed = true;
 }
 
 Context *ucontext(AddrSpace *as, Area kstack, void *entry)

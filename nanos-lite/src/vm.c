@@ -5,26 +5,30 @@
 enum
 {
     VM_SHARED = 1,
+    VM_THREAD = 0x100,
     VM_PRIVATE_ANONYMOUS = 2 | 0x20,
     VM_ENOMEM = 12,
+    VM_EFAULT = 14,
     VM_EINVAL = 22,
     VM_PAGE_TABLE_ENTRIES = 512,
     VM_MMAP_SPARE_TABLES = 4,
-    VM_USER_STACK_PAGES = 8,
-    VM_STACK_GUARD_PAGES = 1,
 };
 
-/*
- * An outgoing image may still be the active hardware page table until trap
- * return. Defer its release until the next trap, after AM has switched roots.
- * Only one syscall is in flight, so one retired image is sufficient.
- */
-static AddrSpace retired_as;
-static NanosMapping retired_mappings[NANOS_MAX_MAPPINGS];
+/* Contexts with a null page-table marker can still run on the previous
+ * user root. Hold each retired address space until a trap proves another
+ * root is active. Kernel stacks belong to thread slots, outside these roots. */
+typedef struct
+{
+    AddrSpace as;
+    NanosMapping mappings[NANOS_MAX_MAPPINGS];
+} RetiredImage;
+
+static RetiredImage retired[MAX_NR_PROC];
+static unsigned retired_count;
 
 void mm_flush_translations(void)
 {
-#if defined(__ISA_RISCV32__) || defined(__ISA_RISCV64__)
+#if defined(__riscv)
     asm volatile("sfence.vma zero, zero" ::: "memory");
 #elif defined(__ISA_X86__)
     uintptr_t root;
@@ -35,13 +39,64 @@ void mm_flush_translations(void)
 #endif
 }
 
+static void free_template(PCB *process)
+{
+    for (size_t offset = 0; offset < process->tls.file_size; offset += PGSIZE)
+    {
+        free_page((uint8_t *)process->tls.initial + offset);
+    }
+
+    process->tls = (TlsTemplate){0};
+}
+
+static void release_image(AddrSpace *as, NanosMapping *mappings)
+{
+    if (as->ptr != NULL)
+    {
+        nanos_pagewalk_destroy(as->ptr, (uintptr_t)as->area.start, (uintptr_t)as->area.end, free_page);
+    }
+
+    for (size_t i = 0; i < NANOS_MAX_MAPPINGS; i++)
+    {
+        if (mappings[i].object != NULL)
+        {
+            fs_memfd_release(mappings[i].object);
+        }
+    }
+
+    *as = (AddrSpace){0};
+    memset(mappings, 0, sizeof(NanosMapping) * NANOS_MAX_MAPPINGS);
+}
+
+void mm_destroy_image(PCB *process)
+{
+    /* Only for a failed load that has never been switched in. */
+    free_template(process);
+    release_image(&process->as, process->mappings);
+}
+
 void mm_retire(PCB *process)
 {
-    assert(retired_as.ptr == NULL);
-    retired_as = process->as;
-    memcpy(retired_mappings, process->mappings, sizeof(retired_mappings));
-    process->as = (AddrSpace){0};
-    memset(process->mappings, 0, sizeof(process->mappings));
+    free_template(process);
+    if (process->as.ptr == NULL)
+    {
+        return;
+    }
+
+    for (size_t i = 0; i < MAX_NR_PROC; i++)
+    {
+        if (retired[i].as.ptr == NULL)
+        {
+            retired_count++;
+            retired[i].as = process->as;
+            memcpy(retired[i].mappings, process->mappings, sizeof(process->mappings));
+            process->as = (AddrSpace){0};
+            memset(process->mappings, 0, sizeof(process->mappings));
+            return;
+        }
+    }
+
+    panic("all process roots are retired without a user trap");
 }
 
 void mm_reap_retired(Context *context)
@@ -52,25 +107,19 @@ void mm_reap_retired(Context *context)
     void *active_root = context->pdir;
 #endif
 
-    /* Kernel traps carry no root marker and may retain the outgoing root. */
-    if (retired_as.ptr == NULL || active_root == NULL || active_root == retired_as.ptr)
+    if (!retired_count || active_root == NULL)
     {
         return;
     }
 
-    nanos_pagewalk_destroy(retired_as.ptr, (uintptr_t)retired_as.area.start,
-                           (uintptr_t)retired_as.area.end, free_page);
-
-    for (size_t i = 0; i < NANOS_MAX_MAPPINGS; i++)
+    for (size_t i = 0; i < MAX_NR_PROC; i++)
     {
-        if (retired_mappings[i].object != NULL)
+        if (retired[i].as.ptr != NULL && retired[i].as.ptr != active_root)
         {
-            fs_memfd_release(retired_mappings[i].object);
+            release_image(&retired[i].as, retired[i].mappings);
+            retired_count--;
         }
     }
-
-    retired_as = (AddrSpace){0};
-    memset(retired_mappings, 0, sizeof(retired_mappings));
 }
 
 static const NanosMapping *mapping_at(const PCB *process, uintptr_t address)
@@ -124,7 +173,7 @@ static int clone_page(uintptr_t address, void *page, int protection, void *opaqu
     return 0;
 }
 
-int mm_clone(PCB *child, const PCB *parent)
+int mm_clone(PCB *child, const PCB *parent, const ThreadMemory *caller)
 {
     size_t pages = 0;
     const uintptr_t begin = (uintptr_t)parent->as.area.start;
@@ -146,13 +195,30 @@ int mm_clone(PCB *child, const PCB *parent)
 
     protect(&child->as);
     child->max_brk = parent->max_brk;
+    child->tls = parent->tls;
+    for (size_t offset = 0; offset < child->tls.file_size; offset += PGSIZE)
+    {
+        retain_page((uint8_t *)child->tls.initial + offset);
+    }
+
     memcpy(child->mappings, parent->mappings, sizeof(child->mappings));
 
     for (size_t i = 0; i < NANOS_MAX_MAPPINGS; i++)
     {
-        if (child->mappings[i].object != NULL)
+        NanosMapping *mapping = &child->mappings[i];
+        if (mapping->object != NULL)
         {
-            fs_memfd_retain(child->mappings[i].object);
+            fs_memfd_retain(mapping->object);
+        }
+        else if (mapping->flags == VM_THREAD && mapping->start != caller->arena)
+        {
+            /* Pointers into sibling stacks or TLS must continue to refer
+             * to the copied data. No thread in the child owns these pages
+             * or their unmapped guard, so permit ordinary munmap. */
+            mapping->start += mapping->offset;
+            mapping->length -= mapping->offset;
+            mapping->offset = 0;
+            mapping->flags = VM_PRIVATE_ANONYMOUS;
         }
     }
 
@@ -175,6 +241,16 @@ static int vacant_mapping(const PCB *process)
 
 static bool mapping_range_free(const PCB *process, uintptr_t start, size_t length)
 {
+    /* An unmapped guard page is still owned by its stack. */
+    for (size_t i = 0; i < NANOS_MAX_MAPPINGS; i++)
+    {
+        const NanosMapping *mapping = &process->mappings[i];
+        if (mapping->flags == VM_THREAD && start < mapping->start + mapping->length && start + length > mapping->start)
+        {
+            return false;
+        }
+    }
+
     for (uintptr_t address = start; address < start + length; address += PGSIZE)
     {
         if (!nanos_pagewalk_can_map_user_page(process->as.ptr, address))
@@ -208,6 +284,110 @@ static bool mmap_pages_available(size_t length)
     return upper_bound <= free_page_count();
 }
 
+/* A thread's private reservation is [guard | stack | TLS]. User-provided
+ * stacks stay owned by the caller. Include the guard in the interval even
+ * though it has no leaf, so neither mmap nor brk can fill it accidentally. */
+int mm_thread_allocate(PCB *process, ThreadMemory *memory, uintptr_t stack, size_t size, size_t guard)
+{
+    const TlsTemplate *tls = &process->tls;
+    const size_t user_size = (uintptr_t)process->as.area.end - (uintptr_t)process->as.area.start;
+    const size_t align = tls->alignment ? tls->alignment : 1;
+    if (size > user_size || guard > user_size || tls->memory_size > user_size || align > PGSIZE)
+    {
+        return -VM_ENOMEM;
+    }
+
+    const size_t tls_size = ROUNDUP(tls->memory_size, align);
+    size_t guard_bytes = stack ? 0 : ROUNDUP(guard, PGSIZE);
+    size_t stack_bytes = stack ? 0 : ROUNDUP(size, PGSIZE);
+    uint64_t total = (uint64_t)guard_bytes + stack_bytes + ROUNDUP(tls_size, PGSIZE);
+    *memory = (ThreadMemory){.stack = stack, .stack_size = size};
+
+    if (total == 0)
+    {
+        return 0;
+    }
+
+    uintptr_t lower = ROUNDUP(process->max_brk, PGSIZE);
+    uintptr_t upper = (uintptr_t)process->as.area.end - NANOS_STACK_RESERVED;
+    int slot = vacant_mapping(process);
+    if (slot < 0 || lower >= upper || total > upper - lower || !mmap_pages_available((size_t)total - guard_bytes))
+    {
+        return -VM_ENOMEM;
+    }
+
+    uintptr_t start = upper - (size_t)total;
+    while (!mapping_range_free(process, start, (size_t)total))
+    {
+        if (start < lower + PGSIZE)
+        {
+            return -VM_ENOMEM;
+        }
+
+        start -= PGSIZE;
+    }
+
+    uintptr_t base = start + guard_bytes;
+    uintptr_t tls_base = base + stack_bytes;
+    memory->arena = start;
+    if (!stack)
+    {
+        memory->stack = base;
+        memory->stack_size = stack_bytes;
+    }
+
+    for (uintptr_t va = base; va < start + total; va += PGSIZE)
+    {
+        uint8_t *page = new_page(1);
+        assert(page != NULL);
+        memset(page, 0, PGSIZE);
+
+        if (va >= tls_base && va - tls_base < tls->file_size)
+        {
+            size_t offset = va - tls_base;
+            size_t length = tls->file_size - offset;
+            memcpy(page, (uint8_t *)tls->initial + offset, length < PGSIZE ? length : PGSIZE);
+        }
+
+        map(&process->as, (void *)va, page, MMAP_READ | MMAP_WRITE);
+    }
+
+    if (tls_size != 0)
+    {
+        memory->pointer = tls_base;
+    }
+
+    process->mappings[slot] = (NanosMapping){
+        .start = start,
+        .length = (size_t)total,
+        .offset = guard_bytes,
+        .flags = VM_THREAD,
+        .protection = MMAP_READ | MMAP_WRITE,
+    };
+    mm_flush_translations();
+    return 0;
+}
+
+void mm_thread_release(PCB *process, ThreadMemory *memory)
+{
+    for (size_t i = 0; memory->arena && i < NANOS_MAX_MAPPINGS; i++)
+    {
+        NanosMapping *mapping = &process->mappings[i];
+        if (mapping->flags != VM_THREAD || mapping->start != memory->arena)
+        {
+            continue;
+        }
+
+        nanos_pagewalk_release_range(process->as.ptr, mapping->start + mapping->offset, mapping->start + mapping->length, free_page);
+
+        *mapping = (NanosMapping){0};
+        mm_flush_translations();
+        break;
+    }
+
+    *memory = (ThreadMemory){0};
+}
+
 intptr_t mm_mmap(PCB *process, const void *request_pointer, size_t request_size)
 {
     if (request_pointer == NULL || request_size != sizeof(NanosMmapRequest))
@@ -226,8 +406,7 @@ intptr_t mm_mmap(PCB *process, const void *request_pointer, size_t request_size)
     const size_t length = ((size_t)request.length + PGSIZE - 1u) & ~(size_t)(PGSIZE - 1u);
     const uintptr_t lower = ((process->max_brk + PGSIZE - 1u) & ~(uintptr_t)(PGSIZE - 1u));
     /* Keep mmap below the eight-page user stack and its unmapped guard page. */
-    const uintptr_t upper = (uintptr_t)process->as.area.end -
-                            (VM_USER_STACK_PAGES + VM_STACK_GUARD_PAGES) * PGSIZE;
+    const uintptr_t upper = (uintptr_t)process->as.area.end - NANOS_STACK_RESERVED;
     const int slot = vacant_mapping(process);
 
     if (slot < 0 || lower > upper || length > upper - lower || !mmap_pages_available(length))
@@ -318,6 +497,11 @@ int mm_munmap(PCB *process, uintptr_t address, size_t length)
     {
         NanosMapping *mapping = &process->mappings[i];
 
+        if (mapping->flags == VM_THREAD && address < mapping->start + mapping->length && end > mapping->start)
+        {
+            return -VM_EINVAL;
+        }
+
         if (mapping->length != 0 && address > mapping->start && end < mapping->start + mapping->length &&
             vacant_mapping(process) < 0)
         {
@@ -338,13 +522,7 @@ int mm_munmap(PCB *process, uintptr_t address, size_t length)
         const uintptr_t first = address > mapping->start ? address : mapping->start;
         const uintptr_t last = end < mapping_end ? end : mapping_end;
 
-        for (uintptr_t page_address = first; page_address < last; page_address += PGSIZE)
-        {
-            void *page = nanos_pagewalk_lookup_page(process->as.ptr, page_address);
-            assert(page != NULL);
-            assert(nanos_pagewalk_unmap(process->as.ptr, page_address) == 0);
-            free_page(page);
-        }
+        nanos_pagewalk_release_range(process->as.ptr, first, last, free_page);
 
         if (first == mapping->start && last == mapping_end)
         {
@@ -384,4 +562,58 @@ int mm_munmap(PCB *process, uintptr_t address, size_t length)
 
     mm_flush_translations();
     return 0;
+}
+
+typedef struct
+{
+    uintptr_t next_page;
+    int required_protection;
+} UserBufferCheck;
+
+static int check_user_page(uintptr_t address, void *page, int protection, void *opaque)
+{
+    (void)page;
+    UserBufferCheck *check = opaque;
+
+    /*
+     * The walker skips gaps and borrowed supervisor mappings. A valid
+     * buffer must visit every page in order, including its final page.
+     */
+    if (address != check->next_page || (protection & check->required_protection) != check->required_protection)
+    {
+        return -VM_EFAULT;
+    }
+
+    check->next_page += PGSIZE;
+    return 0;
+}
+
+bool user_buffer_valid(uintptr_t address, size_t length, int protection)
+{
+    if (length == 0)
+    {
+        return true;
+    }
+
+    if (current == NULL || current->as.ptr == NULL || address < (uintptr_t)current->as.area.start)
+    {
+        return false;
+    }
+
+    const uintptr_t limit = (uintptr_t)current->as.area.end;
+
+    // Check the available space before forming the end address to avoid wraparound.
+    if (address >= limit || length > limit - address)
+    {
+        return false;
+    }
+
+    UserBufferCheck check = {
+        .next_page = ROUNDDOWN(address, PGSIZE),
+        .required_protection = protection,
+    };
+    const uintptr_t end = ROUNDUP(address + length, PGSIZE);
+    const int result = nanos_pagewalk_visit(current->as.ptr, check.next_page, end, check_user_page, &check);
+
+    return result == 0 && check.next_page == end;
 }

@@ -1,4 +1,4 @@
 NAME = navy-cxx
-NAVY_RUNTIME = cxx
-SRCS = $(wildcard src/*.c)
+NAVY_RUNTIME = cxx-pthread
+SRCS = src/posix.c src/tls.c
 include $(NAVY_HOME)/Makefile

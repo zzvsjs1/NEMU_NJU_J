@@ -72,6 +72,71 @@ static void expect_records(int fd, const char *expected)
     assert(length == (ssize_t)strlen(expected) && !memcmp(buf, expected, (size_t)length));
 }
 
+static void check_focus_releases()
+{
+    WindowManager manager(width, height);
+    manager.handle_event("kd ESCAPE\n");
+    Window *first = manager.windows[0] = client(manager, 64, 64, 0x110022);
+    Window *second = manager.windows[1] = client(manager, 64, 64, 0x998877);
+    int a[2], b[2];
+    assert(pipe2(a, O_NONBLOCK) == 0 && pipe2(b, O_NONBLOCK) == 0);
+    first->write_fd = a[1];
+    second->write_fd = b[1];
+    first->mouse_events = second->mouse_events = true;
+    manager.focus = first;
+
+    /* A release after a focus change belongs to the original key press. */
+    manager.handle_event("kd A\n");
+    manager.handle_event("kd LALT\n");
+    manager.handle_event("kd GRAVE\n");
+    manager.handle_event("ku LALT\n");
+    assert(manager.focus == second);
+    expect_records(a[0], "kd A\nku A\n");
+    /* Ignore hardware auto-repeat until the original physical release.
+     * A fresh press of that key must still reach the new client. */
+    manager.handle_event("kd A\n");
+    manager.handle_event("ku A\n");
+    manager.handle_event("kd A\n");
+    manager.handle_event("ku A\n");
+    manager.handle_event("kd B\n");
+    manager.handle_event("ku B\n");
+    expect_records(b[0], "kd A\nku A\nkd B\nku B\n");
+
+    /* A client that is slow to drain its pipe must not lose the release.
+     * Fill the pipe after the press, then let a frame retry the release. */
+    manager.handle_event("kd C\n");
+    manager.handle_event("kd D\n");
+    manager.handle_event("md LEFT 4 19 1\n");
+    expect_records(b[0], "kd C\nkd D\nmd LEFT 3 2 1\n");
+    char padding[256] = {};
+    int bytes = 0;
+    while (write(b[1], padding, sizeof(padding)) > 0)
+        bytes += sizeof(padding);
+
+    manager.handle_event("A-GRAVE");
+    assert(manager.focus == first);
+    while (bytes > 0)
+    {
+        assert(read(b[0], padding, sizeof(padding)) == sizeof(padding));
+        bytes -= sizeof(padding);
+    }
+
+    manager.handle_event("t");
+    expect_records(b[0], "mm 0 0 0\nku C\nku D\n");
+    manager.handle_event("ku LALT\n");
+    manager.handle_event("kd C\n");
+    manager.handle_event("ku C\n");
+    manager.handle_event("ku D\n");
+    manager.handle_event("mm 4 19 1\n");
+    manager.handle_event("mu LEFT 4 19 0\n");
+    expect_records(a[0], "mm 3 2 0\n");
+
+    close(a[0]);
+    close(a[1]);
+    close(b[0]);
+    close(b[1]);
+}
+
 static void check_cursor()
 {
     WindowManager manager(width, height);
@@ -150,6 +215,7 @@ static void check_cursor()
 
 int main()
 {
+    check_focus_releases();
     check_cursor();
     WindowManager manager(width, height);
     uint32_t finder = output[height - 4][width / 2];

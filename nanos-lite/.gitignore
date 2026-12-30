@@ -6,5 +6,6 @@
 !.gitignore
 !README.md
 !NWM.md
+!THREADS.md
 !resources/logo.txt
 /vendor/lwip/

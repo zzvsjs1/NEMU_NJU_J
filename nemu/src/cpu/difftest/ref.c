@@ -16,6 +16,7 @@
 #include <isa.h>
 #include <cpu/cpu.h>
 #include <difftest-def.h>
+#include <memory/atomic.h>
 #include <memory/paddr.h>
 #include <utils.h>
 
@@ -49,6 +50,7 @@ __EXPORT void difftest_memcpy(pmem_addr_t addr, void *buf, size_t n, bool direct
     if (direction == DIFFTEST_TO_REF)
     {
         memcpy(guest_to_host(addr), buf, n);
+        paddr_written(addr, n);
     }
     else
     {
@@ -63,6 +65,9 @@ __EXPORT void difftest_regcpy(void *dut, bool direction)
 
     if (direction == DIFFTEST_TO_REF)
     {
+        /* The wire state does not carry LR/LL metadata. Never pair a store
+         * from the replacement context with an old reference reservation. */
+        pmem_clear_reservation();
         memcpy(&cpu, dut, sizeof(cpu));
     }
     else

@@ -2,10 +2,11 @@
 
 #ifndef CONFIG_TARGET_AM
 #include <isa.h>
-#if defined(CONFIG_ISA_riscv32) || defined(CONFIG_ISA_riscv64)
+#if defined(CONFIG_ISA_riscv32) || defined(CONFIG_ISA_riscv64) || defined(CONFIG_ISA_x86)
 #include <isa-jit.h>
 #endif
 #include <memory/paddr.h>
+#include <memory/atomic.h>
 #include <stdio.h>
 
 extern uint64_t g_nr_guest_instr;
@@ -132,14 +133,17 @@ void load_snapshot(const char *path)
      * retain pointers into the existing PMEM allocation. */
     memcpy(guest_to_host(CONFIG_MBASE), saved_pmem, CONFIG_MSIZE);
     free(saved_pmem);
+    /* A live reservation belongs to the execution being replaced. */
+    pmem_clear_reservation();
     cpu = saved_cpu;
     nemu_state = saved_state;
     g_nr_guest_instr = header.nr_guest_instr;
-#if defined(CONFIG_ISA_riscv32) || defined(CONFIG_ISA_riscv64)
+#if defined(CONFIG_ISA_riscv32) || defined(CONFIG_ISA_riscv64) || defined(CONFIG_ISA_x86)
     /*
      * Snapshot loading replaces PMEM wholesale. Any native block compiled before
      * the restore describes old source bytes, even if the restored CPU state has
-     * the same pc and satp, so discard the JIT cache before execution resumes.
+     * the same PC and page-table root. Discard code and cached translations
+     * before execution resumes.
      */
     isa_jit_flush_all();
 #endif

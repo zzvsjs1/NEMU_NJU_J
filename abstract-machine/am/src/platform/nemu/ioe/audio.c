@@ -12,11 +12,8 @@
 #define AUDIO_BULK_CMD_ADDR (AUDIO_ADDR + 0x20)
 #define AUDIO_BULK_CMD_APPEND 1u
 
-/* Cached after AM_AUDIO_CONFIG so AM_AUDIO_PLAY can check ring-buffer capacity
- * without rereading the mostly-static configuration register on every poll.
- * NEMU owns the live occupancy count; AM only keeps the immutable capacity.
- */
-static volatile uint32_t bufferSize = 0;
+/* Only the capacity is immutable. NEMU owns the live occupancy count. */
+static uint32_t buffer_size;
 
 void __am_audio_init()
 {
@@ -29,7 +26,7 @@ void __am_audio_config(AM_AUDIO_CONFIG_T *cfg)
 
     // Get buffer size.
     cfg->bufsize = inl(AUDIO_SBUF_SIZE_ADDR);
-    bufferSize = cfg->bufsize;
+    buffer_size = cfg->bufsize;
 }
 
 void __am_audio_status(AM_AUDIO_STATUS_T *stat)
@@ -51,34 +48,41 @@ void __am_audio_ctrl(AM_AUDIO_CTRL_T *ctrl)
     outl(AUDIO_INIT_ADDR, 1);
 }
 
-void __am_audio_play(AM_AUDIO_PLAY_T *ctl)
+void __am_audio_try_play(AM_AUDIO_TRY_PLAY_T *ctl)
 {
-    uint8_t *start = (uint8_t *)ctl->buf.start;
-    uint8_t *end = (uint8_t *)ctl->buf.end;
-    const uint32_t len = end - start;
+    ctl->written = 0;
+    const uintptr_t start = (uintptr_t)ctl->buf.start;
+    const uintptr_t end = (uintptr_t)ctl->buf.end;
 
-    uint32_t bufferBeUsed = inl(AUDIO_COUNT_ADDR);
+    if (end <= start)
+        return;
 
-    // Wait until buffer is free.
-    while (bufferSize - bufferBeUsed < len)
-    {
-        /*
-         * This poll reads NEMU's published occupancy only.  AM deliberately does
-         * not compute a new absolute count after copying data; the host callback
-         * may drain bytes while the guest is spinning, so NEMU must be the sole
-         * owner of the live count.
-         */
-        bufferBeUsed = inl(AUDIO_COUNT_ADDR);
-    }
+    if (!buffer_size)
+        buffer_size = inl(AUDIO_SBUF_SIZE_ADDR);
 
-    /*
-     * NEMU provides a private bulk append command for the stream buffer.  The
-     * older byte-at-a-time path used one MMIO write for every sample byte, which
-     * can starve the audio producer when PAL is also painting frames.  The bulk
-     * command keeps the same ring-buffer occupancy protocol but lets NEMU copy
-     * the whole chunk while holding its audio lock.
-     */
-    outl(AUDIO_BULK_SRC_ADDR, (uintptr_t)start);
+    const uint32_t used = inl(AUDIO_COUNT_ADDR);
+    if (used >= buffer_size)
+        return;
+
+    /* The single guest producer cannot race another append. The host
+     * callback can only increase the space available before this commit. */
+    const uint32_t available = buffer_size - used;
+    const uint32_t len = end - start < available ? end - start : available;
+    outl(AUDIO_BULK_SRC_ADDR, start);
     outl(AUDIO_BULK_LEN_ADDR, len);
     outl(AUDIO_BULK_CMD_ADDR, AUDIO_BULK_CMD_APPEND);
+    ctl->written = len;
+}
+
+void __am_audio_play(AM_AUDIO_PLAY_T *ctl)
+{
+    /* Legacy bare-metal callers have no short-write result and expect all
+     * bytes to play. Nanos uses AUDIO_TRY_PLAY exclusively on NEMU. */
+    AM_AUDIO_TRY_PLAY_T request = {.buf = ctl->buf};
+
+    while ((uintptr_t)request.buf.start < (uintptr_t)request.buf.end)
+    {
+        __am_audio_try_play(&request);
+        request.buf.start = (uint8_t *)request.buf.start + request.written;
+    }
 }

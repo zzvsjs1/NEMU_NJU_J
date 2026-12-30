@@ -132,7 +132,7 @@ static jit_scanned_insn_t *jit_scan_instruction(jit_scan_t *scan, uint32_t index
 
     jit_scanned_insn_t *item = &scan->insns[scan->count++];
     item->paddr = paddr;
-    item->instr = (uint32_t)paddr_ifetch(paddr);
+    item->instr = pmem_read32(paddr);
     /* The walker appends unique pages. This frontier excludes later lookahead. */
     item->ifetch_ref_count = scan->refs.count;
     return item;
@@ -671,6 +671,11 @@ static jit_instruction_emit_outcome_t jit_emit_instruction(rv64_jit_writer_t *w,
                                                            const jit_instruction_emit_request_t *request)
 {
     const uint32_t opcode = request->instr & RISCV_OPCODE_MASK;
+
+    /* End the block before LR, SC and AMOs so the interpreter performs the
+     * same checked physical operation and reservation handling as RV32. */
+    if (opcode == RISCV_OPCODE_AMO)
+        return jit_make_instruction_emit_outcome(JIT_INSTRUCTION_EMIT_FAILED, JIT_INSTRUCTION_EFFECT_NONE);
 
 #ifdef CONFIG_RISCV_FPU
     if (jit_opcode_is_fp(opcode))

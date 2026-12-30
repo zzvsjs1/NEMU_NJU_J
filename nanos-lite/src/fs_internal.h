@@ -68,7 +68,6 @@ struct FsOpen
     FsFile file;
     FsDir dir;
     FsPipe *pipe;
-    size_t pending_write;
     FsMemoryFile *memory;
 
 #ifdef NANOS_NET
@@ -82,6 +81,7 @@ void fs_pipe_close(FsPipe *pipe, bool writing);
 size_t fs_pipe_read(FsPipe *pipe, void *buffer, size_t length);
 size_t fs_pipe_write(FsPipe *pipe, const void *buffer, size_t length);
 bool fs_pipe_blocked(const FsPipe *pipe, bool writing, size_t length);
+int fs_pipe_events(const FsPipe *pipe, bool writing, size_t length);
 
 FsMemoryFile *fs_memory_new(void);
 void fs_memory_close(FsMemoryFile *file);

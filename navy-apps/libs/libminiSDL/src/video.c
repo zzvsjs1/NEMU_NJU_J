@@ -7,12 +7,12 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "internal.h"
 
 static uint32_t *update_argb_buf = NULL;
 static size_t update_argb_cap = 0;
 
 extern int SDL_SetError(const char *fmt, ...) __attribute__((weak));
-extern void SDL_PumpAudio(void) __attribute__((weak));
 
 static void report_video_mode_error(const char *fmt, ...)
 {
@@ -31,26 +31,6 @@ static void report_video_mode_error(const char *fmt, ...)
     }
 
     fprintf(stderr, "%s\n", message);
-}
-
-static void pump_audio_near_video_update(void)
-{
-    /*
-     * miniSDL has no audio thread on Navy.  ONScripter can spend long stretches
-     * rendering and flushing frames after starting a voice clip, so video
-     * publishes are also safe points to refill the cooperative audio queue.
-     */
-    if (SDL_PumpAudio != NULL)
-    {
-        SDL_PumpAudio();
-    }
-}
-
-static void draw_rect_with_audio_pump(uint32_t *pixels, int x, int y, int w, int h)
-{
-    pump_audio_near_video_update();
-    NDL_DrawRect(pixels, x, y, w, h);
-    pump_audio_near_video_update();
 }
 
 static uint32_t *ensure_update_argb_buffer(size_t pixels)
@@ -468,6 +448,9 @@ static int clip_surface_rect(SDL_Surface *s, int *x, int *y, int *w, int *h)
 
 void SDL_UpdateRect(SDL_Surface *s, int x, int y, int w, int h)
 {
+    if (!SDL_RequireGuiThread())
+        return;
+
     if (s == NULL || s->format == NULL || s->pixels == NULL)
     {
         return;
@@ -502,7 +485,7 @@ void SDL_UpdateRect(SDL_Surface *s, int x, int y, int w, int h)
 
         if (x == 0 && bpp > 0 && pitch == w * bpp)
         {
-            draw_rect_with_audio_pump((uint32_t *)src, x, y, w, h);
+            NDL_DrawRect((uint32_t *)src, x, y, w, h);
         }
         else
         {
@@ -523,7 +506,7 @@ void SDL_UpdateRect(SDL_Surface *s, int x, int y, int w, int h)
                 memcpy(buf + row * w, src + row * pitch, (size_t)w * bpp);
             }
 
-            draw_rect_with_audio_pump(buf, x, y, w, h);
+            NDL_DrawRect(buf, x, y, w, h);
         }
     }
     // For The Legend of Sword and Fairy.
@@ -570,7 +553,7 @@ void SDL_UpdateRect(SDL_Surface *s, int x, int y, int w, int h)
         }
 
         // Draw it.
-        draw_rect_with_audio_pump(buf, x, y, w, h);
+        NDL_DrawRect(buf, x, y, w, h);
     }
     else
     {
@@ -760,6 +743,9 @@ void SDL_FreeSurface(SDL_Surface *s)
 
 SDL_Surface *SDL_SetVideoMode(int width, int height, int bpp, uint32_t flags)
 {
+    if (!SDL_RequireGuiThread())
+        return NULL;
+
     if (flags & SDL_HWSURFACE)
     {
         if (!hardware_canvas_fits_runtime_display(width, height))
@@ -931,6 +917,9 @@ void SDL_SoftStretch(SDL_Surface *src, SDL_Rect *srcrect, SDL_Surface *dst, SDL_
 
 void SDL_SoftStretchUpdate(SDL_Surface *src, SDL_Rect *srcrect, SDL_Surface *dst, SDL_Rect *dstrect)
 {
+    if (!SDL_RequireGuiThread())
+        return;
+
     assert(src && dst);
     assert(src->format);
     assert(dst->format);
@@ -1072,12 +1061,15 @@ void SDL_SoftStretchUpdate(SDL_Surface *src, SDL_Rect *srcrect, SDL_Surface *dst
         dstrect->h = (uint16_t)out_h;
     }
 
-    draw_rect_with_audio_pump(argb, clip_x0, clip_y0, out_w, out_h);
+    NDL_DrawRect(argb, clip_x0, clip_y0, out_w, out_h);
 }
 
 void SDL_SetPalette(SDL_Surface *s, int flags, SDL_Color *colors, int firstcolor, int ncolors)
 {
     (void)flags;
+
+    if (s && (s->flags & SDL_HWSURFACE) && !SDL_RequireGuiThread())
+        return;
 
     if (s == NULL || s->format == NULL || s->format->palette == NULL || s->format->palette->colors == NULL || firstcolor < 0 || firstcolor > 256 ||
         ncolors < 0 || ncolors > 256 - firstcolor)

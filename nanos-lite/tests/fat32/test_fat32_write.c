@@ -459,6 +459,28 @@ static void test_backend_appends_and_allocates_new_cluster(void)
     assert(after.free_count == before.free_count - 1u);
 }
 
+static void test_new_directory_starts_at_free_hint(void)
+{
+    Fat32File file;
+    Fat32DirEntry entry;
+
+    build_write_image();
+    reopen_backend_image();
+    assert(fat32_backend_open("/EMPTY.TXT", &file) == 0);
+
+    /* Leave a gap after the root's existing files. A new directory starts
+     * a separate chain, so it must not sweep that gap from its parent. */
+    const uint32_t hint = file.volume->next_free_cluster + 7u;
+    assert(hint > 7u && hint < file.volume->cluster_count);
+    file.volume->next_free_cluster = hint;
+    assert(fat32_backend_mkdir("/SAVE") == 0);
+    assert(fat32_backend_lookup("/SAVE", &entry) == 0);
+    assert(entry.first_cluster == hint);
+
+    assert(fat32_backend_close(&file) == 0);
+    fat32_test_disk_close();
+}
+
 static void test_backend_extends_empty_file_with_zero_gap(void)
 {
     Fat32File file;
@@ -619,6 +641,7 @@ int main(void)
     test_backend_overwrites_existing_file_without_changing_size();
     test_backend_appends_inside_existing_cluster_capacity();
     test_backend_appends_and_allocates_new_cluster();
+    test_new_directory_starts_at_free_hint();
     test_backend_extends_empty_file_with_zero_gap();
     test_backend_truncates_existing_file_to_zero();
     test_backend_opens_read_only_file_but_refuses_write();

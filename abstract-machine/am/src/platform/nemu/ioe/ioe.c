@@ -9,6 +9,7 @@ void __am_input_mouse(AM_INPUT_MOUSE_T *);
 void __am_timer_rtc(AM_TIMER_RTC_T *);
 void __am_timer_uptime(AM_TIMER_UPTIME_T *);
 void __am_timer_realtime(AM_TIMER_REALTIME_T *);
+void __am_timer_cputime(AM_TIMER_CPUTIME_T *);
 void __am_gpu_config(AM_GPU_CONFIG_T *);
 void __am_gpu_status(AM_GPU_STATUS_T *);
 void __am_gpu_fbdraw(AM_GPU_FBDRAW_T *);
@@ -18,6 +19,7 @@ void __am_audio_config(AM_AUDIO_CONFIG_T *);
 void __am_audio_ctrl(AM_AUDIO_CTRL_T *);
 void __am_audio_status(AM_AUDIO_STATUS_T *);
 void __am_audio_play(AM_AUDIO_PLAY_T *);
+void __am_audio_try_play(AM_AUDIO_TRY_PLAY_T *);
 void __am_synth_ctrl(AM_SYNTH_CTRL_T *);
 void __am_synth_midi(AM_SYNTH_MIDI_T *);
 void __am_synth_render(AM_SYNTH_RENDER_T *);
@@ -56,6 +58,7 @@ static void *lut[128] = {
     [AM_TIMER_RTC] = __am_timer_rtc,
     [AM_TIMER_UPTIME] = __am_timer_uptime,
     [AM_TIMER_REALTIME] = __am_timer_realtime,
+    [AM_TIMER_CPUTIME] = __am_timer_cputime,
     [AM_INPUT_CONFIG] = __am_input_config,
     [AM_INPUT_KEYBRD] = __am_input_keybrd,
     [AM_INPUT_MOUSE] = __am_input_mouse,
@@ -69,6 +72,7 @@ static void *lut[128] = {
     [AM_AUDIO_CTRL] = __am_audio_ctrl,
     [AM_AUDIO_STATUS] = __am_audio_status,
     [AM_AUDIO_PLAY] = __am_audio_play,
+    [AM_AUDIO_TRY_PLAY] = __am_audio_try_play,
     [AM_DISK_CONFIG] = __am_disk_config,
     [AM_DISK_STATUS] = __am_disk_status,
     [AM_DISK_BLKIO] = __am_disk_blkio,

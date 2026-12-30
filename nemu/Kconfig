@@ -200,7 +200,7 @@ config MTRACE_START
 config MTRACE_END
   depends on MTRACE
   hex "Only trace memory accesses before this physical address"
-  default 0xffffffff
+  default 0x100000000
   help
     The default covers the full riscv32 physical address range. Set this
     together with MTRACE_START when only one device or memory window matters.

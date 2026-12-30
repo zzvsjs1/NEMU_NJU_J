@@ -2448,6 +2448,21 @@ check_smc() {
   require_indirect_pic_patches "$log" "$test_name" JALR 2 1 0 1 7
 }
 
+check_cache_collision() {
+  local log=$1
+  local test_name=$2
+  local compiled
+
+  require_positive_source_reverse_invalidations "$log" "$test_name"
+  compiled=$(parse_single_stat_value "$log" 's/.*compiled blocks = \([0-9][0-9]*\),.*/\1/p' "compiled block count" "$test_name")
+
+  # Allow startup code to change, but reject recompilation on every pass
+  # through the 4096 pairs of calls. Wall time depends on the host.
+  if (( compiled == 0 || compiled >= 1024 )); then
+    fail "$test_name compiled $compiled blocks, expected between 1 and 1023"
+  fi
+}
+
 check_pic_source_teardown() {
   local log=$1
   local test_name=$2
@@ -2693,6 +2708,7 @@ run_jit_test "$RV64_FPU_MMIO_BOUNDARY_TEST" check_fp_mmio_boundary \
   NEMU_RV64_JIT_TEST_FP_MMIO_BOUNDARY=1
 run_jit_test riscv64-jit-strict check_generic_only
 run_jit_test riscv64-jit-smc check_smc
+run_jit_test riscv64-jit-cache-collision check_cache_collision
 run_jit_test riscv64-jit-pic-source-teardown check_pic_source_teardown
 run_jit_test riscv64-jit-negative-cache check_negative_cache
 run_jit_test "$RV64_EMITTER_ROLLBACK_TEST" check_emitter_rollback

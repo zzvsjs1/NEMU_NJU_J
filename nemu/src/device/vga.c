@@ -1,9 +1,6 @@
 #include <common.h>
 #include <device/map.h>
 #include <isa.h>
-#if defined(CONFIG_ISA_riscv32) || defined(CONFIG_ISA_riscv64)
-#include <isa-jit.h>
-#endif
 
 #include <memory/paddr.h>
 #include <utils.h>
@@ -311,6 +308,30 @@ static bool vga_guest_write_chunk(vaddr_t addr, size_t wanted, uint8_t **host, s
     return chunk > 0;
 }
 
+static bool vga_copy_backing(vaddr_t src, vaddr_t dst, uint32_t bytes)
+{
+    /* This command never touches visible pixels. Keep each transfer inside
+     * one mapping on each side so the normal read and write permission checks
+     * cover every byte before any destination memory can change. */
+    if (!src || !dst || bytes == 0 || bytes > VGA_PAGE_SIZE)
+        return false;
+
+    uint8_t *source, *destination;
+    size_t available;
+    paddr_t address;
+    if (!vga_guest_read_chunk(src, bytes, &source, &available) || available != bytes)
+        return false;
+
+    if (!vga_guest_write_chunk(dst, bytes, &destination, &available, &address) || available != bytes)
+        return false;
+
+    /* Distinct virtual addresses can alias one physical page. As for a
+     * screen capture, report the committed range even for identical data. */
+    memmove(destination, source, bytes);
+    paddr_written(address, bytes);
+    return true;
+}
+
 static void vga_blit_from_guest(vaddr_t src, int x, int y, int w, int h)
 {
     if (src == 0 || w <= 0 || h <= 0)
@@ -373,19 +394,7 @@ static void vga_capture_to_guest(vaddr_t dst)
         const size_t remain = bytes - done;
         Assert(vga_guest_write_chunk(cur, remain, &host, &chunk, &paddr), "vga: cannot translate capture destination vaddr=" FMT_WORD, (word_t)cur);
         memcpy(host, (const uint8_t *)vmem + done, chunk);
-#if defined(CONFIG_ISA_riscv32) || defined(CONFIG_ISA_riscv64)
-        /*
-         * The device writes guest PMEM directly, bypassing paddr_write().  If the
-         * destination overlaps translated code bytes, cached JIT blocks must be
-         * invalidated for the exact physical chunk that changed before execution
-         * can safely continue.
-         */
-        if (unlikely(isa_jit_invalidation_active))
-        {
-            Assert(chunk <= INT32_MAX, "vga: capture chunk is too large for JIT invalidation");
-            isa_jit_invalidate_paddr(paddr, (int)chunk);
-        }
-#endif
+        paddr_written(paddr, chunk);
 
         done += chunk;
     }
@@ -402,6 +411,14 @@ static void vgactl_io_handler(uint32_t offset, int len, bool is_write)
 
     if (reg == NEMU_VGACTL_BLIT_CMD)
     {
+        if (vgactl_port_base[reg] == NEMU_VGACTL_BLIT_CMD_BACKING)
+        {
+            const bool copied = vga_copy_backing(vgactl_port_base[NEMU_VGACTL_BLIT_SRC], vgactl_port_base[NEMU_VGACTL_BLIT_POS],
+                                                 vgactl_port_base[NEMU_VGACTL_BLIT_SIZE]);
+            vgactl_port_base[reg] = copied ? NEMU_VGACTL_BLIT_BACKING_DONE : 0;
+            return;
+        }
+
         if (vgactl_port_base[reg] == NEMU_VGACTL_BLIT_CMD_CURSOR)
         {
 #if defined(CONFIG_VGA_SHOW_SCREEN) && !defined(CONFIG_TARGET_AM)

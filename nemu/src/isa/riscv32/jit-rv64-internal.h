@@ -101,7 +101,7 @@
 #define RV64_JIT_TRACE_MAX_INSNS 256u
 /* Match the CPU loop's device polling window; native code still returns bounded work. */
 #define RV64_JIT_BATCH_MAX_INSNS 65536u
-/* Power-of-two direct-mapped cache size, so `(size - 1)` is a valid index mask. */
+/* Power-of-two block cache size, so `(size - 1)` is a valid index mask. */
 #define RV64_JIT_CACHE_SIZE 262144u
 /* Shared shifts keep the C lookup and emitted runtime return lookup identical. */
 #define RV64_JIT_CACHE_PC_SHIFT 2u
@@ -1186,20 +1186,25 @@ static inline uint32_t jit_pc_offset(void)
 }
 
 /*
- * Fold the fetch context into the low 32 bits used by the direct-mapped cache.
- * Only the low log2(cache-size) bits survive the final mask, so truncating this
- * context term before XORing the shifted PC is exactly equivalent to the
- * original full-width expression.
+ * Neighbouring roots execute the same kernel and often the same user code.
+ * Spread their page numbers across the block cache before XORing
+ * the PC. The emitter embeds this same term in its runtime link probes.
  */
 static inline uint32_t rv64_jit_cache_context_mix(word_t satp, uint32_t ifetch_state)
 {
-    return (uint32_t)(satp ^ (satp >> RV64_JIT_CACHE_SATP_MIX_SHIFT) ^ ifetch_state);
+    const uint32_t root = (uint32_t)(satp ^ (satp >> RV64_JIT_CACHE_SATP_MIX_SHIFT));
+    return (root * UINT32_C(2654435761)) ^ ifetch_state;
 }
 
 /* Return the existing cache index for one full guest fetch context. */
 static inline uint32_t rv64_jit_cache_hash_context(vaddr_t pc, word_t satp, uint32_t ifetch_state)
 {
     return (uint32_t)(((pc >> RV64_JIT_CACHE_PC_SHIFT) ^ rv64_jit_cache_context_mix(satp, ifetch_state)) & (RV64_JIT_CACHE_SIZE - 1u));
+}
+
+static inline bool rv64_jit_block_has_key(const rv64_jit_block_t *block, vaddr_t pc, word_t satp, uint32_t ifetch_state)
+{
+    return block->valid && block->pc == pc && block->satp == satp && block->ifetch_state == ifetch_state;
 }
 
 extern rv64_jit_block_t rv64_jit_cache[RV64_JIT_CACHE_SIZE];
@@ -1300,7 +1305,6 @@ void rv64_jit_links_block_discard(rv64_jit_block_t *block);
 rv64_jit_entry_t rv64_jit_indirect_pic_refill(rv64_jit_indirect_pic_t *pic, vaddr_t target_pc, rv64_jit_block_t *target_slot);
 bool rv64_jit_block_source_overlaps(const rv64_jit_block_t *block, paddr_t addr, int len);
 rv64_jit_block_t *rv64_jit_cache_slot_context(vaddr_t pc, word_t satp, uint32_t ifetch_state);
-rv64_jit_block_t *rv64_jit_cache_slot(vaddr_t pc);
 bool rv64_jit_code_init(void);
 void rv64_jit_arena_reset(void);
 bool rv64_jit_block_matches(rv64_jit_block_t *block, vaddr_t pc);

@@ -1,0 +1,15 @@
+--- a/src/sound/audio.c
++++ b/src/sound/audio.c
+@@ -478,3 +478,5 @@ AUDIO_EnableMusic
+ {
++   AUDIO_Lock();
+    gAudioDevice.fMusicEnabled = fEnable;
++   AUDIO_Unlock();
+ }
+@@ -494,3 +496,5 @@ AUDIO_EnableSound
+ {
+-	gAudioDevice.fSoundEnabled = fEnable;
++   AUDIO_Lock();
++   gAudioDevice.fSoundEnabled = fEnable;
++   AUDIO_Unlock();
+ }

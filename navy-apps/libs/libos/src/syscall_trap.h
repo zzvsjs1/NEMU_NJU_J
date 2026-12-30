@@ -3,6 +3,17 @@
 
 #include <stdint.h>
 
+/* Nanos kernel tests also include this header and run without libos. */
+#ifdef __NAVY_PTHREAD__
+#include <errno.h>
+#include <pthread.h>
+#include "syscall.h"
+
+void navy_share_locks(void);
+#endif
+
+intptr_t _syscall_(intptr_t type, intptr_t a0, intptr_t a1, intptr_t a2);
+
 /*
  * Navy and the kernel integration tests issue the same trap. Register names
  * stay local to avoid collisions with AM Context fields. The memory clobber
@@ -10,6 +21,15 @@
  */
 static inline intptr_t nanos_trap(intptr_t type, intptr_t a0, intptr_t a1, intptr_t a2)
 {
+#ifdef __NAVY_PTHREAD__
+    /* A direct Navy thread request can also start a Newlib user. Publish
+     * shared lock state before either creation path enters the kernel. */
+    if (type == SYS_thread_create)
+    {
+        navy_share_locks();
+    }
+#endif
+
 #define INVOKE_TRAP(instruction, number, first, second, third, result) \
     register intptr_t nr asm(number) = type; \
     register intptr_t arg0 asm(first) = a0; \
@@ -41,6 +61,23 @@ static inline intptr_t nanos_trap(intptr_t type, intptr_t a0, intptr_t a1, intpt
 #undef INVOKE_TRAP
 
     return ret;
+}
+
+static inline intptr_t nanos_cancellable_trap(intptr_t type, intptr_t a0, intptr_t a1, intptr_t a2)
+{
+    /* The kernel checks a pending request on entry and after a wake. */
+    intptr_t result = nanos_trap(type, a0, a1, a2);
+
+#ifdef __NAVY_PTHREAD__
+    /* The kernel cancels only before an operation makes progress. Preserve
+     * successful and short transfers even if a request has since arrived. */
+    if (result == -ECANCELED)
+    {
+        pthread_testcancel();
+    }
+#endif
+
+    return result;
 }
 
 #endif

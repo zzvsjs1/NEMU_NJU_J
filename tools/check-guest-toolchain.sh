@@ -12,25 +12,26 @@ workload=${GUEST_TOOLCHAIN_WORKLOAD:-toolchain-test}
 case "$workload" in
     toolchain-test) marker='TOOLCHAIN_TEST: PASS' ;;
     cpp-runtime-test) marker='CPP_RUNTIME_TEST: PASS' ;;
+    cpp-thread-test) marker='CPP-THREAD-TEST PASS' ;;
     *) printf 'Unsupported workload: %s\n' "$workload" >&2; exit 2 ;;
 esac
 
 if (( $# == 0 )); then
-    if [[ "$workload" == cpp-runtime-test ]]; then
+    if [[ "$workload" == cpp-* ]]; then
         set -- riscv64
     else
-        set -- riscv64 riscv32
+        set -- riscv64 riscv32 riscv32e
     fi
 fi
 
 # Reject misspelled targets before changing any saved NEMU configuration.
 for guest_isa in "$@"; do
     case "$guest_isa" in
-        riscv64|riscv32|x86|mips32) ;;
+        riscv64|riscv32|riscv32e|x86|mips32) ;;
         *) printf 'Unsupported guest ISA: %s\n' "$guest_isa" >&2; exit 2 ;;
     esac
 
-    if [[ "$workload" == cpp-runtime-test && "$guest_isa" != riscv64 ]]; then
+    if [[ "$workload" == cpp-* && "$guest_isa" != riscv64 ]]; then
         printf 'The optional C++ profile currently supports RV64 only\n' >&2
         exit 2
     fi
@@ -40,6 +41,7 @@ check_dir=$(mktemp -d "${TMPDIR:-/tmp}/guest-toolchain-check.XXXXXX")
 export AM_HOME="$repo_root/abstract-machine"
 export NEMU_HOME="$repo_root/nemu"
 export NAVY_HOME="$check_dir/navy"
+unset NEMU_DISK_SNAPSHOT NAVY_RUNTIME
 export NEMU_DISABLE_JIT=1
 export SDL_VIDEODRIVER=dummy
 export SDL_AUDIODRIVER=dummy
@@ -92,9 +94,11 @@ restore_config() {
 trap restore_config EXIT
 
 for guest_isa in "$@"; do
+    emulator_isa=$guest_isa
     case "$guest_isa" in
         riscv64) defconfig=riscv64-am-headless_defconfig ;;
         riscv32) defconfig=riscv32-am-headless-jit_defconfig ;;
+        riscv32e) defconfig=riscv32e-nanos-headless_defconfig; emulator_isa=riscv32 ;;
         x86) defconfig=x86-am_defconfig ;;
         mips32) defconfig=mips32-am-headless_defconfig ;;
     esac
@@ -110,12 +114,12 @@ for guest_isa in "$@"; do
     make -s -C "$repo_root/nanos-lite" ARCH="$guest_isa-nemu" NANOS_INIT="$workload" \
         NAVY_APPS="" NAVY_TESTS="$workload" FS_MODE=fat32 -j"${JOBS:-4}" image >> "$build_log" 2>&1
 
-    if [[ "$workload" == cpp-runtime-test ]]; then
+    if [[ "$workload" == cpp-* ]]; then
         python3 "$repo_root/tools/check-navy-cxx-elf.py" \
             "$NAVY_HOME/tests/$workload/build/$workload-riscv64-cxx" >> "$build_log" 2>&1
     fi
 
-    if ! timeout "${TOOLCHAIN_TEST_TIMEOUT:-180}s" "$NEMU_HOME/build/$guest_isa-nemu-interpreter" -b \
+    if ! timeout "${TOOLCHAIN_TEST_TIMEOUT:-180}s" "$NEMU_HOME/build/$emulator_isa-nemu-interpreter" -b \
         "$repo_root/nanos-lite/build/nanos-lite-$guest_isa-nemu.bin" > "$run_log" 2>&1; then
         tail -n 45 "$run_log" >&2
         exit 1

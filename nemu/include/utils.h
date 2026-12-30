@@ -42,6 +42,7 @@ extern NEMUState nemu_state;
 
 uint64_t get_time();
 uint64_t get_real_time_us();
+uint64_t get_cpu_time_us(void);
 
 // ----------- debug infrastructure -----------
 

@@ -342,6 +342,62 @@ int nanos_pagewalk_unmap(void *root, uintptr_t va)
     return -1;
 }
 
+static int table_empty(const NanosPte *table)
+{
+    for (size_t i = 0; i <= VPN_MASK; ++i)
+    {
+        if (pte_is_valid(table[i]))
+        {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+static void release_range(NanosPte *table, int level, uintptr_t start, uintptr_t end, void (*release)(void *))
+{
+    const unsigned shift = PAGE_SHIFT + (unsigned)level * VPN_BITS;
+    const uintptr_t span = (uintptr_t)1 << shift;
+
+    while (start < end)
+    {
+        const uintptr_t index = (start >> shift) & VPN_MASK;
+        const NanosPte entry = table[index];
+        assert(pte_is_owned_user_entry(entry));
+        void *page = (void *)pte_page_base(entry);
+        const uintptr_t remaining = span - (start & (span - 1));
+        const uintptr_t next = remaining < end - start ? start + remaining : end;
+
+        if (level == 0)
+        {
+            assert(pte_leaf_at_level(entry, level));
+            table[index] = 0;
+            release(page);
+        }
+        else
+        {
+            /* Visit a child table once for the entire interval. In particular
+             * a large stack needs one emptiness check per table, not per leaf. */
+            assert(!pte_leaf_at_level(entry, level));
+            release_range(page, level - 1, start, next, release);
+            if (table_empty(page))
+            {
+                table[index] = 0;
+                release(page);
+            }
+        }
+
+        start = next;
+    }
+}
+
+void nanos_pagewalk_release_range(void *root, uintptr_t start, uintptr_t end, void (*release)(void *))
+{
+    assert(root != NULL && release != NULL && valid_walk_range(start, end));
+    release_range(root, PAGEWALK_LEVELS - 1, start, end, release);
+}
+
 static void release_table(NanosPte *table, int level, void (*release)(void *))
 {
     const size_t entry_count = (size_t)VPN_MASK + 1u;

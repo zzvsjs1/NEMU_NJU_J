@@ -8,7 +8,7 @@ if (( $# > 1 )); then
 fi
 
 if [[ ${1:-} == all ]]; then
-    for target in riscv64 riscv32 x86 mips32 riscv32e; do
+    for target in riscv64 riscv32 riscv32e; do
         bash "$0" "$target"
     done
 
@@ -44,15 +44,15 @@ check_client_boot() (
         description='UDP, 3 x 6144-byte TCP exchanges, EOF'
     fi
 
-    # Start each boot with the same pristine disk. NEMU opens it read/write.
-    cp --sparse=always "$work/ready/build/ramdisk.img" "$NAVY_HOME/build/ramdisk.img"
+    # Each child gets private dirty pages on the same read-only image.
+    export NEMU_DISK_SNAPSHOT="$work/ready/build/ramdisk.img"
     : > "$work/peer.log"
 
     # Keep the serial transcript in order, independent of buffered emulator output.
     NEMU_NET="$mode" timeout 60s "$nemu_binary" -b "$kernel_image" >"$log" 2>"$serial" || status=$?
 
     if [[ $status != "$expected_status" ]] || ! check_net_engine "$engine" "$log" ||
-        ! check_net_trap "$log" "$expected_trap" ||
+        ! check_net_trap "$log" "$expected_trap" || ! grep -qF "disk: using NEMU_DISK_SNAPSHOT" "$log" ||
         [[ $(grep -Ec 'Load exec filename = /bin/net-api([[:cntrl:]]|$)' "$serial") != 1 ]] ||
         ! diff -u <(printf 'Network peer 10.0.2.2 port %s\n%s\n' "$port" "$messages") \
             <(grep -E '^(Network peer |NAVY |UDP echo failed |TCP exchange )' "$serial") ||

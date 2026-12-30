@@ -25,19 +25,25 @@ NEMU_CONFIG_STAMP = $(NEMU_HOME)/.config.defconfig
 NEMU_DEFCONFIG_FILE = $(NEMU_HOME)/configs/$(NEMU_DEFCONFIG)
 NEMU_CONFIG_STAMP_TEXT = $(NEMU_DEFCONFIG) $(wordlist 1,2,$(shell cksum "$(NEMU_DEFCONFIG_FILE)" 2>/dev/null))
 
+# A manual defconfig change does not update AM's stamp. Check the actual
+# register set and atomic extension both before reusing it and after setup.
+NEMU_ISA_MATCH = grep -qx 'CONFIG_ISA_$(NEMU_CONFIG_ISA)=y' "$(NEMU_HOME)/.config"
+ifeq ($(ISA),riscv32e)
+NEMU_ISA_MATCH += && grep -qx 'CONFIG_RVE=y' "$(NEMU_HOME)/.config"
+NEMU_ISA_MATCH += && $(if $(filter 1,$(RV32E_A)),,!) grep -qx 'CONFIG_RV32E_A=y' "$(NEMU_HOME)/.config"
+else ifeq ($(ISA),riscv32)
+NEMU_ISA_MATCH += && ! grep -qx 'CONFIG_RVE=y' "$(NEMU_HOME)/.config"
+endif
+
 nemu-config:
 ifneq ($(NEMU_DEFCONFIG),)
-	@if ! grep -q '^CONFIG_ISA_$(NEMU_CONFIG_ISA)=y' "$(NEMU_HOME)/.config" 2>/dev/null || \
-	    { [ "$(ISA)" = "riscv32e" ] && ! grep -q '^CONFIG_RVE=y' "$(NEMU_HOME)/.config"; } || \
-	    { [ "$(ISA)" = "riscv32" ] && grep -q '^CONFIG_RVE=y' "$(NEMU_HOME)/.config"; } || \
+	@if ! { $(NEMU_ISA_MATCH); } 2>/dev/null || \
 	    { [ ! -f "$(NEMU_CONFIG_STAMP)" ] || [ "$$(cat "$(NEMU_CONFIG_STAMP)")" != "$(NEMU_CONFIG_STAMP_TEXT)" ]; }; then \
-		$(MAKE) -C "$(NEMU_HOME)" "$(NEMU_DEFCONFIG)"; \
+		$(MAKE) -C "$(NEMU_HOME)" "$(NEMU_DEFCONFIG)" || exit $$?; \
 		printf '%s\n' "$(NEMU_CONFIG_STAMP_TEXT)" > "$(NEMU_CONFIG_STAMP)"; \
 	fi
 endif
-	@if ! grep -q '^CONFIG_ISA_$(NEMU_CONFIG_ISA)=y$$' "$(NEMU_HOME)/.config" 2>/dev/null || \
-	    { [ "$(ISA)" = "riscv32e" ] && ! grep -q '^CONFIG_RVE=y$$' "$(NEMU_HOME)/.config" 2>/dev/null; } || \
-	    { [ "$(ISA)" = "riscv32" ] && grep -q '^CONFIG_RVE=y$$' "$(NEMU_HOME)/.config" 2>/dev/null; }; then \
+	@if ! { $(NEMU_ISA_MATCH); } 2>/dev/null; then \
 		printf '%s\n' "NEMU config ISA does not match ARCH=$(ARCH)." >&2; \
 		printf '%s\n' "Update NEMU with make menuconfig or run a matching defconfig before launching AM." >&2; \
 		exit 1; \

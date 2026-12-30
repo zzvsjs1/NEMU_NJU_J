@@ -7,7 +7,18 @@ gcc_source="$source_root/gcc"
 newlib_source="$source_root/newlib"
 gcc_objects=${RISCV_GCC_BUILD:-"$source_root/build-gcc-newlib-stage2/gcc"}
 profile="$repo_root/navy-apps/runtime/cxx"
-build_root=${NAVY_CXX_BUILD_DIR:-"$profile/build"}
+build_root=${NAVY_CXX_BUILD_DIR:-"$profile/build"}/pthread
+
+# Older invocations selected this same directory with --pthread.
+if [[ ${1:-} == --pthread ]]; then
+    shift
+fi
+
+if (( $# )); then
+    printf 'usage: %s [--pthread]\n' "$0" >&2
+    exit 2
+fi
+
 prefix="$build_root/sysroot"
 target=riscv64-unknown-elf
 sysroot="$prefix/$target"
@@ -18,8 +29,17 @@ cc=$(command -v "${CROSS_COMPILE:-riscv64-unknown-elf-}gcc")
 cxx=$(command -v "${CROSS_COMPILE:-riscv64-unknown-elf-}g++")
 version=$($cc -dumpfullversion)
 build_host=$($gcc_source/config.guess)
-arch_flags=(-march=rv64im_zicsr_zifencei -mabi=lp64 -mcmodel=medany -mno-relax -mstrict-align)
+thread_config="$repo_root/navy-apps/libs/libos/include/navy/pthread_config.h"
+profile_headers=("$profile/include/sys/dirent.h" "$thread_config" "$repo_root/navy-apps/libs/libos/src/nanos_thread_limits.h")
+arch_flags=(-march=rv64ima_zicsr_zifencei -mabi=lp64 -mcmodel=medany -mno-relax -mstrict-align
+            -D__NAVY_CXX_RUNTIME__ -ftls-model=local-exec -include "$thread_config")
 common_flags='-O2 -g -ffunction-sections -fdata-sections -fexceptions -funwind-tables'
+newlib_flags="$common_flags -D_POSIX_MODE -DREENTRANT_SYSCALLS_PROVIDED"
+gcc_options=(--enable-threads=posix --enable-tls)
+
+# The installed bare-metal driver reports its original single-thread multilib.
+# Select POSIX for both target libraries and verify the generated headers below.
+export gcc_cv_target_thread_file=posix
 
 fail() {
     printf 'C++ runtime: %s\n' "$*" >&2
@@ -42,8 +62,8 @@ flock 9
 # The sysroot is a single coherent build product. A changed recipe, compiler or
 # platform header must not silently reuse libraries built with different flags.
 {
-    printf '%s\n' "$gcc_revision" "$newlib_revision" "$common_flags" "${arch_flags[*]}" "$gcc_objects"
-    sha256sum "$cc" "$cxx" "${BASH_SOURCE[0]}" "$profile/include/sys/dirent.h" "$gcc_objects/libgcc.mvars"
+    printf '%s\n' "$gcc_revision" "$newlib_revision" "$common_flags" "${arch_flags[*]}" "$gcc_objects" "runtime=cxx-pthread"
+    sha256sum "$cc" "$cxx" "${BASH_SOURCE[0]}" "${profile_headers[@]}" "$gcc_objects/libgcc.mvars"
 } > "$build_root/.configuration.next"
 
 if ! cmp -s "$build_root/.configuration.next" "$build_root/.configuration"; then
@@ -94,12 +114,12 @@ if [[ ! -f "$build_root/newlib/.complete" ]]; then
         cd "$build_root/newlib"
         "$newlib_source/configure" --target="$target" --prefix="$prefix" \
             --disable-multilib --disable-shared --disable-libgloss \
-            --disable-newlib-supplied-syscalls --disable-newlib-multithread \
+            --disable-newlib-supplied-syscalls --enable-newlib-multithread --enable-newlib-retargetable-locking \
             --disable-newlib-hw-misaligned-access \
             --enable-newlib-io-long-long --enable-newlib-io-c99-formats \
             --enable-newlib-io-long-double --enable-newlib-atexit-dynamic-alloc \
             CC_FOR_TARGET="$build_root/bin/gcc" CXX_FOR_TARGET="$build_root/bin/g++" \
-            CFLAGS_FOR_TARGET="$common_flags -D_POSIX_MODE"
+            CFLAGS_FOR_TARGET="$newlib_flags"
         make -j"$jobs" all-target-newlib
 
         # Both registration and traversal need to know the allocator is
@@ -126,7 +146,7 @@ if [[ ! -f "$build_root/libgcc/.complete" ]]; then
         cd "$build_root/libgcc"
         "$gcc_source/libgcc/configure" --build="$build_host" --host="$target" \
             --target="$target" --with-cross-host="$build_host" --prefix="$prefix" \
-            --disable-multilib --disable-shared --disable-threads --disable-tls \
+            --disable-multilib --disable-shared "${gcc_options[@]}" \
             --disable-gcov --disable-tm-clone-registry --with-newlib \
             CC="$build_root/bin/gcc" CFLAGS="$common_flags"
         # The default 'all' target writes into gcc_objdir. Build named products
@@ -160,9 +180,9 @@ if [[ ! -f "$build_root/libstdcxx/.complete" ]]; then
             --target="$target" --with-cross-host="$build_host" --prefix="$prefix" \
             --with-gxx-include-dir="$sysroot/include/c++/$version" --with-newlib \
             --disable-multilib --disable-shared --enable-static \
-            --disable-threads --disable-libstdcxx-threads --disable-tls \
+            "${gcc_options[@]}" --enable-libstdcxx-threads \
             --disable-libstdcxx-pch --disable-libstdcxx-backtrace \
-            --disable-libstdcxx-filesystem-ts --disable-libstdcxx-time \
+            --disable-libstdcxx-filesystem-ts \
             --enable-clocale=generic --with-libstdcxx-lock-policy=mutex \
             CC="$build_root/bin/gcc" CXX="$build_root/bin/g++" \
             CFLAGS="$common_flags" CXXFLAGS="$common_flags"
@@ -172,6 +192,10 @@ if [[ ! -f "$build_root/libstdcxx/.complete" ]]; then
         touch .complete
     ) > "$build_root/logs/libstdcxx.log" 2>&1
 fi
+
+grep -q 'pthread_create' "$build_root/libgcc/gthr-default.h" || fail "libgcc lacks POSIX gthreads"
+grep -q '^#define _GLIBCXX_HAS_GTHREADS 1' "$sysroot/include/c++/$version/$target/bits/c++config.h" ||
+    fail "libstdc++ lacks POSIX gthreads"
 
 if ! cmp -s "$build_root/.configuration" "$sysroot/build-manifest.txt"; then
     cp "$build_root/.configuration" "$sysroot/build-manifest.txt"

@@ -105,6 +105,11 @@ void __am_timer_rtc(AM_TIMER_RTC_T *rtc)
     epochSecondsToUtc(readRtc64(NEMU_RTC_EPOCH_SEC_LO), rtc);
 }
 
+void __am_timer_cputime(AM_TIMER_CPUTIME_T *cpu)
+{
+    cpu->us = readRtc64(NEMU_RTC_CPU_US_LO);
+}
+
 void __am_timer_realtime(AM_TIMER_REALTIME_T *realtime)
 {
     realtime->us = getRealTimeUs();

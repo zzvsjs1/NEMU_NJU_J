@@ -14,9 +14,10 @@
  ***************************************************************************************/
 
 #include <common.h>
-// clang-format off
-#include MUXDEF(CONFIG_TIMER_GETTIMEOFDAY, <sys/time.h>, <time.h>)
-// clang-format on
+#include <time.h>
+#ifdef CONFIG_TIMER_GETTIMEOFDAY
+#include <sys/time.h>
+#endif
 
 #ifdef CONFIG_TIMER_CLOCK_GETTIME
 static_assert(CLOCKS_PER_SEC == 1000000, "CLOCKS_PER_SEC != 1000000");
@@ -29,14 +30,13 @@ static uint64_t get_time_internal()
 {
 #if defined(CONFIG_TARGET_AM)
     uint64_t us = io_read(AM_TIMER_UPTIME).us;
-#elif defined(CONFIG_TIMER_GETTIMEOFDAY)
-    struct timeval now;
-    gettimeofday(&now, NULL);
-    uint64_t us = now.tv_sec * 1000000 + now.tv_usec;
 #else
+    /* A wall-clock adjustment must not expire all guest waits at once. The
+     * configured realtime backend is used only for calendar timestamps. */
     struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC_COARSE, &now);
-    uint64_t us = now.tv_sec * 1000000 + now.tv_nsec / 1000;
+    int result = clock_gettime(CLOCK_MONOTONIC, &now);
+    Assert(result == 0, "Cannot read monotonic time");
+    uint64_t us = (uint64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
 #endif
     return us;
 }
@@ -54,6 +54,21 @@ uint64_t get_time()
 
     uint64_t now = get_time_internal();
     return now - boot_time;
+}
+
+uint64_t get_cpu_time_us(void)
+{
+#ifdef CONFIG_TARGET_AM
+    /* Nested AM targets have no POSIX thread clock. */
+    return io_read(AM_TIMER_UPTIME).us;
+#else
+    /* Charge just the CPU emulation thread. Time spent descheduled by the
+     * host, debugger pauses and other SDL threads must not skew group shares. */
+    struct timespec now;
+    int result = clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
+    Assert(result == 0, "Cannot read emulation thread CPU time");
+    return (uint64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
+#endif
 }
 
 uint64_t get_real_time_us()

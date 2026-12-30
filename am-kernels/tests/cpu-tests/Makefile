@@ -58,8 +58,6 @@ Makefile.$(1): $(2) latest
 		NEMU_MOUSE_SCRIPT='move:31,47;move:31,47;wheel:2,-3' make -s -f $$@ ARCH=$(ARCH) $(MAKECMDGOALS); \
 	elif [ "$(1)" = "riscv64-jit-memory-entry" ]; then \
 		NEMU_MOUSE_SCRIPT='move:17,23;wheel:2,-3' make -s -f $$@ ARCH=$(ARCH) $(MAKECMDGOALS); \
-	elif [ "$(1)" = "riscv-fast-mmu-priv-strict" ]; then \
-		NEMU_DISABLE_JIT=1 make -s -f $$@ ARCH=$(ARCH) $(MAKECMDGOALS); \
 	else \
 		make -s -f $$@ ARCH=$(ARCH) $(MAKECMDGOALS); \
 	fi; \

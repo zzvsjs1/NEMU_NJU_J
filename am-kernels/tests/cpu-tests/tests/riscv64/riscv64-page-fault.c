@@ -36,6 +36,9 @@
 
 enum
 {
+    CAUSE_INSTRUCTION_ACCESS_FAULT = 1,
+    CAUSE_LOAD_ACCESS_FAULT = 5,
+    CAUSE_STORE_ACCESS_FAULT = 7,
     CAUSE_INSTRUCTION_PAGE_FAULT = 12,
     CAUSE_LOAD_PAGE_FAULT = 13,
     CAUSE_STORE_PAGE_FAULT = 15,
@@ -445,6 +448,31 @@ static void test_fetch_faults(void)
     check_fault(CAUSE_INSTRUCTION_PAGE_FAULT, ALIAS_BASE, ALIAS_BASE);
 }
 
+static void test_walk_access_faults(void)
+{
+    /* A well-formed non-leaf can still name memory outside RAM. This is a
+     * failure to read the page table, distinct from an absent leaf PTE. */
+    const uintptr_t load = (uintptr_t)rv64_pf_load_insn;
+    const uintptr_t store = (uintptr_t)rv64_pf_store_insn;
+    alias_l1[0] = pte_for_page((void *)UINT64_C(0x180000000), PTE_V);
+
+    prepare_case(load + sizeof(uint32_t), 0, 0);
+    check(rv64_pf_run((uintptr_t)rv64_pf_load, ALIAS_BASE, REGISTER_SENTINEL) == REGISTER_SENTINEL);
+    check_fault(CAUSE_LOAD_ACCESS_FAULT, load, ALIAS_BASE);
+
+    prepare_case(store + sizeof(uint32_t), 0, 0);
+    check(rv64_pf_run((uintptr_t)rv64_pf_store, ALIAS_BASE, REGISTER_SENTINEL) == REGISTER_SENTINEL);
+    check_fault(CAUSE_STORE_ACCESS_FAULT, store, ALIAS_BASE);
+    check(data_page[0] == DATA_SENTINEL);
+
+    prepare_case((uintptr_t)rv64_pf_ifetch_resume, 0, 0);
+    check(rv64_pf_run(ALIAS_BASE, ALIAS_BASE, REGISTER_SENTINEL) == REGISTER_SENTINEL);
+    check_fault(CAUSE_INSTRUCTION_ACCESS_FAULT, ALIAS_BASE, ALIAS_BASE);
+
+    alias_l1[0] = pte_for_page(alias_l0, PTE_V);
+    sfence_all();
+}
+
 static void test_fp_faults(void)
 {
     uintptr_t saved_status;
@@ -528,6 +556,7 @@ int main(void)
     test_load_faults();
     test_store_faults();
     test_fetch_faults();
+    test_walk_access_faults();
     test_fp_faults();
 
     asm volatile("csrw satp, %0" : : "r"(saved_satp) : "memory");

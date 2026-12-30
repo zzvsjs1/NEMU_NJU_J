@@ -1,0 +1,5 @@
+NAME = single-test
+SRCS = main.c
+SINGLE_TEST_SCALE ?= 1
+CFLAGS += -DSINGLE_TEST_SCALE=$(SINGLE_TEST_SCALE)
+include $(NAVY_HOME)/Makefile

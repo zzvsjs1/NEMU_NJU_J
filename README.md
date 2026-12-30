@@ -3,10 +3,11 @@
 English · [简体中文](README.zh-CN.md)
 
 This fork of [Nanjing University's NEMU](https://github.com/NJU-ProjectN/nemu)
-lets you boot Nanos-lite on an emulated RISC-V or IA-32 machine. It includes the
-emulator, the kernel and the Navy applications that run on it.
+includes the emulator, the Nanos-lite kernel and the Navy applications.
+The [Nanos-lite scheduler and threaded runtime](nanos-lite/THREADS.md)
+target RV32, RV32E+A and RV64. Guest x86 (IA-32) and MIPS32 ports are future work.
 
-- Run RV32, RV64 and IA-32 code with optional JIT compilation on x86-64 hosts.
+- Run RV32 and RV64 code with optional JIT compilation on x86-64 hosts.
 - Step through instructions, inspect registers and memory, or compare execution with DiffTest.
 - Run graphical applications with keyboard, mouse, audio and a FAT32 disk under [NWM](nanos-lite/NWM.md).
 
@@ -49,6 +50,7 @@ Press **Alt+R** to reopen the launcher. To restart without replacing the image, 
 | Guide | What you'll find |
 | --- | --- |
 | [CPU and JIT](guide/execution.md) | Instruction sets, floating point, exceptions and JIT settings |
+| [Scheduling and threads](nanos-lite/THREADS.md) | Foreground and background CPU shares, pthread, TLS and single-process checks |
 | [Devices](guide/devices.md) | Display, input, clocks, sound and disk access |
 | [Navy](navy-apps/README.md) | Build an application, run it on Linux or install it in a guest |
 | [Window manager](navy-apps/apps/nwm/README.md) | Keyboard shortcuts and the client protocol |

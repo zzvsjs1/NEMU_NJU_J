@@ -274,6 +274,28 @@ static int test_destroy_releases_owned_pages_and_preserves_kernel(void)
     return 0;
 }
 
+static int test_release_range_prunes_only_empty_tables(void)
+{
+    CHECK(prepare_owned_and_borrowed_subtrees() == 0);
+    released_count = 0;
+    nanos_pagewalk_release_range(root_page, 0x40002000u, 0x40003000u, record_release);
+    CHECK(page_release_count(leaf_page) == 1 && page_release_count(level0_page) == 0);
+    CHECK(nanos_pagewalk_lookup_page(root_page, 0x40003000u) == other_leaf_page);
+
+    nanos_pagewalk_release_range(root_page, 0x40003000u, 0x40004000u, record_release);
+    CHECK(page_release_count(other_leaf_page) == 1 && page_release_count(level0_page) == 1);
+#if PAGEWALK_TEST_MODE == 64
+    CHECK(page_release_count(level1_page) == 1);
+#endif
+    CHECK(page_release_count(root_page) == 0 && page_release_count(kernel_leaf_page) == 0);
+    CHECK(nanos_pagewalk_can_map_user_page(root_page, 0x40002000u) == 1);
+
+    /* The same tables must not be reclaimed again at process exit. */
+    nanos_pagewalk_destroy(root_page, 0x40000000u, 0x80000000u, record_release);
+    CHECK(page_release_count(level0_page) == 1 && page_release_count(root_page) == 1);
+    return 0;
+}
+
 static int test_pagewalk_lifetimes(void)
 {
     CHECK(prepare_owned_and_borrowed_subtrees() == 0);
@@ -286,6 +308,7 @@ static int test_pagewalk_lifetimes(void)
     CHECK(test_visit_preserves_ranges_permissions_and_stop() == 0);
     CHECK(test_unmap_preserves_adjacent_and_borrowed_pages() == 0);
     CHECK(test_destroy_releases_owned_pages_and_preserves_kernel() == 0);
+    CHECK(test_release_range_prunes_only_empty_tables() == 0);
     return 0;
 }
 

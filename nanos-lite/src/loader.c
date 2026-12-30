@@ -1,4 +1,5 @@
-#include <proc.h>
+#include <thread.h>
+#include <errno.h>
 #include <elf.h>
 #include "debug.h"
 #include "fs.h"
@@ -6,9 +7,11 @@
 #include "pagewalk.h"
 
 #ifdef __LP64__
+#define ELF_CLASS ELFCLASS64
 #define Elf_Ehdr Elf64_Ehdr
 #define Elf_Phdr Elf64_Phdr
 #else
+#define ELF_CLASS ELFCLASS32
 #define Elf_Ehdr Elf32_Ehdr
 #define Elf_Phdr Elf32_Phdr
 #endif
@@ -19,19 +22,13 @@
 #define EXPECT_TYPE EM_MIPS
 #elif defined(__ISA_RISCV32__) || defined(__ISA_RISCV32E__) || defined(__ISA_RISCV64__)
 #define EXPECT_TYPE EM_RISCV
+/* Navy's pinned elf.h predates the RISC-V psABI flags. */
+#ifndef EF_RISCV_RVE
+#define EF_RISCV_RVE 0x0008
+#endif
 #else
 #error unsupported ISA __ISA__
-// # define EXPECT_TYPE EM_X86_64
 #endif
-
-// Provided by Nanos-lite memory system.
-extern Area heap;
-
-enum
-{
-    USTACK_PAGES = 8,
-    USTACK_VECTOR_SLOTS = 64,
-};
 
 static uintptr_t align_down(uintptr_t x, uintptr_t a)
 {
@@ -54,7 +51,7 @@ static uintptr_t user_stack_base(const AddrSpace *as)
 {
     const uintptr_t user_start = (uintptr_t)as->area.start;
     const uintptr_t user_end = (uintptr_t)as->area.end;
-    const uintptr_t stack_bytes = (uintptr_t)USTACK_PAGES * PGSIZE;
+    const uintptr_t stack_bytes = (uintptr_t)NANOS_STACK_PAGES * PGSIZE;
 
     assert(user_end >= user_start);
     assert(stack_bytes <= user_end - user_start);
@@ -128,21 +125,55 @@ static int elf_load_prot(uint32_t flags)
     return MMAP_READ | ((flags & PF_W) ? MMAP_WRITE : 0);
 }
 
-static void load_direct(int fd, const Elf_Phdr *phdr)
+static bool read_at(int fd, size_t offset, void *destination, size_t size)
 {
-    uintptr_t seg_va = (uintptr_t)phdr->p_vaddr;
-
-    assert(phdr->p_filesz <= phdr->p_memsz);
-    assert(fs_lseek(fd, phdr->p_offset, SEEK_SET) != (size_t)-1);
-    assert(fs_read(fd, (void *)seg_va, phdr->p_filesz) == phdr->p_filesz);
-
-    if (phdr->p_memsz > phdr->p_filesz)
-    {
-        memset((void *)(seg_va + phdr->p_filesz), 0, phdr->p_memsz - phdr->p_filesz);
-    }
+    /* A failed seek can be any negative errno cast to size_t. Requiring the
+     * exact position also catches backends which clamp a seek at EOF. */
+    return offset <= INTPTR_MAX && size <= INTPTR_MAX - offset && fs_lseek(fd, offset, SEEK_SET) == offset && fs_read(fd, destination, size) == size;
 }
 
-static uintptr_t load_mapped(PCB *pcb, int fd, const Elf_Phdr *phdr, uintptr_t max_end, uintptr_t stack_va_base, uintptr_t entry, bool *entry_mapped)
+static int load_tls(PCB *pcb, int fd, const Elf_Phdr *phdr)
+{
+    const size_t alignment = phdr->p_align ? phdr->p_align : 1;
+    const size_t user_size = (uintptr_t)pcb->as.area.end - (uintptr_t)pcb->as.area.start;
+
+    if (pcb->tls.alignment != 0 || alignment > PGSIZE || (alignment & (alignment - 1)) != 0 || phdr->p_memsz > user_size)
+    {
+        return -ENOEXEC;
+    }
+
+    pcb->tls.alignment = alignment;
+    pcb->tls.memory_size = phdr->p_memsz;
+
+    if (phdr->p_filesz != 0)
+    {
+        /* The initial thread can modify its TLS immediately. Keep one
+         * immutable copy independent of every live thread and of the fd. */
+        pcb->tls.initial = new_page(ROUNDUP(phdr->p_filesz, PGSIZE) / PGSIZE);
+        if (pcb->tls.initial == NULL)
+        {
+            return -ENOMEM;
+        }
+
+        pcb->tls.file_size = phdr->p_filesz;
+        if (!read_at(fd, phdr->p_offset, pcb->tls.initial, pcb->tls.file_size))
+        {
+            return -ENOEXEC;
+        }
+    }
+
+    return 0;
+}
+
+static int record_user_page(uintptr_t address, void *page, int protection, void *out)
+{
+    (void)address;
+    (void)protection;
+    *(void **)out = page;
+    return 0;
+}
+
+static int load_mapped(PCB *pcb, int fd, const Elf_Phdr *phdr, uintptr_t entry, bool *entry_mapped)
 {
     const uintptr_t user_va_base = (uintptr_t)pcb->as.area.start;
     const uintptr_t seg_va = (uintptr_t)phdr->p_vaddr;
@@ -150,12 +181,10 @@ static uintptr_t load_mapped(PCB *pcb, int fd, const Elf_Phdr *phdr, uintptr_t m
     uintptr_t mem_va_end;
     const int prot = elf_load_prot(phdr->p_flags);
 
-    assert(phdr->p_filesz <= phdr->p_memsz);
-
     /* A zero-sized load segment has no image bytes or address-space effect. */
     if (phdr->p_memsz == 0)
     {
-        return max_end;
+        return 0;
     }
 
     /*
@@ -163,53 +192,62 @@ static uintptr_t load_mapped(PCB *pcb, int fd, const Elf_Phdr *phdr, uintptr_t m
      * before page-table lookup so an ELF header can never make the loader
      * reuse and overwrite one of those inherited kernel pages.
      */
-    assert(nanos_loader_load_range_fits(user_va_base, (uintptr_t)pcb->as.area.end, (size_t)USTACK_PAGES * PGSIZE, seg_va, (uintptr_t)phdr->p_memsz,
-                                        &mem_va_end));
-    assert(mem_va_end <= stack_va_base);
-    assert(nanos_loader_checked_add_uintptr(seg_va, (uintptr_t)phdr->p_filesz, &file_va_end));
+    const size_t reserved = NANOS_STACK_RESERVED;
+    if (!nanos_loader_load_range_fits(user_va_base, (uintptr_t)pcb->as.area.end, reserved, seg_va, phdr->p_memsz, &mem_va_end) ||
+        !nanos_loader_checked_add_uintptr(seg_va, phdr->p_filesz, &file_va_end))
+    {
+        return -ENOEXEC;
+    }
 
-    assert(entry_mapped != NULL);
-
-    if ((phdr->p_flags & PF_X) != 0 && entry >= seg_va && entry < mem_va_end)
+    if ((phdr->p_flags & PF_X) != 0 && entry >= seg_va && entry < mem_va_end && mem_va_end - entry >= NANOS_ENTRY_ALIGNMENT)
     {
         *entry_mapped = true;
     }
 
     // Track the maximum end address of all loadable segments.
-    if (mem_va_end > max_end)
+    if (mem_va_end > pcb->max_brk)
     {
-        max_end = mem_va_end;
+        pcb->max_brk = mem_va_end;
     }
 
     uintptr_t page_va_begin = align_down(seg_va, PGSIZE);
     uintptr_t page_va_end = align_up(mem_va_end, PGSIZE);
 
     assert(page_va_begin >= user_va_base);
-    assert(page_va_end <= stack_va_base);
+    assert(page_va_end <= user_stack_base(&pcb->as) - PGSIZE);
 
     for (uintptr_t page_va = page_va_begin; page_va < page_va_end; page_va += PGSIZE)
     {
-        // Reuse an existing mapping if this page VA was already mapped by another segment.
-        // ELF segments can share a page at their boundary; allocating a
-        // fresh page here would lose bytes copied for the previous segment.
-        void *page_pa = nanos_pagewalk_lookup_page(pcb->as.ptr, page_va);
-
-        if (page_pa == NULL)
+        /* An address inside the user interval may still be reserved.
+         * Only reuse pages already owned by this user image. */
+        void *page_pa = NULL;
+        if (nanos_pagewalk_can_map_user_page(pcb->as.ptr, page_va))
         {
+            /* Leave space for a leaf and any new intermediate tables. */
+            if (free_page_count() < 4)
+            {
+                return -ENOMEM;
+            }
+
             page_pa = new_page(1);
             assert(page_pa != NULL);
             memset(page_pa, 0, PGSIZE);
             map(&pcb->as, (void *)page_va, page_pa, prot);
         }
-        else if (prot & MMAP_WRITE)
+        else
         {
-            /*
-             * Adjacent ELF segments can share one boundary page.  If a
-             * read-only segment mapped it first, a later writable segment must
-             * upgrade the same physical page rather than allocate a new one.
-             */
-            assert(nanos_pagewalk_unmap(pcb->as.ptr, page_va) == 0);
-            map(&pcb->as, (void *)page_va, page_pa, MMAP_READ | MMAP_WRITE);
+            if (nanos_pagewalk_visit(pcb->as.ptr, page_va, page_va + PGSIZE, record_user_page, &page_pa) != 0 || page_pa == NULL)
+            {
+                return -ENOEXEC;
+            }
+
+            /* Adjacent segments may share a page. Upgrade the same page to
+             * preserve the bytes copied for the preceding segment. */
+            if (prot & MMAP_WRITE)
+            {
+                assert(nanos_pagewalk_unmap(pcb->as.ptr, page_va) == 0);
+                map(&pcb->as, (void *)page_va, page_pa, MMAP_READ | MMAP_WRITE);
+            }
         }
 
         // Load file bytes that overlap with this page.
@@ -225,85 +263,93 @@ static uintptr_t load_mapped(PCB *pcb, int fd, const Elf_Phdr *phdr, uintptr_t m
             size_t inpage_off = (size_t)(is - page_begin);
             size_t file_off = (size_t)phdr->p_offset + (size_t)(is - seg_va);
 
-            assert(fs_lseek(fd, file_off, SEEK_SET) != (size_t)-1);
-            assert(fs_read(fd, (void *)((uintptr_t)page_pa + inpage_off), bytes) == bytes);
+            if (!read_at(fd, file_off, (uint8_t *)page_pa + inpage_off, bytes))
+            {
+                return -ENOEXEC;
+            }
         }
     }
 
-    return max_end;
+    return 0;
 }
 
-static uintptr_t loader(PCB *pcb, const char *filename)
+static int load_image(PCB *pcb, int fd, uintptr_t *entry)
 {
-    Log("Load exec filename = %s", filename);
-
-    const int fd = fs_open(filename, 0, 0);
-
-    assert(fd >= 0);
-
-    // Read header.
-    Elf_Ehdr elfH;
-    assert(fs_read(fd, &elfH, sizeof(Elf_Ehdr)) == sizeof(Elf_Ehdr));
-
-    // Check header.
-    assert(memcmp(elfH.e_ident, ELFMAG, SELFMAG) == 0);
-    assert(elfH.e_machine == EXPECT_TYPE);
-    assert(elfH.e_type == ET_EXEC);
-    assert(elfH.e_phoff != 0);
-    assert(elfH.e_phentsize == sizeof(Elf_Phdr));
-    assert(elfH.e_phnum != 0);
-
-    uintptr_t max_end = 0;
-    uintptr_t stack_va_base = 0;
-    bool entry_mapped = false;
-
-    if (pcb != NULL)
+    Elf_Ehdr header;
+    if (!read_at(fd, 0, &header, sizeof(header)) || memcmp(header.e_ident, ELFMAG, SELFMAG) != 0 || header.e_ident[EI_CLASS] != ELF_CLASS ||
+        header.e_ident[EI_DATA] != ELFDATA2LSB || header.e_machine != EXPECT_TYPE || header.e_type != ET_EXEC ||
+        header.e_entry % NANOS_ENTRY_ALIGNMENT || header.e_phentsize != sizeof(Elf_Phdr) || !header.e_phnum || !header.e_phoff ||
+        header.e_phoff > SIZE_MAX - (size_t)header.e_phnum * sizeof(Elf_Phdr))
     {
-        const uintptr_t entry = (uintptr_t)elfH.e_entry;
-        const uintptr_t user_va_base = (uintptr_t)pcb->as.area.start;
-
-        stack_va_base = user_stack_base(&pcb->as);
-        assert(entry >= user_va_base && entry < stack_va_base);
+        return -ENOEXEC;
     }
 
-    for (int i = 0; i < (int)elfH.e_phnum; i++)
+#if EXPECT_TYPE == EM_RISCV
+    /* RV32 and RV32E share the machine ID and ELF class. Their syscall
+     * numbers arrive in different registers, even for a binary without TLS. */
+    bool reduced_registers = (header.e_flags & EF_RISCV_RVE) != 0;
+    if (reduced_registers != (NR_REGS == 16))
+    {
+        return -ENOEXEC;
+    }
+#endif
+
+    bool entry_mapped = false;
+    for (unsigned i = 0; i < header.e_phnum; i++)
     {
         Elf_Phdr phdr;
-        size_t phdrOffset = elfH.e_phoff + i * elfH.e_phentsize;
+        if (!read_at(fd, header.e_phoff + i * sizeof(phdr), &phdr, sizeof(phdr)))
+        {
+            return -ENOEXEC;
+        }
 
-        assert(fs_lseek(fd, phdrOffset, SEEK_SET) != (size_t)-1);
-        assert(fs_read(fd, &phdr, elfH.e_phentsize) == elfH.e_phentsize);
-
-        if (phdr.p_type != PT_LOAD)
+        if (phdr.p_type != PT_LOAD && phdr.p_type != PT_TLS)
         {
             continue;
         }
 
-        if (pcb == NULL)
+        if (phdr.p_filesz > phdr.p_memsz || !nanos_loader_checked_add_uintptr(phdr.p_offset, phdr.p_filesz, NULL))
         {
-            load_direct(fd, &phdr);
+            return -ENOEXEC;
+        }
+
+        int result;
+        if (phdr.p_type == PT_TLS)
+        {
+            result = load_tls(pcb, fd, &phdr);
         }
         else
         {
-            max_end = load_mapped(pcb, fd, &phdr, max_end, stack_va_base, (uintptr_t)elfH.e_entry, &entry_mapped);
+            result = load_mapped(pcb, fd, &phdr, header.e_entry, &entry_mapped);
+        }
+
+        if (result < 0)
+        {
+            return result;
         }
     }
 
-    // Close fd.
-    assert(fs_close(fd) == 0);
-
-    if (pcb != NULL)
+    if (!entry_mapped)
     {
-        assert(entry_mapped);
-        assert(max_end <= stack_va_base);
-
-        // Initialise max_brk to the end of loaded image, with a lower bound of user space start.
-        uintptr_t us = (uintptr_t)pcb->as.area.start;
-        pcb->max_brk = (max_end > us) ? max_end : us;
+        return -ENOEXEC;
     }
 
-    // Return entry point.
-    return elfH.e_entry;
+    *entry = header.e_entry;
+    return 0;
+}
+
+static int loader(PCB *pcb, const char *filename, uintptr_t *entry)
+{
+    Log("Load exec filename = %s", filename);
+    const int fd = fs_open(filename, 0, 0);
+    if (fd < 0)
+    {
+        return fd;
+    }
+
+    int result = load_image(pcb, fd, entry);
+    assert(fs_close(fd) == 0);
+    return result;
 }
 
 static uintptr_t build_user_stack(uintptr_t ustack_va_base, uintptr_t ustack_va_end, uintptr_t ustack_pa_base, uintptr_t ustack_pa_end,
@@ -393,66 +439,53 @@ static uintptr_t build_user_stack(uintptr_t ustack_va_base, uintptr_t ustack_va_
     return sp_va;
 }
 
-void context_uload(PCB *pcb, const char *filename, char *const argv[], char *const envp[])
+int context_uload(PCB *pcb, const char *filename, char *const argv[], char *const envp[])
 {
-    // Ensure envp is not NULL.
-    static char *const empty_envp[] = {NULL};
-
-    if (envp == NULL)
+    if (free_page_count() < 4)
     {
-        envp = empty_envp;
+        return -ENOMEM;
     }
 
-    // 1) Create user address space and copy kernel mappings.
     protect(&pcb->as);
+    uintptr_t entry;
+    int result = loader(pcb, filename, &entry);
+    if (result < 0)
+    {
+        return result;
+    }
 
-    // 2) Load program image by page mapping.
-    uintptr_t entry = loader(pcb, filename);
-
-    // 3) Allocate and map user stack, 32KB = 8 pages.
+    /* Leave a guard page between the initial stack and private mappings. */
     uintptr_t ustack_va_end = (uintptr_t)pcb->as.area.end;
     uintptr_t ustack_va_base = user_stack_base(&pcb->as);
 
-    void *ustack_pa_base = new_page(USTACK_PAGES);
-    assert(ustack_pa_base != NULL);
-    memset(ustack_pa_base, 0, (size_t)USTACK_PAGES * PGSIZE);
-
-    for (int i = 0; i < USTACK_PAGES; i++)
+    void *ustack_pa_base = free_page_count() >= NANOS_STACK_PAGES + 4 ? new_page(NANOS_STACK_PAGES) : NULL;
+    if (ustack_pa_base == NULL)
     {
-        map(&pcb->as, (void *)(ustack_va_base + (uintptr_t)i * PGSIZE), (void *)((uintptr_t)ustack_pa_base + (uintptr_t)i * PGSIZE), MMAP_WRITE);
+        return -ENOMEM;
     }
 
-    // 4) Build argc/argv/envp on the stack.
-    uintptr_t ustack_pa_end = (uintptr_t)ustack_pa_base + (uintptr_t)USTACK_PAGES * PGSIZE;
+    memset(ustack_pa_base, 0, (size_t)NANOS_STACK_PAGES * PGSIZE);
+
+    for (int i = 0; i < NANOS_STACK_PAGES; i++)
+    {
+        map(&pcb->as, (void *)(ustack_va_base + (uintptr_t)i * PGSIZE), (void *)((uintptr_t)ustack_pa_base + (uintptr_t)i * PGSIZE),
+            MMAP_READ | MMAP_WRITE);
+    }
+
+    Thread *thread = pcb->leader;
+    result = mm_thread_allocate(pcb, &thread->memory, ustack_va_base, NANOS_STACK_PAGES * PGSIZE, 0);
+    if (result < 0)
+    {
+        return result;
+    }
+
+    uintptr_t ustack_pa_end = (uintptr_t)ustack_pa_base + (uintptr_t)NANOS_STACK_PAGES * PGSIZE;
     uintptr_t args_va = build_user_stack(ustack_va_base, ustack_va_end, (uintptr_t)ustack_pa_base, ustack_pa_end, argv, envp);
 
-    // 5) Create user context on kernel stack.
-    // The Context itself must live on the PCB kernel stack, not on the user
-    // stack. trap.S and the scheduler need to read it while still running on a
-    // kernel mapping, before the process address space is restored.
-    Area kstack = (Area){.start = pcb->stack, .end = pcb + 1};
-    pcb->cp = ucontext(&pcb->as, kstack, (void *)entry);
-
-    // 6) Set user initial SP and the ABI argument pointer.
-    /*
-     * The AM Context layouts listed below expose GPRSP. Other NEMU ISA headers
-     * can still syntax-check this file, but they do not provide the ABI accessor
-     * needed to initialise a user stack pointer here.
-     */
-#if defined(__ISA_X86__) || defined(__ISA_RISCV32__) || defined(__ISA_RISCV32E__) || defined(__ISA_RISCV64__) || defined(__ISA_MIPS32__)
-    pcb->cp->GPRSP = args_va;
-#endif
-    pcb->cp->GPRx = args_va;
-}
-
-void naive_uload(PCB *pcb, const char *filename)
-{
-    uintptr_t entry = loader(pcb, filename);
-    Log("Jump to entry = %p", (void *)entry);
-
-#if defined(__ISA_MIPS32__)
-    ((void (*)(uintptr_t))entry)(0);
-#else
-    ((void (*)())entry)();
-#endif
+    /* AM needs a kernel-owned trap frame even before this image is active.
+     * crt0 receives the argument block, unlike a pthread entry function. */
+    thread->cp = ucontext(&pcb->as, thread->kernel_stack, (void *)entry);
+    thread->cp->GPRSP = args_va;
+    thread->cp->GPRx = args_va;
+    return 0;
 }

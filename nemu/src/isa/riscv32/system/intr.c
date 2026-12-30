@@ -1,4 +1,5 @@
 #include <isa.h>
+#include <memory/atomic.h>
 
 /* Extract one mstatus bit as a boolean-sized integer. */
 static inline uint64_t get_bit(uint64_t csr, unsigned bit)
@@ -70,7 +71,9 @@ static void update_mstatus_on_trap_entry(void)
  */
 word_t isa_raise_intr_tval(word_t NO, vaddr_t epc, word_t tval)
 {
-    cpu.csr.mepc = epc;
+    /* A trap handler may schedule a different thread under the same satp. */
+    pmem_clear_reservation();
+    cpu.csr.mepc = riscv_mepc_value(epc);
     cpu.csr.mcause = NO;
     cpu.csr.mtval = tval;
 

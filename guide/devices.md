@@ -27,8 +27,9 @@ A 64-byte buffer fits one newline-terminated event. A read returns zero bytes wh
 
 `BUTTON` is `LEFT`, `MIDDLE` or `RIGHT`. Their mask values are 1, 2 and 4 respectively.
 Coordinates refer to the framebuffer or, for [NWM mouse clients](../navy-apps/apps/nwm/README.md#mouse-and-cursor),
-the client canvas. In games mode, Nanos-lite handles F1–F5 while reading the keyboard.
-Keep polling even in mouse-driven applications.
+the client canvas. In games mode, Nanos-lite polls input on timer interrupts
+and handles F1–F5 even when the current game never reads the keyboard.
+Only the focused game receives ordinary input. NWM routes events to its clients.
 
 Rebuild older NDL applications when changing device interfaces. Code that opened a combined
 event file should use the two queues or `NDL_PollEvent()`.
@@ -59,10 +60,13 @@ The [audio header](../navy-apps/libs/libos/include/sys/audio.h) defines `AudioCo
 | --- | --- |
 | `ioctl(fd, AUDIO_SET_CONFIG, &cfg)` | Set `freq` in Hz, `channels` (1–8) and `samples` (1–65,535 frames per callback). Success clears the queue. |
 | `read(fd, &free_bytes, sizeof(free_bytes))` | Read one `int32_t` giving the space available in bytes. |
-| `write(fd, pcm, len)` | Queue signed 16-bit PCM in native byte order. The call blocks until all bytes are queued. |
+| `write(fd, pcm, len)` | Queue signed 16-bit PCM in native byte order. Advance by the returned byte count and retry any remaining bytes. |
 
-AM copies samples into a ring buffer shared with the SDL audio callback.
-Switching foreground applications can restore an application's audio format and discard queued sound.
+On Nanos-lite, a full queue blocks the writer or returns `EAGAIN` for
+`O_NONBLOCK`. Each application group shares a PCM endpoint. AM copies
+foreground samples into the ring buffer shared with the SDL audio callback.
+Background queues drain at their configured rates without playing. A focus
+change discards stale samples and applies the new group's format.
 For dropouts, set `NEMU_AUDIO_STATS=1` and inspect `underruns` during continuous playback.
 
 ### MIDI synthesis
@@ -106,7 +110,10 @@ Doom mixes synthesised PCM with sound effects before sending it to `/dev/audio`.
 Use the monotonic clock for elapsed time and the real-time clock for timestamps.
 The RTC supplies a 64-bit uptime counter and Unix time in seconds and microseconds.
 Nanos-lite exposes UTC through `time()`, `gettimeofday()` and `clock_gettime(CLOCK_REALTIME)`.
-`CLOCK_MONOTONIC` uses uptime.
+`CLOCK_MONOTONIC` uses uptime. AM's `AM_TIMER_CPUTIME` measures the host
+emulation thread for [scheduler accounting](../nanos-lite/THREADS.md#cpu-time-and-focus).
+New Navy programs have a 64-bit `time_t` on all three RISC-V targets.
+Old 32-bit executables retain the original time layout and its 2038 limit.
 
 Navy's [libam](../navy-apps/libs/libam/src/ioe.c) converts `gettimeofday()` to a UTC calendar
 date for `AM_TIMER_RTC` and Unix microseconds for `AM_TIMER_REALTIME`.
@@ -117,7 +124,14 @@ to the serial port by default. Native Navy sends serial output to the host's std
 
 ## Disk
 
-NEMU first tries `$NAVY_HOME/build/ramdisk.img`, then `CONFIG_DISK_IMG_PATH`.
+For a temporary session, set `NEMU_DISK_SNAPSHOT` to the path of an image
+with complete 512-byte sectors. NEMU opens it read-only. Guest writes are
+visible during the run and disappear on exit. Keep the file unchanged
+while NEMU is running. An invalid snapshot stops the boot. This setting
+covers the system disk only. It cannot protect files replaced by `make update`.
+
+With the variable unset, NEMU first tries `$NAVY_HOME/build/ramdisk.img`,
+then `CONFIG_DISK_IMG_PATH`.
 The controller transfers 512-byte blocks using guest physical memory. Reads past the end of
 a partial final block return zeroes. Nanos-lite falls back to the embedded ramdisk if no
 disk is available. See [building an image](../navy-apps/README.md#file-system-image).
@@ -143,7 +157,7 @@ Start the matching kernel again without `update`.
 ## SD card
 
 With `FS_MODE=fat32`, Nanos-lite mounts a second image at `/sd` during boot on
-RV32, RV64, x86 and MIPS32. **The card is read-only by default.** The system
+RV32, RV32E+A and RV64. **The card is read-only by default.** The system
 disk keeps its usual write access.
 
 ### Configure the card in NEMU
@@ -262,13 +276,15 @@ Overflow drops the newest arrival. Loopback has one receive slot.
 ### Verifying the network without starting an application
 
 Run these checks from the repository root with the relevant cross-compilers.
-RV32, RV64 and x86 exercise the interpreter and JIT. The MIPS32 and RV32E
-presets provide the interpreter. The [bare-metal tests](../am-kernels/tests/net-slirp/main.c)
+The Nanos-lite matrix covers RV32 and RV64 with the interpreter and JIT,
+plus RV32E with the interpreter. The RV32E bare-metal check keeps A off.
+The kernel and Navy client use RV32E+A. Guest x86 and MIPS32 support for
+the threaded runtime is future work. The [bare-metal tests](../am-kernels/tests/net-slirp/main.c)
 check device discovery, frame loopback and gateway ARP replies.
 
 ```bash
 make -C nemu/tests/net test test-slirp
-for isa in riscv32 riscv64 x86 mips32 riscv32e; do
+for isa in riscv32 riscv64 riscv32e; do
     bash tools/check-net-loopback.sh "$isa" --slirp || exit 1
     bash tools/check-net-stack.sh "$isa" || exit 1
 done
@@ -294,10 +310,9 @@ ready, run the [end-to-end check](../tools/check-net-client.sh) from the reposit
 bash tools/check-net-client.sh all
 ```
 
-Replace `all` with `riscv64`, `riscv32`, `x86`, `mips32` or `riscv32e` to
-check one target. The first three run the interpreter and JIT. The other two
-run the interpreter. Each of these eight combinations boots twice, loading
-`/bin/net-api` from a fresh FAT32 disk copy under the regular Nanos-lite kernel.
+Replace `all` with `riscv64`, `riscv32` or `riscv32e` to check one target.
+Each of the five execution configurations boots twice, loading `/bin/net-api`
+from a private copy-on-write view of the same FAT32 image.
 
 The script checks the loader, serial output, host traffic and exit status.
 JIT runs must also report a positive machine-wide JIT instruction count.
@@ -313,8 +328,9 @@ JIT runs must also report a positive machine-wide JIT instruction count.
 See [Nanos-lite networking](../nanos-lite/README.md#ipv4-client-networking)
 for the optional lwIP dependency and Navy's C and C++23 client interfaces.
 `bash tools/prepare-net-client.sh riscv64` builds the emulator, kernel and
-private client disk without starting the guest. All five targets use the
-same C datagram test and C++23 TCP client.
+private client disk without starting the guest. All three RISC-V targets use
+the same C datagram test and C++23 TCP client. RV64 links the full C++
+runtime. RV32 and RV32E+A use the C runtime with inline C++ utilities.
 
 ## RISC-V memory map
 
@@ -351,7 +367,7 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy make -C navy-apps/tests/audio-test I
 bash tools/check-input-devices.sh
 bash tools/check-nemu-mouse-resize-axis.sh
 make -C nemu/tests/sdcard test
-for isa in riscv64 riscv32 x86 mips32; do bash tools/check-sdcard.sh "$isa"; done
+for isa in riscv64 riscv32 riscv32e; do bash tools/check-sdcard.sh "$isa"; done
 ```
 
 For repeatable mouse input, set `NEMU_MOUSE_SCRIPT='move:42,17;down:left;wheel:-1,2;up:left'` before launching NEMU.

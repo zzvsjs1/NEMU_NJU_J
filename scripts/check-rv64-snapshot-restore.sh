@@ -19,6 +19,6 @@ EOF
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
   -I"$work/include" -I"$root/nemu/include" -I"$root/nemu/src/isa/riscv32/include" \
   -D__GUEST_ISA__=riscv64 "$root/scripts/fixtures/rv64-snapshot-restore.c" \
-  "$root/nemu/src/utils/snapshot.c" "$root/nemu/src/memory/paddr.c" \
+  "$root/nemu/src/utils/snapshot.c" "$root/nemu/src/memory/"{paddr,atomic}.c \
   -Wl,--gc-sections,--wrap=fclose -o "$work/check"
 "$work/check" "$work/snapshot"

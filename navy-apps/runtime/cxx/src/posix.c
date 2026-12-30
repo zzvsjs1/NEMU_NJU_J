@@ -281,18 +281,6 @@ int rename(const char *old_path, const char *new_path)
     return _rename(old_path, new_path);
 }
 
-int _rename_r(struct _reent *reent, const char *old_path, const char *new_path)
-{
-    const int result = rename(old_path, new_path);
-
-    if (result < 0)
-    {
-        _REENT_ERRNO(reent) = errno;
-    }
-
-    return result;
-}
-
 int remove(const char *path)
 {
     struct stat status;

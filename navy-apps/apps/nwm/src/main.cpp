@@ -1,7 +1,7 @@
 #include <nwm.h>
 #include <NDL.h>
 #include <string.h>
-#include <sys/yield.h>
+#include <errno.h>
 #ifdef __ISA_NATIVE__
 #include <signal.h>
 #endif
@@ -14,8 +14,7 @@ static bool dispatch_input(WindowManager *wm)
     char buf[64];
     bool forwarded = false;
 
-    /* Give the client one turn for the whole burst. Yielding for every
-     * motion would delay the button release behind stale coordinates. */
+    /* Bound input work so a flood cannot starve shared-canvas updates. */
     for (int i = 0; i < 32; ++i)
     {
         int length = NDL_PollEvent(buf, sizeof(buf) - 1);
@@ -28,19 +27,7 @@ static bool dispatch_input(WindowManager *wm)
         buf[length] = '\0';
         wm->handle_event(buf);
 
-        if (!wm->focus || !wm->focus->cursor_events)
-        {
-            break;
-        }
-
         forwarded = true;
-    }
-
-    /* During a seek the input pipe can be empty for several timer ticks.
-     * Let the client finish its work instead of polling for a whole slice. */
-    if (wm->focus && wm->focus->cursor_events)
-    {
-        sched_yield();
     }
 
     return forwarded;
@@ -102,7 +89,7 @@ int main(int argc, char **argv)
         uint32_t fps = awaiting_frame ? INPUT_FPS : RENDER_FPS;
         now = NDL_GetTicks();
 
-        if (now - last > 1000 / fps)
+        if (now - last >= 1000 / fps)
         {
             wm->handle_event("t");
             last = now;
@@ -125,6 +112,17 @@ int main(int argc, char **argv)
                 puts("NWM_SMOKE_TEST: PASS");
                 return 0;
             }
+        }
+
+        /* Shared canvas stores have no readiness event. Revisit them once
+         * per frame, waking earlier for either physical input device. */
+        const uint32_t frame_ms = 1000 / (awaiting_frame ? INPUT_FPS : RENDER_FPS);
+        const uint32_t elapsed = NDL_GetTicks() - last;
+
+        if (elapsed < frame_ms && NDL_WaitInput(frame_ms - elapsed, -1) < 0 && errno != EINTR)
+        {
+            perror("nwm: input wait");
+            return 1;
         }
     }
 
