@@ -279,6 +279,31 @@ static Block *allocated_block(void *ptr)
     return block;
 }
 
+size_t klib_malloc_capacity(void *ptr)
+{
+    return block_size(allocated_block(ptr)) - sizeof(Block);
+}
+
+KlibHeapStats klib_heap_stats(void)
+{
+    // Walk only free blocks on demand. The allocation paths need no counters.
+    KlibHeapStats stats = {0};
+    for (size_t i = first_bin; i < LENGTH(bins); i++)
+    {
+        for (Block *block = bins[i]; block; block = links(block)->next)
+        {
+            size_t payload = block_size(block) - sizeof(Block);
+            stats.free_bytes += payload;
+            if (payload > stats.largest_free)
+            {
+                stats.largest_free = payload;
+            }
+        }
+    }
+
+    return stats;
+}
+
 void free(void *ptr)
 {
     if (!ptr)

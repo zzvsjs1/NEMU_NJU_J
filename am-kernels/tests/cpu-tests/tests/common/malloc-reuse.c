@@ -22,6 +22,28 @@ static void check_recovery(void)
     free(whole);
 }
 
+static void check_heap_stats(void)
+{
+    void *left = malloc(128);
+    void *guard = malloc(64);
+    check(left && guard);
+    size_t capacity = klib_malloc_capacity(left);
+    check(capacity >= 128 && capacity < 144);
+
+    KlibHeapStats tail = klib_heap_stats();
+    check(tail.free_bytes == tail.largest_free && tail.free_bytes > capacity);
+    free(left);
+
+    KlibHeapStats split = klib_heap_stats();
+    check(split.free_bytes == tail.free_bytes + capacity);
+    check(split.largest_free == tail.largest_free);
+    free(guard);
+
+    KlibHeapStats merged = klib_heap_stats();
+    check(merged.free_bytes == merged.largest_free && merged.free_bytes > split.free_bytes);
+    check_recovery();
+}
+
 static void check_coalescing(void)
 {
     void *left = malloc(1000);
@@ -167,6 +189,7 @@ int main()
     // Both bounds are intentionally unaligned. Keep canaries outside them.
     memset(arena, 0xcd, sizeof(arena));
     heap = RANGE(arena + 9, arena + 4113);
+    check_heap_stats();
     check_coalescing();
     check_bin_search();
     check_resize();

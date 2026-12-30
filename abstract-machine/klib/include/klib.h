@@ -45,6 +45,19 @@ extern "C"
     void free(void *ptr);
     void exit(int status);
 
+#if !defined(__ISA_NATIVE__) || defined(__NATIVE_USE_KLIB__)
+    // Read-only klib diagnostics. Capacity excludes the header and requires a
+    // live allocation. The free-list walk reports payload bytes after heap init.
+    typedef struct
+    {
+        size_t free_bytes;
+        size_t largest_free;
+    } KlibHeapStats;
+
+    size_t klib_malloc_capacity(void *ptr);
+    KlibHeapStats klib_heap_stats(void);
+#endif
+
     // ctypes.h
     int isspace(int c);
     int isprint(int c);
