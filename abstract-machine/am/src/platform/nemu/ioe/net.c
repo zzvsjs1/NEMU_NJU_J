@@ -16,6 +16,15 @@ void __am_net_config(AM_NET_CONFIG_T *cfg)
     cfg->present = NET_REG(NEMU_NET_PRESENT) != 0;
 }
 
+void __am_net_mac(AM_NET_MAC_T *mac)
+{
+    const uint32_t words[] = {NET_REG(NEMU_NET_MAC_LOW), NET_REG(NEMU_NET_MAC_HIGH)};
+    for (unsigned i = 0; i < sizeof(mac->addr); ++i)
+    {
+        mac->addr[i] = (uint8_t)(words[i / 4] >> (8 * (i % 4)));
+    }
+}
+
 void __am_net_status(AM_NET_STATUS_T *status)
 {
     status->rx_len = NET_REG(NEMU_NET_RX_LEN);

@@ -22,25 +22,34 @@ setup_net_test() {
         shift
     fi
 
-    if (( $# )) && [[ $1 != --slirp ]]; then
+    if (( $# )) && [[ $1 != --slirp && $1 != --tap ]]; then
         isa=$1
         shift
     fi
 
     suite=${1:-}
 
-    if (( $# > 1 )) || [[ -n $suite && $suite != --slirp ]]; then
-        printf 'Usage: %s [riscv32|riscv32e|riscv64|x86|mips32] [--slirp]\n' "$0" >&2
+    if [[ $profile == am && $suite == --tap ]]; then
+        echo "Use tools/check-net-tap.sh for TAP guest tests" >&2
         return 2
     fi
 
-    unset ISA ARCH GUEST_ISA ENGINE RV32E_A NAVY_RUNTIME NEMU_NET NEMU_NET_HOST_LOOPBACK NEMU_DEFCONFIG COMPILE_COMMANDS NEMU_X86_JIT NEMU_DISK_SNAPSHOT
+    if (( $# > 1 )) || [[ -n $suite && $suite != --slirp && $suite != --tap ]]; then
+        printf 'Usage: %s [riscv32|riscv32e|riscv64|x86|mips32] [--slirp|--tap]\n' "$0" >&2
+        return 2
+    fi
+
+    unset ISA ARCH GUEST_ISA ENGINE RV32E_A NAVY_RUNTIME NEMU_NET NEMU_NET_HOST_LOOPBACK NEMU_NET_MAC NEMU_TAP
+    unset NEMU_DEFCONFIG COMPILE_COMMANDS NEMU_X86_JIT NEMU_DISK_SNAPSHOT NET_LAN_STANDBY NET_TEST_HOST
     export PATH="$PATH:/opt/riscv/bin"
     export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy NEMU_SDCARD=
 
     if [[ $suite == --slirp ]]; then
         # An explicit gateway test must never silently skip a missing dependency.
         export NEMU_SLIRP=1 NEMU_JIT_STATS=1
+    elif [[ $suite == --tap ]]; then
+        # Prove that the guest can reach the LAN without a userspace gateway.
+        export NEMU_SLIRP=0 NEMU_JIT_STATS=1
     fi
 
     nemu_isa=$isa
@@ -52,7 +61,7 @@ setup_net_test() {
         riscv64)
             jit_banner='jit: RISC-V64 native code arena ='
 
-            if [[ $suite == --slirp ]]; then
+            if [[ -n $suite ]]; then
                 preset=riscv64-am-headless-jit-stats_defconfig
             fi
             ;;
@@ -166,9 +175,15 @@ build_net_client() {
     local runtime=pthread app test_dns_port=${2:-}
     local -a options=(NET_THREAD_TEST=0)
 
-    # Only the automated run has a matching, short-lived DNS peer. Preserve
-    # DHCP settings and the ordinary client in the standalone package.
-    if [[ -n $test_dns_port ]]; then
+    # The TAP test has a peer on an isolated subnet. A standalone LAN boot
+    # must not send test traffic to an arbitrary machine on the real LAN.
+    if [[ $suite == --tap ]]; then
+        if (( $# )); then
+            options+=(NET_TEST_HOST="$1" NET_TEST_PORT=18080)
+        else
+            options+=(NET_LAN_STANDBY=1)
+        fi
+    elif [[ -n $test_dns_port ]]; then
         options=(NET_THREAD_TEST=1 NET_TEST_PORT="$1")
     fi
 
@@ -184,7 +199,7 @@ build_net_client() {
     # The selected peer port is compiled into main.o. Build in a fresh directory
     # so a previous port cannot leak into the executable via the Navy cache.
     mkdir "$work/client"
-    ln -s "$root/navy-apps/tests/net-api"/{Makefile,main.c,socket.cpp,thread_*} "$work/client/"
+    ln -s "$root/navy-apps/tests/net-api"/{Makefile,main.c,lan.c,socket.cpp,thread_*} "$work/client/"
 
     if ! NAVY_HOME="$root/navy-apps" make -s -j"${JOBS:-4}" -C "$work/client" ISA="$isa" \
             NAVY_RUNTIME="$runtime" "${options[@]}" app >>"$work/build.log" 2>&1; then
@@ -228,7 +243,7 @@ check_net_engine() {
         fi
 
         # The gateway presets collect execution statistics on every JIT target.
-        [[ $suite != --slirp ]] || grep -Eq 'JIT instructions = [1-9][0-9]*' "$log"
+        [[ -z $suite ]] || grep -Eq 'JIT instructions = [1-9][0-9]*' "$log"
     fi
 }
 

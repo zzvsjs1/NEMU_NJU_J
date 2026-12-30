@@ -17,6 +17,13 @@ extern "C"
 #include "net-slirp.h"
 #endif
 
+#ifdef NEMU_HAS_TAP
+#include "net-tap.h"
+#include <sys/random.h>
+#include <cerrno>
+#include <charconv>
+#endif
+
 namespace
 {
 enum class Mode
@@ -24,10 +31,54 @@ enum class Mode
     Off,
     Loopback,
     Slirp,
+    Tap,
 };
 
 uint8_t *mmio_page;
 Mode mode = Mode::Off;
+uint8_t mac[6] = NEMU_NET_GUEST_MAC;
+
+#ifdef NEMU_HAS_TAP
+bool configure_mac(const char *text)
+{
+    if (!text)
+    {
+        // Reserve the local/unicast bits and leave 46 bits random so that
+        // independent guests do not all claim the same DHCP lease.
+        ssize_t count;
+        do
+        {
+            count = getrandom(mac, sizeof(mac), 0);
+        } while (count < 0 && errno == EINTR);
+
+        if (count != sizeof(mac))
+        {
+            return false;
+        }
+
+        mac[0] = (mac[0] & 0xfc) | 2;
+        return true;
+    }
+
+    if (strlen(text) != 17)
+    {
+        return false;
+    }
+
+    for (unsigned i = 0; i < sizeof(mac); ++i)
+    {
+        const char *pair = text + 3 * i;
+        const auto result = std::from_chars(pair, pair + 2, mac[i], 16);
+        if (result.ec != std::errc{} || result.ptr != pair + 2 || (i && pair[-1] != ':'))
+        {
+            return false;
+        }
+    }
+
+    constexpr uint8_t zero[6] = {};
+    return !(mac[0] & 1) && memcmp(mac, zero, sizeof(mac)) != 0;
+}
+#endif
 
 /*
  * map_write updates the MMIO page before calling the device, even when a
@@ -51,6 +102,13 @@ unsigned rx_count;
 
 bool can_send()
 {
+#ifdef NEMU_HAS_TAP
+    if (mode == Mode::Tap)
+    {
+        return net_tap::writable();
+    }
+#endif
+
     // Loopback promises that each submission can be read back immediately.
     return mode == Mode::Slirp || (mode == Mode::Loopback && rx_count == 0);
 }
@@ -59,6 +117,13 @@ void receive_frame(const uint8_t *data, size_t length)
 {
     // Drop a new arrival on overflow. The guest may be copying the head.
     if (rx_count == rx_depth || length < NEMU_NET_MIN_FRAME || length > NEMU_NET_CAPACITY)
+    {
+        return;
+    }
+
+    // A bridge can flood unknown unicast traffic. Deliver only this NIC's
+    // unicast destination and group addresses (including broadcast).
+    if (mode == Mode::Tap && !(data[0] & 1) && memcmp(data, mac, sizeof(mac)) != 0)
     {
         return;
     }
@@ -103,6 +168,19 @@ void read_net(uint32_t offset, int len)
 
     case NEMU_NET_TX_LEN:
         value = can_send() ? NEMU_NET_CAPACITY : 0;
+        break;
+
+    case NEMU_NET_MAC_LOW:
+    case NEMU_NET_MAC_HIGH:
+        // Octets appear in Ethernet order, first octet in the low byte.
+        if (mode != Mode::Off)
+        {
+            const unsigned start = offset == NEMU_NET_MAC_LOW ? 0 : 4;
+            for (unsigned i = 0; i < 4 && start + i < sizeof(mac); ++i)
+            {
+                value |= uint32_t(mac[start + i]) << (8 * i);
+            }
+        }
         break;
     }
 
@@ -160,6 +238,14 @@ void net_io_handler(uint32_t offset, int len, bool is_write)
     }
 #endif
 
+#ifdef NEMU_HAS_TAP
+    if (mode == Mode::Tap)
+    {
+        net_tap::input(tx_frame, value);
+        return;
+    }
+#endif
+
     receive_frame(tx_frame, value);
 }
 } // namespace
@@ -170,6 +256,12 @@ extern "C" void net_update(void)
     if (mode == Mode::Slirp)
     {
         net_slirp::update();
+    }
+#endif
+#ifdef NEMU_HAS_TAP
+    if (mode == Mode::Tap)
+    {
+        net_tap::update(receive_frame);
     }
 #endif
 }
@@ -209,9 +301,31 @@ extern "C" void init_net(void)
         exit(EXIT_FAILURE);
 #endif
     }
+    else if (option && strcmp(option, "tap") == 0)
+    {
+#ifdef NEMU_HAS_TAP
+        if (!configure_mac(getenv("NEMU_NET_MAC")))
+        {
+            fprintf(stderr, "Set NEMU_NET_MAC to a nonzero unicast address such as 02:00:00:00:00:01\n");
+            exit(EXIT_FAILURE);
+        }
+
+        const char *name = getenv("NEMU_TAP");
+        if (!net_tap::init(name))
+        {
+            exit(EXIT_FAILURE);
+        }
+
+        mode = Mode::Tap;
+        fprintf(stderr, "NEMU TAP %s MAC %02x:%02x:%02x:%02x:%02x:%02x\n", name, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+#else
+        fprintf(stderr, "NEMU_NET=tap requires a native Linux build with TAP support\n");
+        exit(EXIT_FAILURE);
+#endif
+    }
     else if (option && *option && strcmp(option, "off") != 0)
     {
-        fprintf(stderr, "Invalid NEMU_NET='%s', expected off, loopback or slirp\n", option);
+        fprintf(stderr, "Invalid NEMU_NET='%s', expected off, loopback, slirp or tap\n", option);
         exit(EXIT_FAILURE);
     }
 #endif

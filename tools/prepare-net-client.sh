@@ -3,7 +3,11 @@
 set -euo pipefail
 
 source "$(dirname -- "${BASH_SOURCE[0]}")/net-test-common.sh"
-setup_net_test "$@" --slirp
+if [[ ${!#} == --tap || ${!#} == --slirp ]]; then
+    setup_net_test "$@"
+else
+    setup_net_test "$@" --slirp
+fi
 build_net_client
 
 cp "$kernel_image" "$work/ready/kernel.bin"

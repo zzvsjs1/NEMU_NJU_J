@@ -66,18 +66,27 @@ static err_t transmit(struct netif *interface, struct pbuf *packet)
 
 static err_t configure_ethernet(struct netif *interface)
 {
-    static const uint8_t mac[] = NEMU_NET_GUEST_MAC;
+    const AM_NET_MAC_T mac = io_read(AM_NET_MAC);
 
     interface->name[0] = 'e';
     interface->name[1] = 'n';
     interface->output = etharp_output;
     interface->linkoutput = transmit;
 
-    interface->hwaddr_len = sizeof(mac);
-    memcpy(interface->hwaddr, mac, sizeof(mac));
+    interface->hwaddr_len = sizeof(mac.addr);
+    memcpy(interface->hwaddr, mac.addr, sizeof(mac.addr));
     interface->mtu = 1500;
     interface->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET;
     return ERR_OK;
+}
+
+static void report_address(struct netif *interface)
+{
+    const ip4_addr_t *ip = netif_ip4_addr(interface);
+    if (!ip4_addr_isany_val(*ip))
+    {
+        printf("Network IPv4 %d.%d.%d.%d\n", ip4_addr1(ip), ip4_addr2(ip), ip4_addr3(ip), ip4_addr4(ip));
+    }
 }
 
 void net_init(void)
@@ -96,6 +105,7 @@ void net_init(void)
     }
 
     netif_set_default(interface);
+    netif_set_status_callback(interface, report_address);
     netif_set_up(interface);
     netif_set_link_up(interface);
 

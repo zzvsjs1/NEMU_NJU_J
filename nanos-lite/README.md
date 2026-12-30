@@ -92,9 +92,13 @@ For a later launch, use the prepared directory as `NAVY_HOME` and set
 `NEMU_NET=slirp` and `NEMU_NET_HOST_LOOPBACK=1` for that emulator only.
 The client checks a binary UDP echo and three separate TCP connections.
 
-For a regular kernel, add `NANOS_NET=1` to the kernel build and use
-`NEMU_NET=slirp` in the emulator environment. The kernel starts DHCP and
-uses the advertised DNS server. Packet processing and lwIP timeouts run
+For a regular kernel, add `NANOS_NET=1` to the kernel build. Set
+`NEMU_NET=slirp` for the virtual gateway or use a [bridged Linux TAP](../guide/devices.md#bridging-a-guest-onto-a-lan)
+for a separate LAN identity. The kernel reads the MAC from AM, starts DHCP,
+prints its IPv4 address and uses the advertised DNS server.
+`bash tools/prepare-net-client.sh riscv64 --tap` packages a waiting Navy
+process so the guest can answer ARP and ping without connecting to a test peer.
+Packet processing and lwIP timeouts run
 on the kernel event path, including timer interrupts and syscall retries.
 A missing controller or a kernel built without the stack reports `ENETDOWN`
 to a client opening a socket.

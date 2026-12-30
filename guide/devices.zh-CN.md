@@ -220,20 +220,77 @@ x86、MIPS32、RV32、RV32E 和 RV64 共用 `0xa0001000` 处的 MMIO 页。
 | 未设置、空值或 `off` | 控制器报告网卡缺席。 |
 | `loopback` | 发送的帧会原样返回，收取后才能发送下一帧。 |
 | `slirp` | 由用户态 IPv4 网关处理帧，无需 TAP 接口。 |
+| `tap` | 通过 Linux TAP 接入以太网，客户机使用独立的 MAC 和局域网 DHCP 租约。 |
 
 构建时通过 `pkg-config` 探测 libslirp 4.7 或更高版本。Ubuntu 上可安装
 `pkg-config` 和 `libslirp-dev` 后重新构建 NEMU。向 Make 传入 `NEMU_SLIRP=1`
 可要求必须具备该依赖，传入 `NEMU_SLIRP=0` 可省略网关后端。未编入后端时，
 启动时指定 `NEMU_NET=slirp` 会输出错误信息并退出。
 
-客户机使用 MAC 地址 `02:00:00:00:02:0f`，首次 DHCP 租约为 `10.0.2.15/24`，
+回环和 slirp 使用 MAC 地址 `02:00:00:00:02:0f`。slirp 的首次 DHCP 租约为 `10.0.2.15/24`，
 网关为 `10.0.2.2`，DNS 代理为 `10.0.2.3`。默认禁用宿主回环访问，不配置端口转发。
 仅在可信客户机需要通过 `10.0.2.2` 访问宿主机本地服务时设置
 `NEMU_NET_HOST_LOOPBACK=1`。该选项对整个 slirp 实例生效，也会开放测试端口以外的宿主回环服务。
 
 [AM 驱动](../abstract-machine/am/src/platform/nemu/ioe/net.c)收发的帧长为
 14–1536 字节，不包含 FCS。收发前先查询 `AM_NET_STATUS`。接收区过小时，原帧会保留以便重试。
-网关模式可同时收发，接收队列按顺序保留最多 8 帧，队满后丢弃新到的帧。回环模式保留单帧行为。
+网关和 TAP 模式可同时收发，接收队列按顺序保留最多 8 帧，队满后丢弃新到的帧。回环模式保留单帧行为。
+通过 `AM_NET_CONFIG` 确认设备存在后，读取 `AM_NET_MAC` 即可按以太网帧中的顺序取得六字节地址。
+只读寄存器偏移为 `0x14` 和 `0x18`，每个字的低字节在前。
+
+### 通过 TAP 接入局域网
+
+原生 Linux 构建直接支持 [TAP](https://docs.kernel.org/networking/tuntap.html)，无需 libslirp。
+要让同一局域网内的其他设备直接访问客户机，宿主必须有已启用并接入目标网络的
+[Linux 网桥](https://docs.kernel.org/networking/bridge.html)。下例使用 `br0`，上行端口须允许额外的源 MAC，
+局域网须提供 IPv4 DHCP 服务。仅创建一座空网桥即可组建隔离网络，接入物理局域网还需实际的二层上行。
+[WSL 2 的 NAT 网络](https://learn.microsoft.com/en-us/windows/wsl/networking)本身不提供这样的物理上行。
+请勿将承载当前管理连接的默认网卡直接移入网桥。
+
+已有网桥时跳过此步。若有一块**专用且闲置的有线网卡**，初始为关闭状态、无地址和路由、未受网络管理器接管，
+可将下例的 `enp3s0` 换成该端口名，临时建立一座网桥。宿主无需在网桥上申请 IP。
+
+```bash
+sudo ip link add br0 type bridge &&
+    sudo ip link set br0 up &&
+    sudo ip link set enp3s0 master br0 up
+```
+
+网桥就绪后，在仓库根目录执行以下命令。只有创建和删除 TAP 端口需要网络管理权限。
+[辅助脚本](../tools/nemu-tap.sh)将新端口的所有权交给调用 sudo 的用户，保留已有接口、IP 地址和路由。
+
+```bash
+bash tools/prepare-net-client.sh riscv64 --tap
+sudo bash tools/nemu-tap.sh up br0 nemu0
+```
+
+进入打包命令打印的目录，以普通用户运行以下命令。示例 MAC 只供一个实例使用。
+
+```bash
+NEMU_NET=tap NEMU_TAP=nemu0 NEMU_NET_MAC=02:4e:45:4d:55:01 \
+    NEMU_DISK_SNAPSHOT="$PWD/build/ramdisk.img" NEMU_SDCARD= \
+    SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./nemu -b kernel.bin
+```
+
+每个实例需独占一个持久 TAP 端口和一个单播 MAC。省略 `NEMU_NET_MAC` 时，NEMU 每次启动随机生成本地管理地址。
+需要保留 DHCP 身份时为该实例固定地址。NEMU 输出实际 MAC，启用 `NANOS_NET=1` 的内核在取得地址后
+输出 `Network IPv4 …`。常驻包中的 Navy 进程等待事件，内核持续处理 DHCP、ARP 和 ICMP，不启动监听服务。
+可从同一局域网内的另一台机器 ping 这个 IPv4 地址，用 `ip neigh` 核对 MAC，并在 DHCP 服务器上核对租约。
+退出 NEMU 后回到仓库根目录运行 `sudo bash tools/nemu-tap.sh down br0 nemu0`。
+若 `br0` 是本次新建的专用临时网桥，确认无其他使用者后，可用
+`sudo ip link set enp3s0 nomaster down` 恢复原端口，再用 `sudo ip link delete br0 type bridge` 撤销网桥。
+
+以下测试需要 Linux 的 `/dev/net/tun`、用户和网络命名空间、`iproute2`、`unshare`、`ping` 和 Python 3.10 以上。
+测试使用临时网桥和独立网络命名空间中的对端，DHCP 报文仅在测试网段流动。
+
+```bash
+make -C nemu/tests/net test-tap
+bash tools/test-nemu-tap.sh
+bash tools/check-net-tap.sh all
+```
+
+[端到端测试](../tools/check-net-tap.sh)关闭 libslirp，核对 DHCP 租约、ARP、对端主动发起的 ping、
+Navy 的 UDP 回显及三条 TCP 连接。测试地址 `192.0.2.15` 仅在隔离网段内生效。
 
 ### 不启动用户程序的网络验证
 

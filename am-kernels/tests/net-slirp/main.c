@@ -26,12 +26,10 @@ static_assert(sizeof(ArpFrame) == 42);
         (uint8_t)((ip) >> 24), (uint8_t)((ip) >> 16), (uint8_t)((ip) >> 8), (uint8_t)(ip) \
     }
 
-static const ArpFrame request = {
+static ArpFrame request = {
     .dst = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
-    .src = NEMU_NET_GUEST_MAC,
     .format = {0x08, 0x06, 0, 1, 0x08, 0, 6, 4},
     .opcode = {0, 1},
-    .sender_mac = NEMU_NET_GUEST_MAC,
     .sender_ip = IP_BYTES(NEMU_NET_GUEST_IP),
     .target_ip = IP_BYTES(NEMU_NET_GATEWAY),
 };
@@ -97,6 +95,9 @@ int main(const char *args)
 {
     assert(ioe_init());
     assert(io_read(AM_NET_CONFIG).present);
+    const AM_NET_MAC_T station = io_read(AM_NET_MAC);
+    memcpy(request.src, station.addr, sizeof(request.src));
+    memcpy(request.sender_mac, station.addr, sizeof(request.sender_mac));
     assert((request.src[0] & 3) == 2); // Locally administered unicast.
 
     ArpFrame first;

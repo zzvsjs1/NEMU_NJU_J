@@ -31,6 +31,7 @@ void __am_sdcard_config(AM_SDCARD_CONFIG_T *cfg);
 void __am_sdcard_read(AM_SDCARD_READ_T *io);
 void __am_sdcard_write(AM_SDCARD_WRITE_T *io);
 void __am_net_config(AM_NET_CONFIG_T *cfg);
+void __am_net_mac(AM_NET_MAC_T *mac);
 void __am_net_status(AM_NET_STATUS_T *status);
 void __am_net_tx(AM_NET_TX_T *tx);
 void __am_net_rx(AM_NET_RX_T *rx);
@@ -77,6 +78,7 @@ static void *lut[128] = {
     [AM_DISK_STATUS] = __am_disk_status,
     [AM_DISK_BLKIO] = __am_disk_blkio,
     [AM_NET_CONFIG] = __am_net_config,
+    [AM_NET_MAC] = __am_net_mac,
     [AM_NET_STATUS] = __am_net_status,
     [AM_NET_TX] = __am_net_tx,
     [AM_NET_RX] = __am_net_rx,

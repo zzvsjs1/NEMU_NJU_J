@@ -5,6 +5,8 @@ static void check_status(bool enabled, uint32_t pending)
     assert(load(present) == enabled);
     assert(load(rx_len) == pending);
     assert(load(tx_len) == (enabled && !pending ? capacity : 0));
+    assert(load(mac_low) == (enabled ? 0x00000002u : 0));
+    assert(load(mac_high) == (enabled ? 0x0f02u : 0));
 }
 
 static void check_frame(unsigned length)

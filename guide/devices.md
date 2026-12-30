@@ -254,13 +254,14 @@ RV32, RV32E and RV64. Set `NEMU_NET` when starting NEMU.
 | Unset, empty or `off` | The controller reports no device. |
 | `loopback` | Each frame returns unchanged. Read it before sending another. |
 | `slirp` | A user-mode IPv4 gateway handles frames. No TAP interface is needed. |
+| `tap` | A Linux TAP carries Ethernet frames. The guest has its own MAC and can obtain a LAN DHCP lease. |
 
 The build uses `pkg-config` to detect libslirp 4.7 or later. On Ubuntu, install
 `pkg-config` and `libslirp-dev` and rebuild NEMU. Pass `NEMU_SLIRP=1` to Make
 to require the dependency or `NEMU_SLIRP=0` to omit it. Requesting `slirp` at
 runtime without a compiled backend stops NEMU with a diagnostic.
 
-The guest MAC is `02:00:00:00:02:0f`. The first DHCP lease is
+Loopback and slirp use MAC address `02:00:00:00:02:0f`. The first slirp DHCP lease is
 `10.0.2.15/24`, the gateway is `10.0.2.2` and the DNS proxy is `10.0.2.3`.
 No ports are forwarded. Host loopback services are inaccessible by default.
 Set `NEMU_NET_HOST_LOOPBACK=1` only for a trusted guest that needs to reach
@@ -269,9 +270,81 @@ whole slirp instance, including ports outside the test fixture.
 
 The [AM driver](../abstract-machine/am/src/platform/nemu/ioe/net.c) transfers
 14–1536 bytes per frame without an FCS. Check `AM_NET_STATUS` before each
-transfer. A short receive buffer leaves the frame pending. The gateway can
-transmit while receiving and queues up to eight frames in arrival order.
+transfer. A short receive buffer leaves the frame pending. Both slirp and TAP
+can transmit while receiving and queue up to eight frames in arrival order.
 Overflow drops the newest arrival. Loopback has one receive slot.
+After checking `AM_NET_CONFIG`, read `AM_NET_MAC` for the six octets in wire
+order. The read-only words at offsets `0x14` and `0x18` each start with the
+least significant byte.
+
+### Bridging a guest onto a LAN
+
+Native Linux builds support [TAP](https://docs.kernel.org/networking/tuntap.html)
+without libslirp. For direct access from other LAN devices, use an active
+[Linux bridge](https://docs.kernel.org/networking/bridge.html) connected to
+the target LAN. The example assumes `br0`, an uplink that allows additional
+source MAC addresses and a LAN DHCP server for IPv4. An isolated bridge
+needs a layer 2 uplink to reach the physical LAN.
+[WSL 2 NAT](https://learn.microsoft.com/en-us/windows/wsl/networking)
+alone does not provide one. Avoid moving a live management interface into
+a new bridge.
+
+Skip this step if a bridge already exists. To create a temporary bridge on
+a **dedicated spare Ethernet port**, replace `enp3s0` with its name. The
+port should be down, have no addresses or routes and be unmanaged by the
+host's network manager. The host needs no IP on this bridge.
+
+```bash
+sudo ip link add br0 type bridge &&
+    sudo ip link set br0 up &&
+    sudo ip link set enp3s0 master br0 up
+```
+
+Once the bridge is ready, create the bundle and port from the repository root.
+Only port creation and removal need network administration privileges.
+The [helper](../tools/nemu-tap.sh) gives the calling sudo user ownership of
+the new TAP and leaves existing interfaces, IP addresses and routes in place.
+
+```bash
+bash tools/prepare-net-client.sh riscv64 --tap
+sudo bash tools/nemu-tap.sh up br0 nemu0
+```
+
+Change into the directory printed by the packaging command. Run NEMU as
+your ordinary user and reserve the example MAC for just one guest.
+
+```bash
+NEMU_NET=tap NEMU_TAP=nemu0 NEMU_NET_MAC=02:4e:45:4d:55:01 \
+    NEMU_DISK_SNAPSHOT="$PWD/build/ramdisk.img" NEMU_SDCARD= \
+    SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./nemu -b kernel.bin
+```
+
+Use one persistent TAP and a unique unicast MAC per guest. Omitting
+`NEMU_NET_MAC` generates a random locally administered address at each boot.
+Set it explicitly to retain a DHCP identity. NEMU prints the actual MAC.
+The `NANOS_NET=1` kernel prints `Network IPv4 …` when DHCP completes.
+The bundled Navy process waits while the kernel handles DHCP, ARP and ICMP.
+It opens no listening service. Ping the printed address from another machine
+on the LAN, compare `ip neigh` with the MAC and check the DHCP server's lease.
+Once NEMU exits, run `sudo bash tools/nemu-tap.sh down br0 nemu0` from the
+repository root. If you created the dedicated temporary bridge above and
+no other users remain, run `sudo ip link set enp3s0 nomaster down` to restore
+the port, followed by `sudo ip link delete br0 type bridge`.
+
+For an isolated check, Linux needs `/dev/net/tun`, user and network namespaces,
+`iproute2`, `unshare`, `ping` and Python 3.10 or later. The tests create a
+temporary bridge and put the peer in its own network namespace. DHCP traffic
+stays on the test segment.
+
+```bash
+make -C nemu/tests/net test-tap
+bash tools/test-nemu-tap.sh
+bash tools/check-net-tap.sh all
+```
+
+The [end-to-end test](../tools/check-net-tap.sh) disables libslirp and checks
+DHCP, ARP, a ping initiated by the peer, a Navy UDP echo and three TCP streams.
+The address `192.0.2.15` belongs to the isolated test segment only.
 
 ### Verifying the network without starting an application
 

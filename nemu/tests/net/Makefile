@@ -21,6 +21,10 @@ test:
 	    echo "Unexpected success without libslirp" >&2; exit 1; \
 	  fi; \
 	  grep -q 'NEMU_NET=slirp.*libslirp' "$$work/missing.log" || { cat "$$work/missing.log" >&2; exit 1; }; \
+	  if NEMU_NET=tap "$$work/test_net" absent >"$$work/missing.log" 2>&1; then \
+	    echo "Unexpected success without TAP" >&2; exit 1; \
+	  fi; \
+	  grep -q 'NEMU_NET=tap.*Linux' "$$work/missing.log" || { cat "$$work/missing.log" >&2; exit 1; }; \
 	  echo "NET DEVICE PASS"
 
 # The test supplies the libslirp entry points and drives the real callbacks.
@@ -44,3 +48,22 @@ test-slirp:
 	  fi; \
 	  grep -q 'NEMU_NET=slirp.*slirp_new' "$$work/init.log" || { cat "$$work/init.log" >&2; exit 1; }; \
 	  echo "NET SLIRP CALLBACKS PASS"
+
+# The transport test wraps the Linux system calls. The MMIO test supplies
+# a back-pressured TAP peer. Neither test touches a host interface.
+.PHONY: test-tap
+test-tap:
+	@set -eu; work=$$(mktemp -d); trap 'rm -rf -- "$$work"' EXIT; \
+	  mkdir "$$work/generated"; touch "$$work/generated/autoconf.h"; \
+	  $(CXX) $(NET_TEST_FLAGS) -DNEMU_HAS_TAP=1 test_tap_device.cc $(NET_DEVICE) -o "$$work/device"; \
+	  export NEMU_NET=tap NEMU_TAP=tap0; unset NEMU_NET_MAC; \
+	  "$$work/device"; \
+	  NEMU_NET_MAC=02:1a:2B:3c:4D:5e "$$work/device"; \
+	  for mac in 00:00:00:00:00:00 01:00:00:00:00:01 ff:ff:ff:ff:ff:ff 02:aa:bb:cc:dd 02:aa:bb:cc:dd:efX 02:aa:bb:cc:dd:gg; do \
+	    if NEMU_NET_MAC="$$mac" "$$work/device" 2>"$$work/invalid"; then echo "Accepted invalid MAC $$mac" >&2; exit 1; fi; \
+	    grep -q 'NEMU_NET_MAC' "$$work/invalid" || { cat "$$work/invalid" >&2; exit 1; }; \
+	  done; \
+	  $(CXX) $(NET_TEST_FLAGS) test_tap.cc ../../src/device/net-tap.cc \
+	    -Wl,--wrap=open,--wrap=ioctl,--wrap=socket,--wrap=close,--wrap=read,--wrap=write -o "$$work/tap"; \
+	  "$$work/tap" 2>"$$work/tap.log" || { cat "$$work/tap.log" >&2; exit 1; }; \
+	  echo 'NET TAP PASS'

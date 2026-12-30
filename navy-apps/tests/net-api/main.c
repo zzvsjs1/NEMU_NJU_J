@@ -61,7 +61,7 @@ static int check_datagram(const struct sockaddr_in *peer)
 
 int main(int argc, char **argv)
 {
-    const char *host = argc > 1 ? argv[1] : "10.0.2.2";
+    const char *host = argc > 1 ? argv[1] : NET_TEST_HOST;
     struct sockaddr_in peer = {.sin_family = AF_INET, .sin_port = htons(NET_TEST_PORT)};
 
     if (inet_pton(AF_INET, host, &peer.sin_addr) != 1)

@@ -100,6 +100,8 @@ enum
     NEMU_NET_TX_LEN = 0x08,
     NEMU_NET_TX_SUBMIT = 0x0c,
     NEMU_NET_RX_ACK = 0x10,
+    NEMU_NET_MAC_LOW = 0x14,
+    NEMU_NET_MAC_HIGH = 0x18,
     NEMU_NET_MIN_FRAME = 14,
     NEMU_NET_CAPACITY = 1536,
     NEMU_NET_TX_BUF = 0x400,
@@ -108,8 +110,8 @@ enum
 };
 
 /*
- * The guest supplies its Ethernet source address. IPv4 constants are in host
- * byte order. The first DHCP lease also serves as the bare-metal test IP.
+ * Loopback and slirp retain this default MAC. Read AM_NET_MAC for the
+ * actual station address. The IPv4 constants describe slirp only.
  */
 #define NEMU_NET_GUEST_MAC \
     { \

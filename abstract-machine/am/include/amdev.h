@@ -73,6 +73,9 @@ AM_DEVREG(34, AUDIO_TRY_PLAY, WR, Area buf; size_t written);
 
 /* Emulation CPU service in microseconds, independent of wall-clock uptime. */
 AM_DEVREG(35, TIMER_CPUTIME, RD, uint64_t us);
+
+/* Station address in Ethernet wire order. NET_CONFIG remains a presence probe. */
+AM_DEVREG(36, NET_MAC, RD, uint8_t addr[6]);
 #endif
 
 // Input

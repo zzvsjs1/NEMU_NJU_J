@@ -5,6 +5,12 @@ SLIRP_FOUND := $(shell $(PKG_CONFIG) --exists 'slirp >= 4.7' 2>/dev/null && echo
 NEMU_SLIRP ?= $(SLIRP_FOUND)
 SLIRP_BUILD_ID := disabled
 
+# Linux TAP uses only kernel interfaces and is independent of libslirp.
+ifeq ($(shell uname -s),Linux)
+CXXSRC += src/device/net-tap.cc
+$(OBJ_DIR)/src/device/net.o: private override CXXFLAGS += -DNEMU_HAS_TAP=1
+endif
+
 ifeq ($(NEMU_SLIRP),1)
 ifneq ($(SLIRP_FOUND),1)
 $(error NEMU_SLIRP=1 requires pkg-config and libslirp >= 4.7)
