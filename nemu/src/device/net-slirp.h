@@ -9,7 +9,8 @@ namespace net_slirp
 // A receiver that queues a frame must copy it before returning.
 using Receive = void (*)(const uint8_t *data, size_t length);
 
-bool init(Receive receive, bool allow_host_loopback);
+// Inbound forwards are independent of guest access to host loopback services.
+bool init(Receive receive, bool allow_host_loopback, const char *hostfwd);
 
 // After successful initialisation, both calls run on the emulator thread.
 // A reply can arrive synchronously inside input() or later during update().

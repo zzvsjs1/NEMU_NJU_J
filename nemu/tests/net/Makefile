@@ -4,7 +4,7 @@ NET_TEST_FLAGS = -std=c++17 -Wall -Wextra -Werror -Wno-unused-parameter $(CXXFLA
 NET_DEVICE = ../../src/device/net.cc
 PKG_CONFIG ?= pkg-config
 
-.PHONY: test test-config test-slirp
+.PHONY: test test-config test-slirp test-hostfwd
 test:
 	@set -eu; work=$$(mktemp -d); trap 'rm -rf -- "$$work"' EXIT; \
 	  mkdir "$$work/generated"; touch "$$work/generated/autoconf.h"; \
@@ -38,8 +38,9 @@ test-slirp:
 	  $(CXX) $(NET_TEST_FLAGS) -DNEMU_HAS_SLIRP=1 $$($(PKG_CONFIG) --cflags slirp) \
 	    test_slirp.cc $(NET_DEVICE) ../../src/device/net-slirp.cc -o "$$work/test_slirp"; \
 	  export NEMU_NET=slirp; \
-	  unset NEMU_NET_HOST_LOOPBACK TEST_ALLOW_HOST; \
+	  unset NEMU_NET_HOST_LOOPBACK NEMU_NET_HOSTFWD TEST_ALLOW_HOST TEST_FORWARD; \
 	  timeout 5s "$$work/test_slirp"; \
+	  TEST_FORWARD=1 NEMU_NET_HOSTFWD=tcp:8080:80,udp:5353:53 timeout 5s "$$work/test_slirp"; \
 	  NEMU_NET_HOST_LOOPBACK=0 timeout 5s "$$work/test_slirp"; \
 	  TEST_ALLOW_HOST=1 NEMU_NET_HOST_LOOPBACK=1 timeout 5s "$$work/test_slirp"; \
 	  if NEMU_NET_HOST_LOOPBACK=yes "$$work/test_slirp" >"$$work/invalid.log" 2>&1; then \
@@ -51,6 +52,14 @@ test-slirp:
 	  fi; \
 	  grep -q 'NEMU_NET=slirp.*slirp_new' "$$work/init.log" || { cat "$$work/init.log" >&2; exit 1; }; \
 	  echo "NET SLIRP CALLBACKS PASS"
+
+test-hostfwd:
+	@set -eu; work=$$(mktemp -d); trap 'rm -rf -- "$$work"' EXIT; \
+	  $(PKG_CONFIG) --print-errors --exists 'slirp >= 4.7'; \
+	  $(CXX) $(NET_TEST_FLAGS) $$($(PKG_CONFIG) --cflags slirp) test_hostfwd.cc \
+	    ../../src/device/net-slirp.cc $$($(PKG_CONFIG) --libs slirp) -o "$$work/test_hostfwd"; \
+	  timeout 5s "$$work/test_hostfwd" 2>"$$work/log" || { cat "$$work/log" >&2; exit 1; }; \
+	  echo "NET SLIRP HOSTFWD PASS"
 
 # The transport test wraps the Linux system calls. The MMIO test supplies
 # a back-pressured TAP peer. Neither test touches a host interface.

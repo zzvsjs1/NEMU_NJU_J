@@ -17,6 +17,15 @@ static int slot;
 static int expected_events;
 static int polls;
 static int inputs;
+static int forwards;
+
+int slirp_add_hostfwd(Slirp *s, int udp, in_addr host, int host_port, in_addr guest, int guest_port)
+{
+    assert(s == &stack && host.s_addr == htonl(INADDR_LOOPBACK) && guest.s_addr == htonl(0x0a00020f));
+    assert(udp == forwards && host_port == (udp ? 5353 : 8080) && guest_port == (udp ? 53 : 80));
+    ++forwards;
+    return 0;
+}
 
 Slirp *slirp_new(const SlirpConfig *cfg, const SlirpCb *cb, void *opaque)
 {
@@ -197,6 +206,7 @@ int main()
     }
 
     init_net();
+    assert(forwards == (getenv("TEST_FORWARD") ? 2 : 0));
     check_buffers();
     check_update();
 }

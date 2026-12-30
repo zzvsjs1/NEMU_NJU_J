@@ -274,7 +274,7 @@ runtime without a compiled backend stops NEMU with a diagnostic.
 
 Loopback and slirp use MAC address `02:00:00:00:02:0f`. The first slirp DHCP lease is
 `10.0.2.15/24`, the gateway is `10.0.2.2` and the DNS proxy is `10.0.2.3`.
-No ports are forwarded. Host loopback services are inaccessible by default.
+Port forwarding and guest access to host loopback services are disabled by default.
 Set `NEMU_NET_HOST_LOOPBACK=1` only for a trusted guest that needs to reach
 the host's loopback services through `10.0.2.2`. This setting applies to the
 whole slirp instance, including ports outside the test fixture.
@@ -288,6 +288,25 @@ After checking `AM_NET_CONFIG`, read `AM_NET_MAC` for the six octets in wire
 order. The read-only words at offsets `0x14` and `0x18` each start with the
 least significant byte.
 
+### Accessing a slirp guest service from the host
+
+Select **User-mode IPv4 gateway (slirp)** and save rules under **Host port forwards**.
+At launch, `NEMU_NET_HOSTFWD` replaces the list. An explicit empty value disables
+forwarding for one run. Separate `protocol:host-port:guest-port` rules with commas
+without spaces. Use lowercase `tcp` or `udp` and decimal ports 1–65535. Invalid
+rules, duplicate host ports for the same protocol and bind failures stop startup.
+
+```bash
+make -C nanos-lite run NANOS_NET=1 NEMU_NET=slirp NEMU_NET_HOSTFWD=tcp:8080:80,udp:5353:53
+```
+
+Use a matching disk and start the services in the guest. For an HTTP server
+listening on `0.0.0.0:80`, run `curl http://127.0.0.1:8080/` on the host.
+Listeners bind only to IPv4 loopback and forward to the first DHCP address,
+`10.0.2.15`. Leave `NEMU_NET_HOST_LOOPBACK` off unless the guest also needs
+access in the opposite direction. Run `make -C nemu/tests/net test-hostfwd`
+to check both TCP and UDP forwarding.
+
 ### Bridging a guest onto a LAN
 
 Native Linux builds support [TAP](https://docs.kernel.org/networking/tuntap.html)
@@ -300,7 +319,43 @@ needs a layer 2 uplink to reach the physical LAN.
 alone does not provide one. Avoid moving a live management interface into
 a new bridge.
 
-Skip this step if a bridge already exists. To create a temporary bridge on
+#### Dedicated Ethernet port
+
+From the repository root, use the following commands on Linux with iproute2,
+Python 3 and `/dev/net/tun`. Replace `eth1` with a dedicated, unmanaged wired
+port that is down and has no addresses or routes.
+
+```bash
+make -C nemu net-list
+make -C nemu net-up eth1
+make -C nemu net-status
+make -C nanos-lite run NANOS_NET=1 NEMU_NET=tap NEMU_TAP=nemu0
+make -C nemu net-down
+```
+
+The [helper](../tools/nemu-uplink.py) creates `br-nemu` and a TAP named
+`nemu0` owned by the calling user, then connects the dedicated port.
+Repeat `run` as needed. After NEMU exits, `net-down` reads the bridge alias,
+removes the dedicated network and returns the port to its original down state.
+Use `NEMU_BRIDGE` and `NEMU_TAP` to customise the names. If multiple managed
+bridges exist, select one with `make -C nemu net-down NEMU_BRIDGE=br-nemu`.
+The previous `net-up IFACE=eth1` and `net-down IFACE=eth1` forms also work.
+
+For a single run, skip manual setup and teardown and select the port directly.
+
+```bash
+make -C nanos-lite run NANOS_NET=1 NEMU_UPLINK=eth1
+```
+
+`NEMU_UPLINK` selects TAP and rejects an explicit conflicting backend. After
+the build succeeds, only the network helper uses sudo. NEMU runs as the calling
+user. On exit or interruption, the helper removes the network it created.
+A matching network created earlier with `net-up` is reused and left intact.
+If the helper is forcibly killed, check `net-status` and use `net-down` to recover.
+
+#### Existing bridge or manual setup
+
+Skip bridge creation if a bridge already exists. To create a temporary bridge on
 a **dedicated spare Ethernet port**, replace `enp3s0` with its name. The
 port should be down, have no addresses or routes and be unmanaged by the
 host's network manager. The host needs no IP on this bridge.
@@ -350,6 +405,7 @@ stays on the test segment.
 ```bash
 make -C nemu/tests/net test-config test-tap
 bash tools/test-nemu-tap.sh
+bash tools/test-nemu-uplink.sh
 bash tools/check-net-tap.sh all
 ```
 

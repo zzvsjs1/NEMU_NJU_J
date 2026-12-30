@@ -175,6 +175,15 @@ config NET_DEFAULT
   default "tap" if NET_DEFAULT_TAP
   default "off"
 
+config NET_HOSTFWD
+  string "Host port forwards (protocol:host:guest)"
+  depends on NET_DEFAULT_SLIRP
+  default ""
+  help
+    Forward IPv4 loopback ports to the guest's first DHCP address.
+    Example: tcp:8080:80,udp:5353:53. Leave empty to disable forwarding.
+    NEMU_NET_HOSTFWD replaces the entire list for one launch.
+
 if NET_DEFAULT_TAP
 config NET_TAP
   string "TAP interface name"

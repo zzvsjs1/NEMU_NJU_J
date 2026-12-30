@@ -297,9 +297,16 @@ extern "C" void init_net(void)
         // The gateway exposes host loopback services only by explicit opt-in.
         const bool allow_host_loopback = host_loopback && strcmp(host_loopback, "1") == 0;
 
-        if (!net_slirp::init(receive_frame, allow_host_loopback))
+        const char *hostfwd = getenv("NEMU_NET_HOSTFWD");
+#ifdef CONFIG_NET_HOSTFWD
+        if (!hostfwd)
         {
-            fprintf(stderr, "NEMU_NET=slirp: slirp_new failed to initialise the IPv4 gateway\n");
+            hostfwd = CONFIG_NET_HOSTFWD;
+        }
+#endif
+
+        if (!net_slirp::init(receive_frame, allow_host_loopback, hostfwd))
+        {
             exit(EXIT_FAILURE);
         }
 

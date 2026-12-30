@@ -2,9 +2,11 @@
 #include <libslirp.h>
 #include <poll.h>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <list>
+#include <string_view>
 #include <vector>
 
 #define NEMU_PLATFORM_CONSTANTS_ONLY
@@ -187,10 +189,68 @@ int get_events(int index, void *opaque)
 
     return mask;
 }
+
+struct Forward
+{
+    bool udp;
+    uint16_t host;
+    uint16_t guest;
+};
+
+bool parse_port(std::string_view text, uint16_t &port)
+{
+    const auto end = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), end, port);
+    return result.ec == std::errc{} && result.ptr == end && port != 0;
+}
+
+bool parse_forwards(std::string_view rules, std::vector<Forward> &forwards)
+{
+    // Validate the whole list before opening any host sockets.
+    for (;;)
+    {
+        const auto comma = rules.find(',');
+        const auto rule = rules.substr(0, comma);
+        const auto protocol = rule.substr(0, 4);
+        const auto separator = rule.find(':', 4);
+        Forward entry = {protocol == "udp:", 0, 0};
+        if ((!entry.udp && protocol != "tcp:") || separator == std::string_view::npos ||
+            !parse_port(rule.substr(4, separator - 4), entry.host) || !parse_port(rule.substr(separator + 1), entry.guest))
+        {
+            std::fprintf(stderr, "Invalid NEMU_NET_HOSTFWD rule '%.*s', expected tcp:8080:80 or udp:5353:53 (ports 1-65535)\n",
+                         static_cast<int>(rule.size()), rule.data());
+            return false;
+        }
+
+        // Reusing a UDP socket address can succeed on some hosts.
+        for (const auto &existing : forwards)
+        {
+            if (existing.udp == entry.udp && existing.host == entry.host)
+            {
+                std::fprintf(stderr, "Duplicate NEMU_NET_HOSTFWD host port %s:%u\n", entry.udp ? "udp" : "tcp", entry.host);
+                return false;
+            }
+        }
+
+        forwards.push_back(entry);
+        if (comma == std::string_view::npos)
+        {
+            return true;
+        }
+
+        rules.remove_prefix(comma + 1);
+    }
+}
 } // namespace
 
-bool init(Receive receive, bool allow_host_loopback)
+bool init(Receive receive, bool allow_host_loopback, const char *hostfwd)
 {
+    std::vector<Forward> forwards;
+    if (hostfwd && *hostfwd && !parse_forwards(hostfwd, forwards))
+    {
+        return false;
+    }
+
     auto &gw = gateway();
     gw.receive = receive;
 
@@ -225,7 +285,27 @@ bool init(Receive receive, bool allow_host_loopback)
     cfg.disable_host_loopback = !allow_host_loopback;
 
     gw.handle = slirp_new(&cfg, &cb, &gw);
-    return gw.handle != nullptr;
+    if (!gw.handle)
+    {
+        std::fprintf(stderr, "NEMU_NET=slirp: slirp_new failed to initialise the IPv4 gateway\n");
+        return false;
+    }
+
+    const in_addr loopback = {htonl(INADDR_LOOPBACK)};
+    for (const auto &entry : forwards)
+    {
+        if (slirp_add_hostfwd(gw.handle, entry.udp, loopback, entry.host, cfg.vdhcp_start, entry.guest) != 0)
+        {
+            std::fprintf(stderr, "NEMU_NET_HOSTFWD: cannot forward %s 127.0.0.1:%u to guest port %u, check port availability and permissions\n",
+                         entry.udp ? "udp" : "tcp", entry.host, entry.guest);
+            // The gateway owns all listeners, including any earlier rules.
+            slirp_cleanup(gw.handle);
+            gw.handle = nullptr;
+            return false;
+        }
+    }
+
+    return true;
 }
 
 void input(const uint8_t *frame, int length)

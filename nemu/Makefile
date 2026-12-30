@@ -13,6 +13,44 @@
 # See the Mulan PSL v2 for more details.
 #**************************************************************************************/
 
+uplink = python3 -I ../tools/nemu-uplink.py
+uplink_options = $${NEMU_BRIDGE:+--bridge="$$NEMU_BRIDGE"} $${NEMU_TAP:+--tap="$$NEMU_TAP"}
+
+# Host networking is independent of the guest build and its toolchain.
+network_goals := net-list net-status net-up net-down
+ifneq ($(filter $(network_goals),$(MAKECMDGOALS)),)
+ifneq ($(filter net-up net-down,$(MAKECMDGOALS)),)
+# Make treats the positional interface as a second goal. Only consume it
+# for this exact invocation, before any privileged recipe can run.
+ifeq ($(firstword $(MAKECMDGOALS)) $(words $(MAKECMDGOALS)),net-up 2)
+ifneq ($(strip $(IFACE) $(filter $(network_goals) run gdb clean app menuconfig,$(lastword $(MAKECMDGOALS)))),)
+$(error Usage: make net-up INTERFACE)
+endif
+override export IFACE := $(lastword $(MAKECMDGOALS))
+.PHONY: $(IFACE)
+$(IFACE): ; @:
+else ifneq ($(words $(MAKECMDGOALS)),1)
+$(error Run net-up INTERFACE or net-down separately)
+endif
+else ifneq ($(filter-out net-list net-status,$(MAKECMDGOALS)),)
+$(error Run network and build targets separately)
+endif
+
+.PHONY: $(network_goals)
+net-list:
+	@$(uplink) list
+
+net-status:
+	@$(uplink) status $(uplink_options)
+
+as_root = $(if $(filter 0,$(shell id -u)),,sudo)
+net-up:
+	@test -n "$$IFACE" || { echo 'Usage: make net-up INTERFACE' >&2; exit 2; }
+	@$(as_root) $(uplink) attach "$$IFACE" $(uplink_options)
+
+net-down:
+	@$(as_root) $(uplink) detach $${IFACE:+"$$IFACE"} $(uplink_options)
+else
 # Sanity check
 ifeq ($(wildcard $(NEMU_HOME)/src/nemu-main.c),)
   $(error NEMU_HOME=$(NEMU_HOME) is not a NEMU repo)
@@ -72,4 +110,5 @@ LINKAGE += $(ARCHIVES)
 else
 # Include rules to build NEMU
 include $(NEMU_HOME)/scripts/native.mk
+endif
 endif

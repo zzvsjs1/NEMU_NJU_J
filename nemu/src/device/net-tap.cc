@@ -58,6 +58,12 @@ bool interface_up(ifreq &request)
     if (result < 0)
     {
         std::fprintf(stderr, "NEMU_NET=tap: cannot inspect %s: %s\n", request.ifr_name, std::strerror(error));
+        if (error == ENODEV)
+        {
+            std::fprintf(stderr, "From the repository root, run 'make -C nemu net-list' to choose a dedicated Ethernet port, "
+                                 "then use 'make -C nemu net-up PORT' with the matching NEMU_TAP name.\n");
+        }
+
         return false;
     }
 

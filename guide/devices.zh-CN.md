@@ -235,7 +235,7 @@ Nanos-lite 的 lwIP 仍由内核构建参数 `NANOS_NET=1` 启用。
 启动时指定 `NEMU_NET=slirp` 会输出错误信息并退出。
 
 回环和 slirp 使用 MAC 地址 `02:00:00:00:02:0f`。slirp 的首次 DHCP 租约为 `10.0.2.15/24`，
-网关为 `10.0.2.2`，DNS 代理为 `10.0.2.3`。默认禁用宿主回环访问，不配置端口转发。
+网关为 `10.0.2.2`，DNS 代理为 `10.0.2.3`。默认禁用宿主回环访问和端口转发。
 仅在可信客户机需要通过 `10.0.2.2` 访问宿主机本地服务时设置
 `NEMU_NET_HOST_LOOPBACK=1`。该选项对整个 slirp 实例生效，也会开放测试端口以外的宿主回环服务。
 
@@ -244,6 +244,22 @@ Nanos-lite 的 lwIP 仍由内核构建参数 `NANOS_NET=1` 启用。
 网关和 TAP 模式可同时收发，接收队列按顺序保留最多 8 帧，队满后丢弃新到的帧。回环模式保留单帧行为。
 通过 `AM_NET_CONFIG` 确认设备存在后，读取 `AM_NET_MAC` 即可按以太网帧中的顺序取得六字节地址。
 只读寄存器偏移为 `0x14` 和 `0x18`，每个字的低字节在前。
+
+### 从宿主机访问 slirp 客户机服务
+
+选择 **User-mode IPv4 gateway (slirp)** 后，可将常用规则保存到 **Host port forwards**。
+也可在运行时用 `NEMU_NET_HOSTFWD` 替换整个列表，显式传入空值可临时关闭转发。
+每条规则写成 `协议:宿主端口:客户机端口`，多条用英文逗号分隔，不加空格。
+协议为小写 `tcp` 或 `udp`，端口为 1–65535 的十进制数。格式错误、同协议宿主端口重复或绑定失败会终止启动。
+
+```bash
+make -C nanos-lite run NANOS_NET=1 NEMU_NET=slirp NEMU_NET_HOSTFWD=tcp:8080:80,udp:5353:53
+```
+
+上例假设已准备好匹配的系统镜像，应用需自行监听对应端口。若客户机 HTTP 服务监听
+`0.0.0.0:80`，宿主机可运行 `curl http://127.0.0.1:8080/`。宿主只监听 IPv4 回环地址，
+目标为首个 DHCP 地址 `10.0.2.15`。无需开启反方向的 `NEMU_NET_HOST_LOOPBACK`。
+可用 `make -C nemu/tests/net test-hostfwd` 验证 TCP 和 UDP 转发。
 
 ### 通过 TAP 接入局域网
 
@@ -254,7 +270,37 @@ Nanos-lite 的 lwIP 仍由内核构建参数 `NANOS_NET=1` 启用。
 [WSL 2 的 NAT 网络](https://learn.microsoft.com/en-us/windows/wsl/networking)本身不提供这样的物理上行。
 请勿将承载当前管理连接的默认网卡直接移入网桥。
 
-已有网桥时跳过此步。若有一块**专用且闲置的有线网卡**，初始为关闭状态、无地址和路由、未受网络管理器接管，
+#### 专用网卡快捷配置
+
+在仓库根目录使用以下命令。需要 Linux、iproute2、Python 3 和 `/dev/net/tun`。
+先确认网卡专用、未被宿主网络管理器接管且未配置地址或路由。示例用 `eth1`，请按实际情况替换。
+
+```bash
+make -C nemu net-list
+make -C nemu net-up eth1
+make -C nemu net-status
+make -C nanos-lite run NANOS_NET=1 NEMU_NET=tap NEMU_TAP=nemu0
+make -C nemu net-down
+```
+
+[脚本](../tools/nemu-uplink.py)创建 `br-nemu` 和归当前用户所有的 `nemu0`，并将原本关闭的网卡接入网桥。
+可反复执行 `run`。退出 NEMU 后，`net-down` 通过网桥标记识别网卡和 TAP，删除专用网络并恢复网卡关闭状态。
+可用 `NEMU_BRIDGE` 和 `NEMU_TAP` 自定义名称。若存在多座受管网桥，需明确选择，如 `make -C nemu net-down NEMU_BRIDGE=br-nemu`。
+仍兼容 `net-up IFACE=eth1` 和 `net-down IFACE=eth1`。
+
+只用一次时，直接在 `run` 命令上指定网卡，无需另行执行 `net-up` 和 `net-down`。
+
+```bash
+make -C nanos-lite run NANOS_NET=1 NEMU_UPLINK=eth1
+```
+
+`NEMU_UPLINK` 自动选择 TAP，显式指定其他后端会报错。构建成功后，只有网络辅助进程使用 sudo，
+NEMU 仍以当前用户运行。退出或中断后，辅助进程会清理本次创建的网络。若此前已用 `net-up`
+建立匹配的网络，则直接复用并保留。异常断电或强制终止辅助进程后，可用 `net-status` 检查并用 `net-down` 清理。
+
+#### 使用现有网桥或手动配置
+
+已有网桥时跳过建桥步骤。若有一块**专用且闲置的有线网卡**，初始为关闭状态、无地址和路由、未受网络管理器接管，
 可将下例的 `enp3s0` 换成该端口名，临时建立一座网桥。宿主无需在网桥上申请 IP。
 
 ```bash
@@ -293,6 +339,7 @@ NEMU_NET=tap NEMU_TAP=nemu0 NEMU_NET_MAC=02:4e:45:4d:55:01 \
 ```bash
 make -C nemu/tests/net test-config test-tap
 bash tools/test-nemu-tap.sh
+bash tools/test-nemu-uplink.sh
 bash tools/check-net-tap.sh all
 ```
 

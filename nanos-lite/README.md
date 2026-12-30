@@ -200,7 +200,9 @@ pool of eight sockets. A full pool can prevent new connections.
 The [isolated TAP test](../navy-apps/tests/net-api/thread_server.cpp)
 exercises both directions. The standalone TAP package stays idle and
 opens no service. For inbound LAN connections use a bridged TAP and
-start your own server application. The slirp gateway has no port forwards.
+start your own server application. For host-only access with slirp,
+use [port forwarding](../guide/devices.md#accessing-a-slirp-guest-service-from-the-host),
+for example `NEMU_NET_HOSTFWD=tcp:8080:80` for a guest HTTP server on port 80.
 
 ### Socket ownership and thread cancellation
 

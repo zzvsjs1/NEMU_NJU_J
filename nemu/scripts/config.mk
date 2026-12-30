@@ -53,6 +53,11 @@ endif
 # Help text used by make help
 help:
 	@echo  '  menuconfig	  - Update current config utilising a menu based program'
+	@echo  '  net-list        - List dedicated Ethernet candidates for a bridged TAP'
+	@echo  '  net-up eth1     - Connect a spare Ethernet port to a new bridge and TAP'
+	@echo  '  net-status      - Show the bridge, TAP and uplink'
+	@echo  '  net-down        - Detect and remove the dedicated NEMU network'
+	@echo  '  run NEMU_UPLINK=eth1 - Use a dedicated port for this run and clean up on exit'
 	@echo  '  sdcard-image    - Create a new FAT32 SD image, optionally populated from SDCARD_SRC'
 	@echo  '  syncconfig	  - Regenerate generated config files from .config'
 	@echo  '  savedefconfig   - Save current config as configs/defconfig (minimal config)'
