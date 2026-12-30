@@ -8,6 +8,7 @@
 
 #if defined(__NAVY__) && !defined(__ISA_NATIVE__)
 #include "pthread/internal.h"
+#include <sched.h>
 #endif
 
 static pthread_t gui;
@@ -34,6 +35,92 @@ static uint32_t timeout_event(uint32_t interval, void *argument)
 }
 
 #if defined(__NAVY__) && !defined(__ISA_NATIVE__)
+enum
+{
+    WORKERS = 3,
+    UPDATES = 32
+};
+
+static unsigned workers_ready;
+static unsigned updates;
+
+static void update_counter(SDL_mutex *gate)
+{
+    for (unsigned i = 0; i < UPDATES; ++i)
+    {
+        assert(SDL_mutexP(gate) == 0 && SDL_mutexP(gate) == 0);
+        const unsigned before = updates;
+        assert(SDL_mutexV(gate) == 0);
+        sched_yield();
+        updates = before + 1;
+        assert(SDL_mutexV(gate) == 0);
+    }
+}
+
+static void *contend(void *argument)
+{
+    __atomic_fetch_add(&workers_ready, 1, __ATOMIC_RELEASE);
+    update_counter(argument);
+    return NULL;
+}
+
+static void *lock_independent_mutexes(void *argument)
+{
+    SDL_mutex **locks = argument;
+    assert(SDL_mutexV(locks[0]) == -1);
+
+    /* Every other lock must be usable while the main thread owns the
+     * first one. Sharing a backing lock would deadlock here. */
+    for (size_t i = 1; i <= NAVY_SYNC_LIMIT; ++i)
+        assert(SDL_mutexP(locks[i]) == 0);
+
+    for (size_t i = 1; i <= NAVY_SYNC_LIMIT; ++i)
+        assert(SDL_mutexV(locks[i]) == 0);
+
+    return contend(locks[0]);
+}
+
+static void test_independent_mutexes(void)
+{
+    /* As in ONScripter, create the locks before SDL_Init. Keep a recursive
+     * acquisition across the transition to the first worker thread. */
+    static SDL_mutex *locks[NAVY_SYNC_LIMIT + 1];
+    for (size_t i = 0; i <= NAVY_SYNC_LIMIT; ++i)
+    {
+        locks[i] = SDL_CreateMutex();
+        assert(locks[i]);
+    }
+
+    assert(SDL_mutexV(locks[0]) == -1);
+    assert(SDL_mutexP(locks[0]) == 0 && SDL_mutexP(locks[0]) == 0);
+
+    pthread_t workers[WORKERS];
+    assert(pthread_create(&workers[0], NULL, lock_independent_mutexes, locks) == 0);
+
+    for (size_t i = 1; i < WORKERS; ++i)
+        assert(pthread_create(&workers[i], NULL, contend, locks[0]) == 0);
+
+    while (__atomic_load_n(&workers_ready, __ATOMIC_ACQUIRE) != WORKERS)
+        sched_yield();
+
+    assert(SDL_mutexV(locks[0]) == 0);
+    SDL_DestroyMutex(locks[0]);
+    assert(strstr(SDL_GetError(), "in use"));
+    assert(SDL_mutexV(locks[0]) == 0);
+    update_counter(locks[0]);
+
+    for (size_t i = 0; i < WORKERS; ++i)
+        assert(pthread_join(workers[i], NULL) == 0);
+
+    assert(updates == (WORKERS + 1) * UPDATES);
+
+    SDL_SetError("idle");
+    for (size_t i = 0; i <= NAVY_SYNC_LIMIT; ++i)
+        SDL_DestroyMutex(locks[i]);
+
+    assert(!strcmp(SDL_GetError(), "idle"));
+}
+
 static void pressure_callback(void *data, uint8_t *stream, int length)
 {
     memset(stream, 0, length);
@@ -48,32 +135,30 @@ static void pressure_callback(void *data, uint8_t *stream, int length)
 
 static void test_mutex_exhaustion(void)
 {
-    /* ONScripter creates over 1,280 recursive SDL locks before SDL_Init.
+    /* Fill the pthread table independently of SDL's public mutexes.
      * Keep the first held while the table grows to its Navy limit. */
-    static SDL_mutex *occupied[NAVY_SYNC_LIMIT];
-    size_t count = 0;
-    occupied[count++] = SDL_CreateMutex();
-    assert(SDL_mutexP(occupied[0]) == 0);
+    static pthread_mutex_t occupied[NAVY_SYNC_LIMIT];
+    assert(pthread_mutex_init(&occupied[0], NULL) == 0);
+    assert(pthread_mutex_lock(&occupied[0]) == 0);
 
-    while (count < NAVY_SYNC_LIMIT)
-    {
-        occupied[count] = SDL_CreateMutex();
-        assert(occupied[count]);
-        ++count;
-    }
+    for (size_t i = 1; i < NAVY_SYNC_LIMIT; ++i)
+        assert(pthread_mutex_init(&occupied[i], NULL) == 0);
 
     pthread_mutex_t spare;
     assert(pthread_mutex_init(&spare, NULL) == EAGAIN);
-    assert(SDL_mutexP(occupied[0]) == 0 && SDL_mutexV(occupied[0]) == 0 && SDL_mutexV(occupied[0]) == 0);
+    assert(pthread_mutex_unlock(&occupied[0]) == 0);
+    test_independent_mutexes();
+
     const uint32_t flags = SDL_INIT_AUDIO | SDL_INIT_VIDEO | SDL_INIT_TIMER;
     assert(SDL_Init(flags) == -1 && strstr(SDL_GetError(), "mutex"));
 
     /* With one slot, the second allocation fails. The first must be
      * returned to the pool and a subsequent SDL_Init must be retryable. */
-    SDL_DestroyMutex(occupied[--count]);
+    size_t count = NAVY_SYNC_LIMIT;
+    assert(pthread_mutex_destroy(&occupied[--count]) == 0);
     assert(SDL_Init(flags) == -1 && strstr(SDL_GetError(), "mutex"));
     assert(pthread_mutex_init(&spare, NULL) == 0 && pthread_mutex_destroy(&spare) == 0);
-    SDL_DestroyMutex(occupied[--count]);
+    assert(pthread_mutex_destroy(&occupied[--count]) == 0);
     assert(SDL_Init(flags) == 0 && pthread_mutex_init(&spare, NULL) == EAGAIN);
 
     /* The per-open condition requires one more slot. Once open, neither
@@ -81,7 +166,7 @@ static void test_mutex_exhaustion(void)
     int sent = 0;
     SDL_AudioSpec spec = {.freq = 16000, .format = AUDIO_S16SYS, .channels = 1, .samples = 128, .callback = pressure_callback, .userdata = &sent};
     assert(SDL_OpenAudio(&spec, NULL) == -1 && strstr(SDL_GetError(), "condition"));
-    SDL_DestroyMutex(occupied[--count]);
+    assert(pthread_mutex_destroy(&occupied[--count]) == 0);
     assert(SDL_OpenAudio(&spec, NULL) == 0 && pthread_mutex_init(&spare, NULL) == EAGAIN);
     SDL_TimerID timeout = SDL_AddTimer(10000, timeout_event, NULL);
     assert(timeout != NULL);
@@ -95,8 +180,8 @@ static void test_mutex_exhaustion(void)
     assert(sent && pthread_mutex_init(&spare, NULL) == 0 && pthread_mutex_destroy(&spare) == 0);
     SDL_Quit();
 
-    while (count)
-        SDL_DestroyMutex(occupied[--count]);
+    for (size_t i = 0; i < count; ++i)
+        assert(pthread_mutex_destroy(&occupied[i]) == 0);
 }
 #endif
 

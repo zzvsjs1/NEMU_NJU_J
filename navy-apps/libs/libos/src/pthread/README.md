@@ -128,16 +128,20 @@ headers do not expose robust mutexes.
 
 The [kernel ABI limits](../nanos_thread_limits.h) set a 16 KiB minimum stack,
 a 64 KiB default stack, a one-page default guard and 64 threads system-wide.
-Libos permits 128 keys, four destructor passes, 32 atfork handlers and 4,096
-simultaneous synchronisation objects per process. The table grows on demand
-in chunks of 128. A program using no such objects allocates no chunks.
-Wait queues retain their addresses as the table grows. Each process keeps
-its chunks for reuse until exit or exec. Static mutexes and reader/writer
-locks release their backing slot when idle. Explicitly initialised objects
-retain theirs until destruction. miniSDL reserves two such
-mutexes after initialisation and one condition variable while audio is
-open. Resource exhaustion is reported to callers. Leave one thread slot
-free for `execve` to stage its replacement image.
+Libos permits 128 keys, four destructor passes and 32 atfork handlers.
+Leave one thread slot free for `execve` to stage its replacement image.
+
+Each process has a [synchronisation table](sync.c) that maps Newlib's
+32-bit pthread handles to object state and wait queues. Mutexes, condition
+variables, reader/writer locks and barriers share a limit of 4,096 slots.
+The table allocates chunks of 128 slots on demand so existing wait queues
+keep their addresses. The process retains the chunks until exit or exec.
+Static mutexes and reader/writer locks release their slots when idle.
+Explicitly initialised objects retain theirs until destruction.
+
+The first use of the miniSDL event queue or audio subsystem reserves two
+internal pthread mutexes. Each audio open also needs a condition variable
+until close. Calling `SDL_CreateMutex` alone allocates no table slots.
 
 After a multithreaded fork, avoid inherited library and application locks in
 the child and use async-signal-safe operations until exec. Atfork callbacks
@@ -153,16 +157,40 @@ the minimum to 1,289. Even an empty slot calls
 [`SDL_CreateMutex`](../../../libminiSDL/src/general.c) to create its own
 recursive mutex.
 
-Each constructor resets its image, briefly locking and unlocking that
-object before construction proceeds to the next slot. Unlocking leaves
-the explicitly initialised mutex alive. A 1,024-slot table would therefore
-run out in a single process, even with only one thread. The object count
-alone tells us nothing about contention or peak simultaneous ownership.
+Each constructor briefly locks its own image during reset. All 1,289
+mutexes remain alive after construction. On Navy each SDL mutex embeds a
+[NavyMutex](../../include/navy/mutex.h) in its own allocation. It uses the
+same recursive [NavyLock](lock.c) as Newlib and consumes no pthread table
+slot. Native builds use the host's recursive pthread mutex.
+
+The 16-byte Navy mutex holds a 12-byte lock and a count of users. Each
+thread counts once across all recursive levels, from before waiting until
+its last unlock finishes waking a sleeper. This lets `SDL_DestroyMutex`
+detect a busy mutex even between release and the next acquisition.
+Callers must prevent new operations before freeing a mutex. Contending
+threads sleep on the lock's own address without a FIFO handoff guarantee.
+
+We booted ONScripter (`80e7c1c`) in NEMU and sampled Newlib's
+`mallinfo().uordblks` on entry to `main`, after the constructors and
+before loading a script. The same link-time probe counted 1,289 live SDL
+mutexes and at most one held at a time on each target. The earlier miniSDL
+implementation (`a349cf9`) allocated 11 pthread table chunks during
+construction. The embedded locks needed none. The figures cover the
+entire allocated heap at that point.
+
+| Target | Heap before (bytes) | Heap after (bytes) | Saving (bytes) |
+| --- | ---: | ---: | ---: |
+| RV32 and RV32E+A | 383,556 | 348,724 | 34,832 |
+| RV64 | 476,688 | 420,192 | 56,496 |
 
 The [miniSDL capacity test](../../../../tests/miniSDL-thread-test/main.c)
-deliberately fills the table while holding the first mutex. It checks
-recursive locking across growth and recovery after allocation failure.
-The 4,096-slot limit is a test boundary, independent of the game's usage.
+fills the pthread table, then holds 4,097 independent SDL locks at once.
+It covers recursion across the first thread creation, competing waiters,
+invalid unlocks and busy destruction. It also checks that failed event and
+audio initialisation can be retried as pthread slots become available.
+Run `bash tools/check-nanos-threads.sh all` from the repository root to
+exercise these cases on all three RISC-V targets. The suite runs without
+ONScripter or game data.
 
 ## RV64 Newlib 4.6.0 comparison
 

@@ -2,15 +2,11 @@
 #include <errno.h>
 #include <machine/endian.h>
 #include <string.h>
+#include <sys/cdefs.h>
 
 uint16_t htons(uint16_t host)
 {
     return __htons(host);
-}
-
-uint16_t ntohs(uint16_t network)
-{
-    return __ntohs(network);
 }
 
 uint32_t htonl(uint32_t host)
@@ -18,10 +14,9 @@ uint32_t htonl(uint32_t host)
     return __htonl(host);
 }
 
-uint32_t ntohl(uint32_t network)
-{
-    return __ntohl(network);
-}
+/* Newlib uses the same byte swap or identity in both directions. */
+__strong_reference(htons, ntohs);
+__strong_reference(htonl, ntohl);
 
 int inet_pton(int family, const char *text, void *address)
 {

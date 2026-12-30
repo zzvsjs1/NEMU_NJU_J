@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <navy/mutex.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -13,15 +14,6 @@
 /* Only libos allocates these handles. Changing the table size must not
  * change the kernel ABI or require a new Newlib and libstdc++ sysroot. */
 #define NAVY_SYNC_LIMIT 4096
-
-/* The only lock needed before malloc and Newlib are ready. State 0 is free,
- * 1 means held and 2 means that another caller may be sleeping on the word. */
-typedef struct
-{
-    uint32_t state;
-    pthread_t owner;
-    unsigned depth;
-} NavyLock;
 
 extern NavyLock navy_runtime_lock;
 

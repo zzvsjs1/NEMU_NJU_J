@@ -172,17 +172,7 @@ int fdclosedir(DIR *directory)
 
 void rewinddir(DIR *directory)
 {
-    if (directory == NULL)
-    {
-        errno = EBADF;
-        return;
-    }
-
-    /* The kernel supports directory seek-to-zero, resetting its iterator. */
-    if (lseek(directory->fd, 0, SEEK_SET) >= 0)
-    {
-        memset(&directory->entry, 0, sizeof(directory->entry));
-    }
+    seekdir(directory, 0);
 }
 
 long telldir(DIR *directory)

@@ -9,6 +9,10 @@
 #include <sched.h>
 #include <stdbool.h>
 
+#ifdef __NAVY_PTHREAD__
+#include <navy/mutex.h>
+#endif
+
 static _Thread_local char sdl_error_message[256] = "No SDL error recorded";
 
 pthread_mutex_t SDL_QueueMutex;
@@ -138,7 +142,11 @@ int SDL_SetError(const char *fmt, ...)
 
 struct SDL_mutex
 {
+#ifdef __NAVY_PTHREAD__
+    NavyMutex handle;
+#else
     pthread_mutex_t handle;
+#endif
 };
 
 SDL_mutex *SDL_CreateMutex(void)
@@ -150,6 +158,9 @@ SDL_mutex *SDL_CreateMutex(void)
         return NULL;
     }
 
+    /* Zero-initialisation suffices on Navy. The host needs an explicit
+     * recursive mutex attribute to provide the same SDL semantics. */
+#ifndef __NAVY_PTHREAD__
     pthread_mutexattr_t attributes;
     int error = pthread_mutexattr_init(&attributes);
 
@@ -168,6 +179,7 @@ SDL_mutex *SDL_CreateMutex(void)
         free(mutex);
         return NULL;
     }
+#endif
 
     return mutex;
 }
@@ -177,7 +189,13 @@ void SDL_DestroyMutex(SDL_mutex *mutex)
     if (!mutex)
         return;
 
-    if (pthread_mutex_destroy(&mutex->handle) != 0)
+#ifdef __NAVY_PTHREAD__
+    int error = navy_mutex_destroy(&mutex->handle);
+#else
+    int error = pthread_mutex_destroy(&mutex->handle);
+#endif
+
+    if (error)
     {
         SDL_SetError("SDL_DestroyMutex: mutex is still in use");
         return;
@@ -191,9 +209,14 @@ int SDL_mutexP(SDL_mutex *mutex)
     if (!mutex)
         return SDL_SetError("SDL_LockMutex: null mutex");
 
+#ifdef __NAVY_PTHREAD__
+    int error = navy_mutex_lock(&mutex->handle);
+#else
     int error = pthread_mutex_lock(&mutex->handle);
+#endif
+
     if (error)
-        return SDL_SetError("SDL_LockMutex: pthread error %d", error);
+        return SDL_SetError("SDL_LockMutex: error %d", error);
 
     return 0;
 }
@@ -203,9 +226,14 @@ int SDL_mutexV(SDL_mutex *mutex)
     if (!mutex)
         return SDL_SetError("SDL_UnlockMutex: null mutex");
 
+#ifdef __NAVY_PTHREAD__
+    int error = navy_mutex_unlock(&mutex->handle);
+#else
     int error = pthread_mutex_unlock(&mutex->handle);
+#endif
+
     if (error)
-        return SDL_SetError("SDL_UnlockMutex: pthread error %d", error);
+        return SDL_SetError("SDL_UnlockMutex: error %d", error);
 
     return 0;
 }

@@ -43,7 +43,9 @@ int SDL_SetError(const char *fmt, ...);
 int SDL_ShowCursor(int toggle);
 void SDL_WM_SetCaption(const char *title, const char *icon);
 
-/* SDL mutexes are recursive. Keep the platform's pthread types private. */
+/* Each mutex is recursive and can be created before SDL_Init. Match every
+ * successful lock with an unlock on the same thread. Before destruction,
+ * release all levels and ensure no other thread can still use the mutex. */
 typedef struct SDL_mutex SDL_mutex;
 SDL_mutex *SDL_CreateMutex(void);
 void SDL_DestroyMutex(SDL_mutex *mutex);

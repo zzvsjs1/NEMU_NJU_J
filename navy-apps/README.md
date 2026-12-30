@@ -37,6 +37,11 @@ use the same C libraries. On RV64, `cxx` and `cxx-pthread` select the same
 [Nanos-lite scheduler](../nanos-lite/THREADS.md). The x86 and MIPS32 guest
 ports are future work.
 
+On Nanos, `SDL_CreateMutex()` works before `SDL_Init()`. Each allocation
+holds an [independent recursive lock](libs/libos/src/pthread/README.md#why-onscripter-creates-over-1280-mutexes)
+and uses no pthread table slot. Before calling `SDL_DestroyMutex()`, release
+every recursive level and make sure no other thread can use the mutex.
+
 ## File system image
 
 `nanos-lite` uses `NANOS_INIT` to select what to install and launch. Follow the
@@ -108,6 +113,10 @@ RV32、RV32E+A 和 RV64 的 Nanos 程序默认使用[线程运行库](libs/libos
 程序启动时只有主线程。`NAVY_RUNTIME=legacy` 和 `pthread` 共用一套 C 库，
 RV64 的 `cxx` 和 `cxx-pthread` 共用一套 [C++ 运行库](runtime/cxx/README.md)。
 这些配置共用 [Nanos-lite 调度器](../nanos-lite/THREADS.md)。x86 和 MIPS32 客户机支持留待后续实现。
+
+在 Nanos 上，应用可以在 `SDL_Init()` 之前调用 `SDL_CreateMutex()`。
+每个对象内含一把[独立的递归锁](libs/libos/src/pthread/README.md#why-onscripter-creates-over-1280-mutexes)，
+不占用 pthread 同步对象表的槽位。调用 `SDL_DestroyMutex()` 前，需逐次解锁至完全释放，并确保其他线程不再使用该锁。
 
 ### 文件系统镜像
 

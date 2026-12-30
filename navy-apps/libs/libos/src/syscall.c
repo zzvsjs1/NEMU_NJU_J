@@ -302,23 +302,13 @@ time_t _time(time_t *t)
 
 int clock_gettime(clockid_t clock_id, struct timespec *tp)
 {
-    int ret;
-
     if (tp == NULL)
     {
         errno = EFAULT;
         return -1;
     }
 
-    ret = _syscall_(SYS_clock_gettime, (intptr_t)clock_id, (intptr_t)tp, NAVY_CLOCK_LAYOUT);
-
-    if (ret < 0)
-    {
-        errno = -ret;
-        return -1;
-    }
-
-    return ret;
+    return syscall_result(_syscall_(SYS_clock_gettime, (intptr_t)clock_id, (intptr_t)tp, NAVY_CLOCK_LAYOUT));
 }
 
 int clock_getres(clockid_t clock_id, struct timespec *res)
@@ -355,13 +345,11 @@ int _execve(const char *fname, char *const argv[], char *const envp[])
     return 0; // execve success should not return
 }
 
-/*
- * Fill POSIX metadata for an open descriptor.
- */
-int _fstat(int fd, struct stat *buf)
+/* Both queries use the same fixed Nanos record. Only libos needs to know
+ * the current Newlib struct stat layout. */
+static int query_stat(int operation, intptr_t target, struct stat *buf, int fallback_errno)
 {
     NanosStat nanos;
-    int ret;
 
     if (buf == NULL)
     {
@@ -369,51 +357,23 @@ int _fstat(int fd, struct stat *buf)
         return -1;
     }
 
-    /*
-     * Pass a NanosStat scratch object to the kernel instead of the caller's
-     * struct stat.  This is the key libc/kernel split: Nanos-lite fills only the
-     * stable syscall ABI, and this wrapper adapts it to newlib after the trap
-     * returns.
-     */
-    ret = syscall_ret_errno(_syscall_(SYS_fstat, (intptr_t)fd, (intptr_t)&nanos, 0), EBADF);
-
-    if (ret < 0)
+    if (syscall_ret_errno(_syscall_(operation, target, (intptr_t)&nanos, 0), fallback_errno) < 0)
     {
-        return ret;
+        return -1;
     }
 
     nanos_stat_to_newlib(buf, &nanos);
     return 0;
 }
 
-/*
- * Fill POSIX metadata for a pathname.
- */
+int _fstat(int fd, struct stat *buf)
+{
+    return query_stat(SYS_fstat, fd, buf, EBADF);
+}
+
 int _stat(const char *fname, struct stat *buf)
 {
-    NanosStat nanos;
-    int ret;
-
-    if (buf == NULL)
-    {
-        errno = EFAULT;
-        return -1;
-    }
-
-    /*
-     * Keep pathname lookup in the kernel, but keep newlib's struct stat layout
-     * in user space.  If newlib changes field sizes later, this translation
-     * layer is the only place that should need to change.
-     */
-    ret = syscall_ret_errno(_syscall_(SYS_stat, (intptr_t)fname, (intptr_t)&nanos, 0), ENOENT);
-
-    if (ret < 0)
-    {
-        return ret;
-    }
-
-    nanos_stat_to_newlib(buf, &nanos);
-    return 0;
+    return query_stat(SYS_stat, (intptr_t)fname, buf, ENOENT);
 }
 
 /*
@@ -561,14 +521,14 @@ clock_t _times(struct tms *buf)
     return (clock_t)elapsed;
 }
 
-int pipe(int pipefd[2])
-{
-    return syscall_result(_syscall_(SYS_pipe2, (intptr_t)pipefd, 0, 0));
-}
-
 int pipe2(int pipefd[2], int flags)
 {
     return syscall_result(_syscall_(SYS_pipe2, (intptr_t)pipefd, flags, 0));
+}
+
+int pipe(int pipefd[2])
+{
+    return pipe2(pipefd, 0);
 }
 
 int dup(int oldfd)

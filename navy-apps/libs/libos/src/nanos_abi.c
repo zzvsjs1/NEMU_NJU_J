@@ -8,23 +8,6 @@
 _Static_assert(sizeof(((struct dirent *)0)->d_name) >= NANOS_NAME_MAX + 1, "dirent must hold a complete Nanos name");
 
 /*
- * Return a bounded string length.  Some freestanding/newlib configurations do
- * not provide strnlen(), so libos keeps this tiny helper local to the ABI
- * translation layer.
- */
-static size_t bounded_strlen(const char *text, size_t max_len)
-{
-    size_t len = 0;
-
-    while (len < max_len && text[len] != '\0')
-    {
-        len++;
-    }
-
-    return len;
-}
-
-/*
  * Align each packed entry for the next struct dirent. This is a user-space
  * packing rule, independent of the kernel's fixed-size directory records.
  */
@@ -70,13 +53,14 @@ int nanos_dirents_to_newlib(void *dst, int dst_len, const NanosDirent *src, int 
     for (size_t i = 0; i < source_count; i++)
     {
         const NanosDirent *nanos = &src[i];
-        const size_t name_len = bounded_strlen(nanos->name, NANOS_NAME_MAX + 1u);
+        const char *end = memchr(nanos->name, '\0', sizeof(nanos->name));
 
-        if (name_len > NANOS_NAME_MAX)
+        if (end == NULL)
         {
             return used != 0 ? (int)used : -1;
         }
 
+        const size_t name_len = (size_t)(end - nanos->name);
         const size_t raw_len = offsetof(struct dirent, d_name) + name_len + 1u;
         const size_t record_len = align_newlib_dirent_len(raw_len);
 

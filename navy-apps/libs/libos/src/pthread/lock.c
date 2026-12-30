@@ -37,19 +37,12 @@ void navy_wake_word(void *address, int count)
 
 static int acquire_shared_lock(NavyLock *lock, bool wait)
 {
-    pthread_t self = pthread_self();
-    if (__atomic_load_n(&lock->owner, __ATOMIC_RELAXED) == self)
-    {
-        ++lock->depth;
-        return 1;
-    }
-
     uint32_t expected = 0;
     if (!__atomic_compare_exchange_n(&lock->state, &expected, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
     {
         if (!wait)
         {
-            return 0;
+            return EBUSY;
         }
 
         /* The slow path keeps the contended state on acquisition. Otherwise
@@ -59,39 +52,78 @@ static int acquire_shared_lock(NavyLock *lock, bool wait)
             int error = navy_wait_word(&lock->state, 2, 0, false);
             if (error && error != EAGAIN && error != EINTR)
             {
-                abort();
+                return error;
             }
+        }
+    }
+
+    return 0;
+}
+
+static int acquire_lock(NavyLock *lock, bool wait, unsigned *users)
+{
+    bool shared = __atomic_load_n(&locks_shared, __ATOMIC_RELAXED);
+    pthread_t self = shared ? pthread_self() : NANOS_INITIAL_TID;
+
+    if (__atomic_load_n(&lock->owner, __ATOMIC_RELAXED) == self)
+    {
+        if (lock->depth == UINT_MAX)
+        {
+            return EAGAIN;
+        }
+
+        ++lock->depth;
+        return 0;
+    }
+
+    if (shared)
+    {
+        /* An application mutex may be destroyed when idle. Count each
+         * thread once from before it waits until its final wake returns.
+         * State alone can be zero between release and a sleeper running. */
+        if (users)
+        {
+            __atomic_fetch_add(users, 1, __ATOMIC_RELAXED);
+        }
+
+        int error = acquire_shared_lock(lock, wait);
+        if (error)
+        {
+            if (users)
+            {
+                __atomic_fetch_sub(users, 1, __ATOMIC_RELEASE);
+            }
+
+            return error;
+        }
+    }
+    else
+    {
+        /* Record full ownership without an atomic exchange so a lock
+         * can span the first pthread_create. */
+        lock->state = 1;
+        if (users)
+        {
+            *users = 1;
         }
     }
 
     __atomic_store_n(&lock->owner, self, __ATOMIC_RELAXED);
     lock->depth = 1;
-    return 1;
-}
-
-static int acquire_lock(NavyLock *lock, bool wait)
-{
-    if (__atomic_load_n(&locks_shared, __ATOMIC_RELAXED))
-    {
-        return acquire_shared_lock(lock, wait);
-    }
-
-    /* Only the initial thread can get here. Record full ownership without
-     * an atomic exchange so flockfile can span the first pthread_create. */
-    lock->state = 1;
-    lock->owner = NANOS_INITIAL_TID;
-    ++lock->depth;
-    return 1;
+    return 0;
 }
 
 int navy_try_lock(NavyLock *lock)
 {
-    return acquire_lock(lock, false);
+    return acquire_lock(lock, false, NULL) == 0;
 }
 
 void navy_lock(NavyLock *lock)
 {
-    acquire_lock(lock, true);
+    if (acquire_lock(lock, true, NULL))
+    {
+        abort();
+    }
 }
 
 void navy_unlock(NavyLock *lock)
@@ -110,6 +142,45 @@ void navy_unlock(NavyLock *lock)
     {
         navy_wake_word(&lock->state, 1);
     }
+}
+
+int navy_mutex_lock(NavyMutex *mutex)
+{
+    return acquire_lock(&mutex->lock, true, &mutex->users);
+}
+
+int navy_mutex_unlock(NavyMutex *mutex)
+{
+    NavyLock *lock = &mutex->lock;
+    bool shared = __atomic_load_n(&locks_shared, __ATOMIC_RELAXED);
+    pthread_t self = shared ? pthread_self() : NANOS_INITIAL_TID;
+
+    if (__atomic_load_n(&lock->owner, __ATOMIC_RELAXED) != self)
+    {
+        return EPERM;
+    }
+
+    bool last = lock->depth == 1;
+    navy_unlock(lock);
+
+    if (last)
+    {
+        if (shared)
+        {
+            __atomic_fetch_sub(&mutex->users, 1, __ATOMIC_RELEASE);
+        }
+        else
+        {
+            mutex->users = 0;
+        }
+    }
+
+    return 0;
+}
+
+int navy_mutex_destroy(NavyMutex *mutex)
+{
+    return __atomic_load_n(&mutex->users, __ATOMIC_ACQUIRE) ? EBUSY : 0;
 }
 
 /* Spin locks fit directly in Newlib's 32-bit word. A positive TID owns the

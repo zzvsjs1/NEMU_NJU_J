@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 
 #include <assert.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -13,6 +14,7 @@
 #include <sys/framebuffer.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/times.h>
 #include <sys/wait.h>
@@ -389,6 +391,29 @@ static void check_page_reclamation(void)
     assert(pthread_attr_destroy(&attr) == 0);
 }
 
+static void check_directory(void)
+{
+    DIR *directory = opendir("/bin");
+    assert(directory);
+
+    struct stat path, descriptor;
+    assert(stat("/bin", &path) == 0 && fstat(dirfd(directory), &descriptor) == 0);
+    assert(S_ISDIR(path.st_mode) && path.st_mode == descriptor.st_mode && path.st_ino == descriptor.st_ino);
+    assert(stat("/bin/no-such-entry", &path) == -1 && errno == ENOENT);
+    assert(fstat(-1, &descriptor) == -1 && errno == EBADF);
+
+    /* A rewind must reset both the kernel iterator and the saved cookie. */
+    const struct dirent *entry = readdir(directory);
+    assert(entry && entry->d_off > 0);
+    struct dirent first = *entry;
+
+    rewinddir(directory);
+    assert(telldir(directory) == 0);
+    entry = readdir(directory);
+    assert(entry && entry->d_off == first.d_off && !strcmp(entry->d_name, first.d_name));
+    assert(closedir(directory) == 0);
+}
+
 static void check_file_offsets(void)
 {
     /* A second descriptor must see both the bytes written to the test disk
@@ -574,6 +599,7 @@ int main(int argc, char **argv)
     check_reuse();
     check_unmapped_buffer();
     check_output_bounds();
+    check_directory();
     check_file_offsets();
     check_page_reclamation();
     check_idle();

@@ -188,11 +188,15 @@ games image. The kernel captures and restores the display on a focus change.
 A background game updates its own backing store. NWM keeps the physical
 display and routes input to its clients. In a miniSDL program,
 keep video operations on the GUI thread. Workers can post events, and audio
-callbacks run independently of drawing. On first use miniSDL reserves two
-process-lifetime mutexes. Failed reservation releases any partial allocation
-and a later call can retry. The audio condition variable is per open.
+callbacks run independently of drawing. The first use of either the event
+queue or audio reserves both internal pthread mutexes for the lifetime
+of the process. If reservation fails, miniSDL releases any partial
+allocation and a later call can retry. Each audio open also needs one
+condition variable until the device closes.
 
-Games can allocate their own mutexes before calling `SDL_Init`.
+Games can allocate their own mutexes before calling `SDL_Init`. Each
+`SDL_CreateMutex` allocation contains an independent recursive Navy lock
+and consumes no slot in the process's pthread synchronisation table.
 [ONScripter creates over 1,280](../navy-apps/libs/libos/src/pthread/README.md#why-onscripter-creates-over-1280-mutexes)
 because each animation slot owns one, including empty slots. During
 construction it locks and unlocks each slot in turn.
@@ -312,6 +316,10 @@ build directories, disk images and logs. They check the selected engine, the
 guest markers and the final trap. The atomic runner also checks host and
 guest disassembly. The thread runner checks the TLS program header and
 the local-exec relocations emitted for each target's C test object.
+Its [miniSDL test](../navy-apps/tests/miniSDL-thread-test/main.c) fills
+the pthread table before exercising independent SDL locks. Its
+[wait test](../navy-apps/tests/wait-test/main.c) checks directory rewinds
+and compares metadata obtained by pathname and file descriptor.
 It also boots a single-process program with no pthread calls and
 checks that the scheduler reports exactly one application thread. This
 workload must issue no atomics. The other workloads must use host atomics.

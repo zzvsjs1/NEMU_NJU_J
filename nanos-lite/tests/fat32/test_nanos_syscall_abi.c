@@ -113,9 +113,26 @@ static int test_dirent_translation_packs_newlib_dirents(void)
     return 0;
 }
 
+static int test_dirent_name_bounds(void)
+{
+    NanosDirent source[2] = {0};
+    struct dirent output[2];
+
+    /* Only the first record has a terminator in the last allowed byte. */
+    memset(source[0].name, 'a', NANOS_NAME_MAX);
+    memset(source[1].name, 'b', sizeof(source[1].name));
+    memset(output, 0xa5, sizeof(output));
+
+    const int written = nanos_dirents_to_newlib(output, sizeof(output), source, sizeof(source));
+    CHECK(written > 0 && written == output[0].d_reclen);
+    CHECK(memcmp(output[0].d_name, source[0].name, sizeof(source[0].name)) == 0);
+    CHECK(nanos_dirents_to_newlib(output, sizeof(output), &source[1], sizeof(source[1])) == -1);
+    return 0;
+}
+
 int main(void)
 {
-    if (test_stat_translation_fills_newlib_stat() != 0 || test_dirent_translation_packs_newlib_dirents() != 0)
+    if (test_stat_translation_fills_newlib_stat() != 0 || test_dirent_translation_packs_newlib_dirents() != 0 || test_dirent_name_bounds() != 0)
     {
         return 1;
     }
