@@ -146,13 +146,19 @@ static void test_identity(void)
 
     char c;
     CHECK(read(pipefd[0], &c, 1) == 1 && c == 'w');
-    CHECK(close(pipefd[0]) == 0 && close(pipefd[1]) == 0);
 
+    /* A successful _r call preserves both error values. On failure only
+     * the explicitly supplied record should receive the syscall error. */
     struct _reent other;
     _REENT_INIT_PTR(&other);
+    CHECK(write(pipefd[1], "r", 1) == 1);
+    _REENT_ERRNO(&other) = EBUSY;
     errno = EACCES;
-    CHECK(_read_r(&other, -1, &c, 1) == -1 && other._errno == EBADF);
+    CHECK(_read_r(&other, pipefd[0], &c, 1) == 1 && c == 'r');
+    CHECK(_REENT_ERRNO(&other) == EBUSY && errno == EACCES);
+    CHECK(_read_r(&other, -1, &c, 1) == -1 && _REENT_ERRNO(&other) == EBADF);
     CHECK(errno == EACCES);
+    CHECK(close(pipefd[0]) == 0 && close(pipefd[1]) == 0);
     puts("THREAD-TEST preemption TLS keys errno PASS");
 }
 

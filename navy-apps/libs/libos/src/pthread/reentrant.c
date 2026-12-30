@@ -20,15 +20,15 @@ int _fcntl(int fd, int command, int argument);
     do \
     { \
         struct _reent *current = _REENT; \
-        int saved_errno = current->_errno; \
+        int saved_errno = _REENT_ERRNO(current); \
         __typeof__(call) result = (call); \
         if (current != context) \
         { \
             if (result == (failure)) \
             { \
-                context->_errno = current->_errno; \
+                _REENT_ERRNO(context) = _REENT_ERRNO(current); \
             } \
-            current->_errno = saved_errno; \
+            _REENT_ERRNO(current) = saved_errno; \
         } \
         return result; \
     } while (0)

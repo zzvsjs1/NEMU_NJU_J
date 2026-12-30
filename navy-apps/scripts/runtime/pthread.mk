@@ -38,8 +38,8 @@ endif
 endif
 
 ifneq ($(MAKECMDGOALS),archive)
-# Libos owns the stream walk so failures reach the calling thread's errno.
-LDFLAGS += --wrap=fflush --wrap=__sfp --wrap=_fwalk_sglue --wrap=__sinit
+# Libos guards first use, stream allocation and walks of the shared FILE table.
+LDFLAGS += --wrap=__sfp --wrap=_fwalk_sglue --wrap=__sinit
 # Resolve OS adapters before Newlib can select its fallback definitions.
 NAVY_LINK_ADAPTERS = --whole-archive $(NAVY_ADAPTERS) --no-whole-archive
 endif

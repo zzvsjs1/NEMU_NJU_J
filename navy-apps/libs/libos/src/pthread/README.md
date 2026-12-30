@@ -38,9 +38,24 @@ Nanos-lite threads, waits and TLS. Both builds support `long long` in
 formatted input and output and use 64-bit `time_t` on all three ABIs.
 Keep all translation units in one program on the same runtime profile.
 
-Per-thread `__getreent` provides `errno` and Newlib scratch space. The heap,
-standard streams and exit handlers remain process-wide. The `_r` wrappers
-preserve the calling thread's error when passed a different reentrancy record.
+### Newlib state and streams
+
+Each thread has a `struct _reent` in static TLS. Newlib uses `__getreent` to
+locate its `errno` and scratch space. The heap, standard streams and exit
+handlers remain process-wide. When an `_r` call receives another record,
+success preserves both error values and failure updates only the supplied
+record. The [thread test](../../../../tests/thread-test/main.c) checks both
+cases with `_read_r`. Newlib's generic syscall adapters use a global
+`errno`, which cannot preserve this behaviour.
+
+Newlib 4.6.0 also offers `--enable-newlib-reent-thread-local`. It splits the
+record into TLS variables, leaves `struct _reent` incomplete and defines both
+`_REENT` and `_GLOBAL_REENT` as null. This prevents callers from supplying a
+separate record. It also removes the distinction between the global stream
+walk and the null-context lock walks. Navy keeps the record-based ABI.
+
+Newlib's ordinary and recursive lock hooks share the same recursive Navy
+lock implementation. Both sets of entry points remain available to libc.
 Before the first thread creation attempt, internal locks record their owner
 and recursion depth with ordinary loads and stores. The shared trap wrapper
 enables atomic locking before either `pthread_create` or a direct Navy thread
@@ -49,6 +64,15 @@ and avoids counting live threads or guessing when it is safe to switch back.
 
 On thread exit, Newlib's `_reclaim_reent` releases the thread's scratch
 space, including the powers of five cached by `strtod`.
+
+Newlib handles `fflush(stream)` directly. Libos intercepts three operations
+in the pinned Newlib release.
+
+| Hook | Reason |
+| --- | --- |
+| `__sinit` | A new reader needs the cleanup callback even when a sibling holds the table lock in a close callback. |
+| `__sfp` | The lock constructor has no error return. Release the reserved slot if its lock allocation failed. |
+| `_fwalk_sglue` | Select and pin streams safely during global flush and input refill. Other walks stay with Newlib. |
 
 An explicit `fflush(NULL)` flushes the process's writable streams, including
 memory streams, and reports the first failure in the caller's `errno`.
@@ -77,6 +101,8 @@ uses nonblocking locks so a sibling blocked in `fgetc` cannot stall exit.
 It skips busy streams and stops if the stream table is busy. The kernel
 closes all descriptors. Join writers and flush their streams explicitly
 before exit when the application needs to guarantee delivery.
+
+### Supported interfaces
 
 | Facility | Behaviour on RISC-V |
 | --- | --- |
@@ -137,6 +163,28 @@ The [miniSDL capacity test](../../../../tests/miniSDL-thread-test/main.c)
 deliberately fills the table while holding the first mutex. It checks
 recursive locking across growth and recovery after allocation failure.
 The 4,096-slot limit is a test boundary, independent of the game's usage.
+
+## RV64 Newlib 4.6.0 comparison
+
+An isolated NEMU probe created four workers per round for eight rounds.
+Each worker checked that its `errno` was private, then ran 100 pairs of
+`strtod` and `snprintf` calls before joining the others at a barrier.
+The prototype used `--enable-newlib-reent-thread-local` and an experimental
+adapter restricted to the current thread's context. It could run this probe
+but could not compile the separate-record case in `thread-test`.
+
+| Configuration | TLS bytes per thread | Loadable bytes | Peak pages | JIT ms | Interpreter ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline `43e28a7` | 2,440 | 101,744 | 1,589 | 50.310 | 785.759 |
+| Simplified adapters | 2,440 | 101,712 | 1,589 | 50.624 | 785.563 |
+| Experimental Newlib TLS | 2,188 | 99,696 | 1,589 | 49.672 | 784.260 |
+
+TLS is `PT_TLS.p_memsz` and loadable bytes sum `PT_LOAD.p_filesz`.
+Peak pages cover the entire Nanos-lite allocator. All three configurations
+needed one 4 KiB page per thread for TLS. Each of the 512 workers per
+configuration returned all 17 allocated pages, including its 64 KiB stack.
+Timings are guest elapsed medians over 11 JIT and five interpreter runs
+with rotating execution order. The ranges overlapped in both engines.
 
 ## Implementation references
 

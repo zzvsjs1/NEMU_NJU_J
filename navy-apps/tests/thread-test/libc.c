@@ -233,6 +233,11 @@ static void test_flush_error(void)
     CHECK(fputc('Z', memory) == 'Z' && contents[0] == '\0');
     CHECK(close(broken[0]) == 0);
 
+    /* A directed flush must not touch the broken pipe. Queue a second
+     * byte to check that the global walk still visits memory streams. */
+    CHECK(fflush(memory) == 0 && contents[0] == 'Z' && !ferror(first));
+    CHECK(fputc('!', memory) == '!' && contents[1] == '\0');
+
     /* The stream list is process-wide, but the error belongs to this
      * thread. A failed flush must not skip later output streams. */
     flockfile(second);
@@ -240,7 +245,7 @@ static void test_flush_error(void)
     CHECK(fflush(NULL) == EOF && errno == EPIPE);
     funlockfile(second);
     CHECK(ferror(first) && !ferror(second));
-    CHECK(contents[0] == 'Z' && fclose(memory) == 0);
+    CHECK(contents[0] == 'Z' && contents[1] == '!' && fclose(memory) == 0);
     char data;
     CHECK(fcntl(working[0], F_SETFL, O_NONBLOCK) == 0);
     CHECK(read(working[0], &data, 1) == 1 && data == 'Y');

@@ -3,6 +3,7 @@
 #include <reent.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/cdefs.h>
 #include <sys/lock.h>
 #include <time.h>
 #include <unistd.h>
@@ -172,13 +173,6 @@ static int flush_streams(enum FlushMode mode)
     /* Only the list is process-wide. Passing the global reent to a public
      * flush would send write errors there and restore the caller's errno. */
     struct _reent *context = mode == FLUSH_EXIT ? _GLOBAL_REENT : _REENT;
-    if (mode != FLUSH_EXIT && !context->__cleanup)
-    {
-        /* Complete lazy stdio initialisation before taking any FILE lock.
-         * The native Newlib initialisers may acquire their own locks. */
-        __sinit(context);
-    }
-
     int error = 0;
     NavyLock *table = &__lock___sfp_recursive_mutex.lock;
     if (!lock_stream_table(table, mode))
@@ -201,7 +195,7 @@ static int flush_streams(enum FlushMode mode)
             navy_unlock(table);
             if (_fflush_r(context, stream) == EOF && !error)
             {
-                error = context->_errno ? context->_errno : EIO;
+                error = _REENT_ERRNO(context) ? _REENT_ERRNO(context) : EIO;
             }
 
             funlockfile(stream);
@@ -215,22 +209,16 @@ static int flush_streams(enum FlushMode mode)
     navy_unlock(table);
     if (error)
     {
-        context->_errno = error;
+        _REENT_ERRNO(context) = error;
         return EOF;
     }
 
     return 0;
 }
 
-int __wrap_fflush(FILE *stream)
-{
-    return stream ? _fflush_r(_REENT, stream) : flush_streams(FLUSH_ALL);
-}
-
-/* Newlib also flushes line-buffered outputs before an unbuffered or
- * line-buffered read. Its unlocked walk can select a FILE while fclose
- * is retiring the lock. Route just that implicit walk through the same
- * protected selection as fflush(NULL). */
+/* Newlib handles individual streams itself. Both fflush(NULL) and input
+ * refill walk the global stream list, where selection must be protected
+ * against fclose retiring a FILE's lock. */
 typedef int (*StreamVisitor)(struct _reent *, FILE *);
 
 extern int __real__fwalk_sglue(struct _reent *, StreamVisitor, struct _glue *);
@@ -238,14 +226,14 @@ extern int _fflush_unlocked_r(struct _reent *, FILE *) __attribute__((weak));
 
 int __wrap__fwalk_sglue(struct _reent *context, StreamVisitor visit, struct _glue *first)
 {
-    /* This sysroot shares the walker with fcloseall and both fflush
-     * variants. Its lock/unlock walks pass a null context. */
-    if (context != _GLOBAL_REENT || first != &__sglue || visit == _fclose_r || visit == _fflush_r || visit == _fflush_unlocked_r)
+    /* Leave fcloseall, fflush_unlocked and the NULL-context lock walks
+     * to Newlib. The remaining visitors are _fflush_r and refill's lflush. */
+    if (context != _GLOBAL_REENT || first != &__sglue || visit == _fclose_r || visit == _fflush_unlocked_r)
     {
         return __real__fwalk_sglue(context, visit, first);
     }
 
-    return flush_streams(FLUSH_LINES);
+    return flush_streams(visit == _fflush_r ? FLUSH_ALL : FLUSH_LINES);
 }
 
 static void flush_at_exit(void)
@@ -273,16 +261,15 @@ extern void __real___sinit(struct _reent *);
 
 void __wrap___sinit(struct _reent *context)
 {
-    /* After startup Newlib's __sinit only installs cleanup_stdio
-     * in each thread. Taking the stream table lock for this assignment can
-     * block a pipe reader behind the writer's fclose on its first fgetc. */
-    if (context != &local_reent || !_GLOBAL_REENT->__cleanup)
+    /* A close callback can hold the table lock while waiting for a new
+     * reader. After startup, the reader only needs Newlib's cleanup hook. */
+    if (context != &local_reent || !_REENT_CLEANUP(_GLOBAL_REENT))
     {
         __real___sinit(context);
     }
-    else if (!context->__cleanup)
+    else if (!_REENT_CLEANUP(context))
     {
-        context->__cleanup = _GLOBAL_REENT->__cleanup;
+        _REENT_CLEANUP(context) = _REENT_CLEANUP(_GLOBAL_REENT);
     }
 }
 
@@ -302,7 +289,7 @@ FILE *__wrap___sfp(struct _reent *context)
     stream->_lock = NULL;
     stream->_flags = 0;
     navy_unlock(table);
-    context->_errno = ENOMEM;
+    _REENT_ERRNO(context) = ENOMEM;
     return NULL;
 }
 
@@ -313,11 +300,6 @@ void __retarget_lock_init(_LOCK_T *lock)
     {
         *lock = &temporary_lock;
     }
-}
-
-void __retarget_lock_init_recursive(_LOCK_T *lock)
-{
-    __retarget_lock_init(lock);
 }
 
 void __retarget_lock_close(_LOCK_T lock)
@@ -346,17 +328,7 @@ void __retarget_lock_close(_LOCK_T lock)
     }
 }
 
-void __retarget_lock_close_recursive(_LOCK_T lock)
-{
-    __retarget_lock_close(lock);
-}
-
 void __retarget_lock_acquire(_LOCK_T lock)
-{
-    navy_lock(&lock->lock);
-}
-
-void __retarget_lock_acquire_recursive(_LOCK_T lock)
 {
     navy_lock(&lock->lock);
 }
@@ -366,20 +338,18 @@ void __retarget_lock_release(_LOCK_T lock)
     navy_unlock(&lock->lock);
 }
 
-void __retarget_lock_release_recursive(_LOCK_T lock)
-{
-    navy_unlock(&lock->lock);
-}
-
 int __retarget_lock_try_acquire(_LOCK_T lock)
 {
     return navy_try_lock(&lock->lock);
 }
 
-int __retarget_lock_try_acquire_recursive(_LOCK_T lock)
-{
-    return navy_try_lock(&lock->lock);
-}
+/* Both Newlib lock types use the same recursive NavyLock. Publish both
+ * sets of ABI names without building a second set of entry points. */
+__strong_reference(__retarget_lock_init, __retarget_lock_init_recursive);
+__strong_reference(__retarget_lock_close, __retarget_lock_close_recursive);
+__strong_reference(__retarget_lock_acquire, __retarget_lock_acquire_recursive);
+__strong_reference(__retarget_lock_release, __retarget_lock_release_recursive);
+__strong_reference(__retarget_lock_try_acquire, __retarget_lock_try_acquire_recursive);
 
 void flockfile(FILE *stream)
 {
