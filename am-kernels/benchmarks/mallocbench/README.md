@@ -62,30 +62,38 @@ protocol differ from upstream, so compare results within this port.
   timed-trace operations in a separate, untimed replay. Shorter spikes
   between samples may be missed.
 
-## Reference run
+## Reference comparison
 
-Both guests ran under NEMU with JIT enabled and JIT counters disabled.
-Throughput includes emulator overhead and varies by host. Use the same
-host when comparing revisions.
+The baseline is `2141bb0`. For each ISA, the baseline and compact allocator
+ran on the same NEMU JIT build with counters disabled. Six pairs of runs
+alternated which version ran first. Each throughput figure is the median
+of six `alloc_s` results, each obtained from five timed replays. These rates
+include emulator overhead and depend on the host.
 
-| ISA | Trace | malloc/s | Calls/s | Median CPU µs | Min–max µs |
-| --- | --- | ---: | ---: | ---: | ---: |
-| RV32 | fixed24 | 8,749,349 | 17,498,431 | 29,962 | 29,406–30,237 |
-| RV64 | fixed24 | 17,973,808 | 35,947,068 | 14,585 | 14,496–14,788 |
-| RV32 | uniform | 7,693,039 | 15,385,843 | 34,076 | 33,393–34,345 |
-| RV64 | uniform | 15,845,502 | 31,690,522 | 16,544 | 16,308–16,735 |
-| RV32 | pareto | 8,335,061 | 16,673,175 | 31,445 | 31,286–32,168 |
-| RV64 | pareto | 15,502,218 | 31,010,114 | 16,907 | 16,341–20,785 |
+| ISA | Trace | Baseline malloc/s | Compact malloc/s | Change | Peak utilisation, before → after | Mean fragmentation, before → after |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| RV64 | fixed24 | 17,678,072 | 19,883,137 | +12.47% | 50.00% → 75.00% | 5.42% → 2.02% |
+| RV64 | uniform | 15,852,689 | 18,101,645 | +14.19% | 49.42% → 62.93% | 42.08% → 16.45% |
+| RV64 | pareto | 16,322,588 | 18,553,498 | +13.67% | 50.43% → 64.76% | 17.39% → 6.93% |
+| RV32 | fixed24 | 8,672,502 | 10,976,168 | +26.56% | 75.00% → 75.00% | 2.03% → 2.02% |
+| RV32 | uniform | 8,107,197 | 10,351,474 | +27.68% | 60.54% → 62.93% | 26.16% → 16.45% |
+| RV32 | pareto | 8,278,402 | 10,495,660 | +26.78% | 61.56% → 64.76% | 12.40% → 6.93% |
 
-| ISA | Trace | Peak bytes | Span bytes | Utilisation | Frag. at peak | Mean frag. | Max sampled frag. |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| RV32 | fixed24 | 192,720 | 256,968 | 75.00% | 0.00% | 2.03% | 3.83% |
-| RV64 | fixed24 | 192,720 | 385,440 | 50.00% | 0.00% | 5.42% | 10.05% |
-| RV32 | uniform | 232,557 | 384,168 | 60.54% | 24.38% | 26.16% | 34.41% |
-| RV64 | uniform | 232,557 | 470,528 | 49.42% | 44.62% | 42.08% | 57.74% |
-| RV32 | pareto | 219,507 | 356,552 | 61.56% | 7.21% | 12.40% | 18.61% |
-| RV64 | pareto | 219,507 | 435,312 | 50.43% | 9.61% | 17.39% | 27.91% |
+Both guests now have the same block layout and produced identical memory
+measurements on all three traces.
 
-The fixed-size case provides a layout check. A 24-byte request plus an
-8-byte RV32 header occupies 32 bytes. With a 16-byte RV64 header, rounding
-to 16-byte alignment brings the same request to 48 bytes.
+| Trace | Peak bytes | Span bytes | Frag. at peak | Max sampled frag. |
+| --- | ---: | ---: | ---: | ---: |
+| fixed24 | 192,720 | 256,968 | 0.00% | 3.86% |
+| uniform | 232,557 | 369,576 | 15.52% | 27.52% |
+| pareto | 219,507 | 338,952 | 4.13% | 10.43% |
+
+A 24-byte request now occupies 32 bytes on both ISAs. The previous
+16-byte RV64 header pushed it to 48 bytes after alignment. The compact
+header holds 32-bit byte counts and offsets, so the aligned heap span
+must be less than 4 GiB. The heap base can be above 4 GiB.
+
+Blocks up to 256 bytes have exact-size bins. In a larger bin the allocator
+searches until it finds a fit, then considers up to 15 more entries for a
+closer fit. This reduces unnecessary splits without limiting how far it
+can search for the first usable block.

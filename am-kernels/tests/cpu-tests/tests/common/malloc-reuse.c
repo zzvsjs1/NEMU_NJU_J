@@ -22,6 +22,39 @@ static void check_recovery(void)
     free(whole);
 }
 
+static void check_small_blocks(void)
+{
+    // The same small-object working set must fit in 4 KiB on both ABIs.
+    // Fill the entire payload so even the smallest free-list links get overwritten.
+    enum { COUNT = 85 };
+    uint8_t *small[COUNT];
+    uint8_t *large[COUNT];
+    for (unsigned i = 0; i < COUNT; i++)
+    {
+        small[i] = malloc(8);
+        large[i] = malloc(24);
+        check(small[i] && large[i]);
+        memset(small[i], i, 8);
+        memset(large[i], i + 1, 24);
+    }
+
+    // The unaligned arena holds exactly 85 pairs of 16- and 32-byte blocks.
+    check(malloc(1) == NULL);
+    for (unsigned i = 0; i < COUNT; i++)
+    {
+        check_bytes(small[i], 8, i);
+        free(small[i]);
+    }
+
+    for (unsigned i = 0; i < COUNT; i++)
+    {
+        check_bytes(large[i], 24, i + 1);
+        free(large[i]);
+    }
+
+    check_recovery();
+}
+
 static void check_heap_stats(void)
 {
     void *left = malloc(128);
@@ -71,11 +104,11 @@ static void check_coalescing(void)
 
 static void check_bin_search(void)
 {
-    // Isolate two holes in the same (128, 256] class. The smaller one is
+    // Isolate two holes in the same (1 KiB, 2 KiB] class. The smaller one is
     // at the head, so the first request must unlink a non-head block.
-    void *large = malloc(224);
+    void *large = malloc(1536);
     void *guard = malloc(16);
-    void *small = malloc(144);
+    void *small = malloc(1152);
     void *end = malloc(16);
     check(large && guard && small && end);
     uintptr_t large_addr = (uintptr_t)large;
@@ -83,9 +116,17 @@ static void check_bin_search(void)
     free(large);
     free(small);
 
-    large = malloc(224);
-    small = malloc(144);
+    large = malloc(1536);
+    small = malloc(1152);
     check((uintptr_t)large == large_addr && (uintptr_t)small == small_addr);
+
+    // Reverse the free order. Splitting the first usable block here would
+    // strand the next 1536-byte request despite an exact fit behind it.
+    free(small);
+    free(large);
+    small = malloc(1152);
+    large = malloc(1536);
+    check(small && large);
     free(large);
     free(end);
     free(guard);
@@ -185,10 +226,16 @@ int main()
     check(malloc(1) == NULL);
     heap = RANGE(UINTPTR_MAX - 4, UINTPTR_MAX);
     check(malloc(1) == NULL);
+#if UINTPTR_MAX > UINT32_MAX
+    // An unrepresentable span must be rejected before touching any metadata.
+    heap = RANGE(arena, (uintptr_t)arena + (uintptr_t)UINT32_MAX + 4096);
+    check(malloc(1) == NULL);
+#endif
 
     // Both bounds are intentionally unaligned. Keep canaries outside them.
     memset(arena, 0xcd, sizeof(arena));
     heap = RANGE(arena + 9, arena + 4113);
+    check_small_blocks();
     check_heap_stats();
     check_coalescing();
     check_bin_search();
