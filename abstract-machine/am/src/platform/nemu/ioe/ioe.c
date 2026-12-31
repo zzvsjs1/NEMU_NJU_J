@@ -4,6 +4,10 @@
 void __am_timer_init();
 void __am_gpu_init();
 void __am_audio_init();
+void __am_uart_config(AM_UART_CONFIG_T *);
+void __am_uart_tx(AM_UART_TX_T *);
+void __am_uart_rx(AM_UART_RX_T *);
+void __am_uart_status(AM_UART_STATUS_T *);
 void __am_input_keybrd(AM_INPUT_KEYBRD_T *);
 void __am_input_mouse(AM_INPUT_MOUSE_T *);
 void __am_timer_rtc(AM_TIMER_RTC_T *);
@@ -47,11 +51,6 @@ static void __am_input_config(AM_INPUT_CONFIG_T *cfg)
     cfg->present = true;
 }
 
-static void __am_uart_config(AM_UART_CONFIG_T *cfg)
-{
-    cfg->present = false;
-}
-
 typedef void (*handler_t)(void *buf);
 
 static void *lut[128] = {
@@ -69,6 +68,9 @@ static void *lut[128] = {
     [AM_GPU_MEMCPY] = __am_gpu_memcpy,
     [AM_GPU_RENDER] = __am_gpu_render,
     [AM_UART_CONFIG] = __am_uart_config,
+    [AM_UART_TX] = __am_uart_tx,
+    [AM_UART_RX] = __am_uart_rx,
+    [AM_UART_STATUS] = __am_uart_status,
     [AM_AUDIO_CONFIG] = __am_audio_config,
     [AM_AUDIO_CTRL] = __am_audio_ctrl,
     [AM_AUDIO_STATUS] = __am_audio_status,

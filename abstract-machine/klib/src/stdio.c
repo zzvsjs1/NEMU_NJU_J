@@ -584,7 +584,13 @@ int vprintf(const char *fmt, va_list ap)
     static char buffer[PRINTF_BUFFER_SIZE];
 
     int ret = vsnprintf(buffer, PRINTF_BUFFER_SIZE, fmt, ap);
-    putstr(buffer);
+    /* vsnprintf returns the full length even if it truncated the buffer. */
+    if (ret > 0)
+    {
+        const size_t size = (size_t)ret < sizeof(buffer) ? (size_t)ret : sizeof(buffer) - 1;
+        if (putbuf(buffer, size) != size)
+            return -1;
+    }
     return ret;
 }
 

@@ -16,27 +16,30 @@
 AM_DEVREG(1, UART_CONFIG, RD, bool present);
 AM_DEVREG(2, UART_TX, WR, char data);
 AM_DEVREG(3, UART_RX, RD, char data);
-AM_DEVREG(4, TIMER_CONFIG, RD, bool present, has_rtc);
-AM_DEVREG(5, TIMER_RTC, RD, int year, month, day, hour, minute, second);
-AM_DEVREG(6, TIMER_UPTIME, RD, uint64_t us);
-AM_DEVREG(7, INPUT_CONFIG, RD, bool present);
-AM_DEVREG(8, INPUT_KEYBRD, RD, bool keydown; int keycode);
-AM_DEVREG(9, GPU_CONFIG, RD, bool present, has_accel; int width, height, vmemsz);
-AM_DEVREG(10, GPU_STATUS, RD, bool ready);
-AM_DEVREG(11, GPU_FBDRAW, WR, int x, y; void *pixels; int w, h; bool sync);
-AM_DEVREG(12, GPU_MEMCPY, WR, uint32_t dest; void *src; int size);
-AM_DEVREG(13, GPU_RENDER, WR, uint32_t root);
-AM_DEVREG(14, AUDIO_CONFIG, RD, bool present; int bufsize);
-AM_DEVREG(15, AUDIO_CTRL, WR, int freq, channels, samples);
-AM_DEVREG(16, AUDIO_STATUS, RD, int count);
-AM_DEVREG(17, AUDIO_PLAY, WR, Area buf);
-AM_DEVREG(18, DISK_CONFIG, RD, bool present; int blksz, blkcnt);
-AM_DEVREG(19, DISK_STATUS, RD, bool ready);
-AM_DEVREG(20, DISK_BLKIO, WR, bool write; void *buf; int blkno, blkcnt);
-AM_DEVREG(21, NET_CONFIG, RD, bool present);
-AM_DEVREG(22, NET_STATUS, RD, int rx_len, tx_len);
-AM_DEVREG(23, NET_TX, WR, Area buf);
-AM_DEVREG(24, NET_RX, WR, Area buf);
+/* Check STATUS before RX to distinguish an empty queue from a received 0xff. */
+AM_DEVREG(4, UART_STATUS, RD, bool readable; bool eof; bool error);
+
+AM_DEVREG(5, TIMER_CONFIG, RD, bool present, has_rtc);
+AM_DEVREG(6, TIMER_RTC, RD, int year, month, day, hour, minute, second);
+AM_DEVREG(7, TIMER_UPTIME, RD, uint64_t us);
+AM_DEVREG(8, INPUT_CONFIG, RD, bool present);
+AM_DEVREG(9, INPUT_KEYBRD, RD, bool keydown; int keycode);
+AM_DEVREG(10, GPU_CONFIG, RD, bool present, has_accel; int width, height, vmemsz);
+AM_DEVREG(11, GPU_STATUS, RD, bool ready);
+AM_DEVREG(12, GPU_FBDRAW, WR, int x, y; void *pixels; int w, h; bool sync);
+AM_DEVREG(13, GPU_MEMCPY, WR, uint32_t dest; void *src; int size);
+AM_DEVREG(14, GPU_RENDER, WR, uint32_t root);
+AM_DEVREG(15, AUDIO_CONFIG, RD, bool present; int bufsize);
+AM_DEVREG(16, AUDIO_CTRL, WR, int freq, channels, samples);
+AM_DEVREG(17, AUDIO_STATUS, RD, int count);
+AM_DEVREG(18, AUDIO_PLAY, WR, Area buf);
+AM_DEVREG(19, DISK_CONFIG, RD, bool present; int blksz, blkcnt);
+AM_DEVREG(20, DISK_STATUS, RD, bool ready);
+AM_DEVREG(21, DISK_BLKIO, WR, bool write; void *buf; int blkno, blkcnt);
+AM_DEVREG(22, NET_CONFIG, RD, bool present);
+AM_DEVREG(23, NET_STATUS, RD, int rx_len, tx_len);
+AM_DEVREG(24, NET_TX, WR, Area buf);
+AM_DEVREG(25, NET_RX, WR, Area buf);
 
 // Local extensions are intentionally exposed only to NEMU, Navy, and native
 // compatibility builds. Other platforms should fail at compile time if shared
@@ -44,38 +47,38 @@ AM_DEVREG(24, NET_RX, WR, Area buf);
 #if defined(__PLATFORM_NEMU) || defined(__NAVY__) || defined(__ISA_NATIVE__)
 // NEMU/Navy extension used by local event polling. Native implements a no-event
 // compatibility stub for host-side tests.
-AM_DEVREG(25, INPUT_MOUSE, RD, int type; int x, y; int button; int buttons; int wheel_x, wheel_y);
+AM_DEVREG(26, INPUT_MOUSE, RD, int type; int x, y; int button; int buttons; int wheel_x, wheel_y);
 
 // Local wall-clock extension. NEMU and native implement it; other platforms
 // should use the standard TIMER_UPTIME path.
-AM_DEVREG(26, TIMER_REALTIME, RD, uint64_t us);
+AM_DEVREG(27, TIMER_REALTIME, RD, uint64_t us);
 #endif
 
 #if defined(__PLATFORM_NEMU)
 // Each model owns its own receiver and sample clock. A positive rate
 // opens that model. Zero releases it. STATUS takes the same model selector
 // and returns the pending byte count without advancing either MIDI input.
-AM_DEVREG(27, SYNTH_CTRL, WR, uint32_t model; uint32_t sample_rate; bool ok);
-AM_DEVREG(28, SYNTH_MIDI, WR, uint32_t model; const void *data; size_t bytes; bool port_b);
-AM_DEVREG(29, SYNTH_RENDER, WR, uint32_t model; void *data; size_t bytes);
-AM_DEVREG(30, SYNTH_STATUS, WR, uint32_t model; bool ok; uint32_t pending);
+AM_DEVREG(28, SYNTH_CTRL, WR, uint32_t model; uint32_t sample_rate; bool ok);
+AM_DEVREG(29, SYNTH_MIDI, WR, uint32_t model; const void *data; size_t bytes; bool port_b);
+AM_DEVREG(30, SYNTH_RENDER, WR, uint32_t model; void *data; size_t bytes);
+AM_DEVREG(31, SYNTH_STATUS, WR, uint32_t model; bool ok; uint32_t pending);
 
 /* The removable card is independent of AM_DISK. Each request transfers one
  * sector synchronously using a caller-owned buffer and reports errors via ok. */
 #define AM_SDCARD_SECTOR_SIZE 512u
-AM_DEVREG(31, SDCARD_CONFIG, RD, uint32_t sectors; bool writable);
-AM_DEVREG(32, SDCARD_READ, WR, uint32_t sector; uint32_t *buf; bool ok);
-AM_DEVREG(33, SDCARD_WRITE, WR, uint32_t sector; const uint32_t *buf; bool ok);
+AM_DEVREG(32, SDCARD_CONFIG, RD, uint32_t sectors; bool writable);
+AM_DEVREG(33, SDCARD_READ, WR, uint32_t sector; uint32_t *buf; bool ok);
+AM_DEVREG(34, SDCARD_WRITE, WR, uint32_t sector; const uint32_t *buf; bool ok);
 
 /* A non-blocking alternative to AUDIO_PLAY for a kernel that can deschedule
  * writers. A full ring accepts no bytes, reported in written. */
-AM_DEVREG(34, AUDIO_TRY_PLAY, WR, Area buf; size_t written);
+AM_DEVREG(35, AUDIO_TRY_PLAY, WR, Area buf; size_t written);
 
 /* Emulation CPU service in microseconds, independent of wall-clock uptime. */
-AM_DEVREG(35, TIMER_CPUTIME, RD, uint64_t us);
+AM_DEVREG(36, TIMER_CPUTIME, RD, uint64_t us);
 
 /* Station address in Ethernet wire order. NET_CONFIG remains a presence probe. */
-AM_DEVREG(36, NET_MAC, RD, uint8_t addr[6]);
+AM_DEVREG(37, NET_MAC, RD, uint8_t addr[6]);
 #endif
 
 // Input

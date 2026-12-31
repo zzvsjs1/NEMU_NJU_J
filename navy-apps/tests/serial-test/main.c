@@ -1,9 +1,48 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
+
+static void test_input(void)
+{
+#ifdef __ISA_NATIVE__
+    /* Navy's Linux adapter still exposes a write-only console. */
+    assert(open("/dev/serial", O_RDONLY) == -1 && errno == EACCES);
+    assert(open("/dev/serial", O_RDWR) == -1 && errno == EACCES);
+#else
+    int input = open("/dev/serial", O_RDONLY | O_NONBLOCK);
+    int console = open("/dev/serial", O_RDWR);
+    assert(input >= 0 && console >= 0);
+    assert(write(input, "x", 1) == -1 && errno == EBADF);
+
+    /* An unaligned span large enough to cross multiple DMA pages. */
+    static char storage[8194] __attribute__((aligned(4096)));
+    char *data = storage + 1;
+    assert(read(console, data, 0) == 0);
+    ssize_t n = read(input, data, 1);
+    if (n < 0)
+    {
+        assert(errno == EAGAIN);
+        /* The interactive test waits for this unterminated prompt, then
+         * sends one byte to stdin before exercising blocking device reads. */
+        assert(write(console, "uart> ", 6) == 6);
+        struct pollfd port = {.fd = input, .events = POLLIN};
+        assert(poll(&port, 1, -1) == 1 && (port.revents & (POLLIN | POLLHUP)));
+        n = read(STDIN_FILENO, data, 1);
+    }
+
+    while (n > 0)
+    {
+        assert(write(console, data, n) == n);
+        n = read(console, data, sizeof(storage) - 1);
+    }
+
+    assert(n == 0 && close(input) == 0 && close(console) == 0);
+#endif
+}
 
 int main(void)
 {
@@ -11,8 +50,7 @@ int main(void)
     assert(fd > STDERR_FILENO);
     assert(fcntl(fd, F_GETFD) == FD_CLOEXEC);
     assert((fcntl(fd, F_GETFL) & O_ACCMODE) == O_WRONLY);
-    assert(open("/dev/serial", O_RDONLY) == -1 && errno == EACCES);
-    assert(open("/dev/serial", O_RDWR) == -1 && errno == EACCES);
+    test_input();
     assert(open("/dev/serial", O_WRONLY | O_DIRECTORY) == -1 && errno == ENOTDIR);
 
     char byte;

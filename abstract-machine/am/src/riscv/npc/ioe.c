@@ -18,7 +18,7 @@ static void __am_input_config(AM_INPUT_CONFIG_T *cfg)
     cfg->present = true;
 }
 
-static void __am_uart_config(AM_INPUT_CONFIG_T *cfg)
+static void __am_uart_config(AM_UART_CONFIG_T *cfg)
 {
     cfg->present = false;
 }

@@ -7,13 +7,6 @@ int main(const char *args);
 Area heap = RANGE(&_heap_start, PMEM_END);
 static const char mainargs[MAINARGS_MAX_LEN] = MAINARGS_PLACEHOLDER; // defined in CFLAGS
 
-void putch(char ch)
-{
-    // The TRM console is just NEMU's serial port. There is no buffering here, so
-    // every character becomes an immediate MMIO write visible to the emulator.
-    outb(SERIAL_PORT, ch);
-}
-
 void halt(int code)
 {
     // nemu_trap() is the agreed exit path between AM guests and the emulator.

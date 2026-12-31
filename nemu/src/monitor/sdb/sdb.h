@@ -3,6 +3,8 @@
 
 #include <common.h>
 
+bool sdb_is_batch_mode(void);
+
 // Watch point
 void addWp(char *exprs);
 

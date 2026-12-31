@@ -7,20 +7,11 @@ static bool has_uart, has_kbd;
 
 static void drain_keys()
 {
-    // UART and keyboard are separate AM input contracts. Drain both queues until
-    // their sentinel values appear, so a slow terminal or backend cannot leave
-    // stale events that confuse the next polling iteration.
-
-    if (has_uart)
+    // All byte values are valid, including 0xff on unsigned-char targets.
+    while (has_uart && io_read(AM_UART_STATUS).readable)
     {
-        while (1)
-        {
-            char ch = io_read(AM_UART_RX).data;
-
-            if (ch == -1)
-                break;
-            printf("Got (uart): %c (%d)\n", ch, ch & 0xff);
-        }
+        unsigned char ch = io_read(AM_UART_RX).data;
+        printf("Got (uart): %c (%d)\n", ch, ch);
     }
 
     if (has_kbd)

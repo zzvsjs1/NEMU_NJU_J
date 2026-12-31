@@ -20,6 +20,7 @@ typedef size_t (*ReadFn)(void *buf, size_t offset, size_t len);
 typedef size_t (*WriteFn)(const void *buf, size_t offset, size_t len);
 
 // device.c
+size_t serial_read(void *buf, size_t offset, size_t len);
 size_t serial_write(const void *buf, size_t offset, size_t len);
 size_t keyboard_read(void *buf, size_t offset, size_t len);
 size_t mouse_read(void *buf, size_t offset, size_t len);
@@ -106,13 +107,13 @@ enum
 };
 
 static SpecialFile special_files[] = {
-    [FD_STDIN] = {.name = "stdin", .permissions = 0666u},
+    [FD_STDIN] = {.name = "stdin", .permissions = 0666u, .read = serial_read},
     [FD_STDOUT] = {.name = "stdout", .permissions = 0666u, .write = serial_write},
     [FD_STDERR] = {.name = "stderr", .permissions = 0666u, .write = serial_write},
     [FD_FRAMEBUFFER] = {.name = "/dev/framebuffer", .permissions = 0222u, .write = framebuffer_write, .ioctl = framebuffer_ioctl},
     [FD_KEYBOARD] = {.name = "/dev/keyboard", .permissions = 0444u, .read = keyboard_read},
     [FD_MOUSE] = {.name = "/dev/mouse", .permissions = 0444u, .read = mouse_read},
-    [FD_SERIAL] = {.name = "/dev/serial", .permissions = 0222u, .write = serial_write},
+    [FD_SERIAL] = {.name = "/dev/serial", .permissions = 0666u, .read = serial_read, .write = serial_write},
     [FD_AUDIO] = {.name = "/dev/audio",
                   .permissions = 0666u,
                   .read = audio_read,
@@ -1021,13 +1022,21 @@ bool fs_is_nonblocking(int fd)
     return open != NULL && (open->flags & FS_O_NONBLOCK) != 0;
 }
 
+static bool serial_input(const OpenFile *open)
+{
+    return open->readable && (open->special == FD_STDIN || open->special == FD_SERIAL);
+}
+
 bool fs_would_block(int fd, bool writing, size_t length)
 {
     OpenFile *open = open_file(fd);
 
-    if (open && open->kind == OPEN_SPECIAL && open->special == FD_AUDIO && writing)
+    if (open && open->kind == OPEN_SPECIAL)
     {
-        return true;
+        /* After EAGAIN, let the wait path recheck readiness. Sampling the
+         * UART here could leak EAGAIN to a blocking reader if a byte arrived
+         * between the failed read and this check. */
+        return writing ? open->special == FD_AUDIO : length && serial_input(open);
     }
 
     if (open == NULL || open->kind != (writing ? OPEN_PIPE_WRITE : OPEN_PIPE_READ))
@@ -1059,7 +1068,11 @@ int fs_poll_events(const FsProcess *process, int fd, int events, size_t length, 
     }
     else if (open->kind == OPEN_SPECIAL)
     {
-        if (open->special == FD_KEYBOARD || open->special == FD_MOUSE)
+        if (serial_input(open))
+        {
+            ready = (ready & POLLOUT) | device_serial_events();
+        }
+        else if (open->special == FD_KEYBOARD || open->special == FD_MOUSE)
         {
             ready = device_input_pending(display, open->special == FD_MOUSE) ? POLLIN : 0;
         }

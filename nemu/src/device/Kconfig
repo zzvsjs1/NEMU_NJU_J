@@ -27,8 +27,12 @@ config SERIAL_MMIO
   default 0xa00003f8
 
 config SERIAL_INPUT_FIFO
-  bool "Enable input FIFO with /tmp/nemu.serial"
+  bool "Use /tmp/nemu.serial as the default serial input FIFO"
   default n
+  help
+    Create the named pipe before starting NEMU. NEMU_SERIAL_INPUT can
+    override this setting with an existing FIFO path, "off" (immediate
+    EOF) or "stdin" (batch mode only). Output always goes to stderr.
 endif # HAS_SERIAL
 
 menuconfig HAS_TIMER

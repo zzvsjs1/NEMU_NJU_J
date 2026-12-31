@@ -20,7 +20,7 @@ test_devices: test_devices.c ../../src/device.c ../../include/device.h \
 	$(AM)/am/src/platform/nemu/ioe/audio.c $(AM)/am/include/amdev.h $(AM)/am/src/platform/nemu/include/nemu.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fno-pie -no-pie -o $@ $<
 
-test_vga: test_vga.c ../../../nemu/src/device/vga.c $(AM)/am/src/platform/nemu/include/nemu.h
+test_vga: test_vga.c ../../../nemu/src/device/vga.c ../../../nemu/src/device/guest-read.h $(AM)/am/src/platform/nemu/include/nemu.h
 	$(CC) $(CFLAGS) -I../../../nemu/include -o $@ $<
 
 clean:

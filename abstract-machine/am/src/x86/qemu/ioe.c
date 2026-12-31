@@ -30,6 +30,12 @@ static void uart_tx(AM_UART_TX_T *send)
     outb(COM1, send->data);
 }
 
+static void uart_status(AM_UART_STATUS_T *status)
+{
+    const uint8_t lsr = inb(COM1 + 5);
+    *status = (AM_UART_STATUS_T){.readable = (lsr & 1) != 0, .error = (lsr & 0x1e) != 0};
+}
+
 static void uart_rx(AM_UART_RX_T *recv)
 {
     recv->data = (inb(COM1 + 5) & 0x1) ? inb(COM1) : -1;
@@ -405,7 +411,8 @@ static void fail(void *buf)
 
 typedef void (*handler_t)(void *buf);
 static void *lut[128] = {
-    [AM_UART_CONFIG] = uart_config, [AM_UART_TX] = uart_tx,           [AM_UART_RX] = uart_rx,           [AM_TIMER_CONFIG] = timer_config,
+    [AM_UART_CONFIG] = uart_config, [AM_UART_TX] = uart_tx,           [AM_UART_RX] = uart_rx,           [AM_UART_STATUS] = uart_status,
+    [AM_TIMER_CONFIG] = timer_config,
     [AM_TIMER_RTC] = timer_rtc,     [AM_TIMER_UPTIME] = timer_uptime, [AM_INPUT_CONFIG] = input_config, [AM_INPUT_KEYBRD] = input_keybrd,
     [AM_GPU_CONFIG] = gpu_config,   [AM_GPU_FBDRAW] = gpu_fbdraw,     [AM_GPU_STATUS] = gpu_status,     [AM_GPU_MEMCPY] = gpu_memcpy,
     [AM_GPU_RENDER] = gpu_render,   [AM_AUDIO_CONFIG] = audio_config, [AM_DISK_CONFIG] = disk_config,   [AM_DISK_STATUS] = disk_status,

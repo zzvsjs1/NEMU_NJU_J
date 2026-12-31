@@ -132,6 +132,32 @@ const FsBackend regular_fs_backend = {
     .close = backend_close,
 };
 
+static int serial_events;
+
+int device_serial_events(void)
+{
+    return serial_events;
+}
+
+size_t serial_read(void *buffer, size_t offset, size_t length)
+{
+    assert(offset == 0);
+    if (!length)
+        return 0;
+
+    if (serial_events & POLLIN)
+    {
+        *(char *)buffer = 'x';
+        serial_events &= ~POLLIN;
+        return 1;
+    }
+
+    if (serial_events & POLLERR)
+        return (size_t)-FS_EIO;
+
+    return serial_events & POLLHUP ? 0 : (size_t)-FS_EAGAIN;
+}
+
 size_t serial_write(const void *buffer, size_t offset, size_t length)
 {
     (void)buffer;
@@ -213,17 +239,66 @@ static void test_serial_device(void)
 {
     int fd = fs_open("/dev/serial", FS_O_WRONLY | FS_O_CLOEXEC, 0);
     assert(fd > 2);
-    assert(fs_open("/dev/serial", FS_O_RDONLY, 0) == -FS_EACCES);
-    assert(fs_open("/dev/serial", FS_O_RDWR, 0) == -FS_EACCES);
+    int input = fs_open("/dev/serial", FS_O_RDONLY | FS_O_NONBLOCK, 0);
+    int console = fs_open("/dev/serial", FS_O_RDWR, 0);
+    assert(input > 2 && console > 2);
 
     NanosStat serial, standard_error;
-    assert(fs_stat("/dev/serial", &serial) == 0 && serial.mode == (NANOS_S_IFCHR | 0222u));
+    assert(fs_stat("/dev/serial", &serial) == 0 && serial.mode == (NANOS_S_IFCHR | 0666u));
     assert(fs_fstat(2, &standard_error) == 0 && serial.ino != standard_error.ino);
-    assert(fs_fstat(fd, &serial) == 0 && serial.mode == (NANOS_S_IFCHR | 0222u));
+    assert(fs_fstat(fd, &serial) == 0 && serial.mode == (NANOS_S_IFCHR | 0666u));
     assert(fs_fcntl(fd, 1, 0) == FS_FD_CLOEXEC);
     assert(fs_read(fd, &serial, 1) == (size_t)-FS_EBADF);
+    assert(fs_write(input, "x", 1) == (size_t)-FS_EBADF);
+    assert(fs_write(0, "x", 1) == (size_t)-FS_EBADF);
     assert(fs_write(fd, "test", 4) == 4);
+    assert(fs_write(console, "y", 1) == 1);
+    assert(fs_read(console, NULL, 0) == 0 && fs_write(console, NULL, 0) == 0);
+    assert(fs_read(console, NULL, 1) == (size_t)-FS_EFAULT);
+    assert(fs_write(console, NULL, 1) == (size_t)-FS_EFAULT);
+
+    char byte;
+    assert(fs_is_nonblocking(input) && !fs_is_nonblocking(0));
+    assert(fs_read(input, &byte, 1) == (size_t)-FS_EAGAIN);
+    assert(fs_read(0, &byte, 1) == (size_t)-FS_EAGAIN && fs_would_block(0, false, 1));
+    assert(fs_read(console, &byte, 1) == (size_t)-FS_EAGAIN && fs_would_block(console, false, 1));
+    assert(!fs_would_block(console, true, 1));
+    assert(fs_poll_events(&boot_files, 0, POLLIN | POLLOUT, 1, 0, 0) == 0);
+    assert(fs_poll_events(&boot_files, console, POLLIN | POLLOUT, 1, 0, 0) == POLLOUT);
+
+    /* Stdin and every readable open observe one stream, regardless of display focus. */
+    serial_events = POLLIN;
+    assert(fs_poll_events(&boot_files, 0, POLLIN, 1, -1, 8) == POLLIN);
+    assert(fs_poll_events(&boot_files, fd, POLLIN | POLLOUT, 1, 0, 0) == POLLOUT);
+    assert(fs_poll_events(&boot_files, input, POLLIN | POLLOUT, 1, 0, 0) == POLLIN);
+    assert(fs_poll_events(&boot_files, console, POLLIN | POLLOUT, 1, 0, 0) == (POLLIN | POLLOUT));
+    assert(fs_read(0, &byte, 1) == 1 && byte == 'x');
+    assert(fs_poll_events(&boot_files, input, POLLIN, 1, 0, 0) == 0);
+
+    serial_events = POLLIN | POLLHUP;
+    assert(fs_read(console, &byte, 1) == 1 && byte == 'x');
+    assert(fs_poll_events(&boot_files, 0, POLLIN, 1, 0, 0) == POLLHUP);
+    assert(fs_poll_events(&boot_files, fd, POLLIN | POLLOUT, 1, 0, 0) == POLLOUT);
+    assert(fs_read(input, &byte, 1) == 0);
+    serial_events = POLLERR;
+    assert(fs_poll_events(&boot_files, console, POLLIN, 1, 0, 0) == POLLERR);
+    assert(fs_read(0, &byte, 1) == (size_t)-FS_EIO);
+
+    /* Redirecting descriptor zero must detach it from the UART. */
+    int saved = fs_dup(0);
+    int pipe[2];
+    assert(saved >= 0 && fs_pipe2(pipe, 0) == 0);
+    assert(fs_dup2(pipe[0], 0) == 0);
+    assert(fs_poll_events(&boot_files, 0, POLLIN, 1, 0, 0) == 0);
+    assert(fs_poll_events(&boot_files, saved, POLLIN, 1, 0, 0) == POLLERR);
+    assert(fs_write(pipe[1], "p", 1) == 1 && fs_read(0, &byte, 1) == 1 && byte == 'p');
+    assert(fs_dup2(saved, 0) == 0 && fs_close(saved) == 0);
+    assert(fs_close(pipe[0]) == 0 && fs_close(pipe[1]) == 0);
+    serial_events = 0;
+
     assert(fs_ioctl(fd, 0, NULL) == -FS_ENOTTY);
+    assert(fs_close(console) == 0);
+    assert(fs_close(input) == 0);
     assert(fs_close(fd) == 0);
     assert(fs_write(1, "ok", 2) == 2 && fs_write(2, "ok", 2) == 2);
 }

@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -41,6 +42,11 @@ static uint64_t now_us;
 static AM_INPUT_KEYBRD_T keys[512];
 static AM_INPUT_MOUSE_T mice[512];
 static unsigned next_key, key_count, next_mouse, mouse_count;
+static const uint8_t serial_input[] = {0xff, 0, '\n', 'a', 'b'};
+static size_t serial_head, serial_end;
+static bool serial_eof, serial_error;
+static uint8_t serial_output[CAPACITY];
+static size_t serial_output_size, serial_submissions;
 
 #undef VGACTL_ADDR
 #define VGACTL_ADDR ((uintptr_t)control)
@@ -128,6 +134,16 @@ void ioe_read(int reg, void *data)
 {
     switch (reg)
     {
+    case AM_UART_CONFIG:
+        *(AM_UART_CONFIG_T *)data = (AM_UART_CONFIG_T){.present = true};
+        break;
+    case AM_UART_STATUS:
+        *(AM_UART_STATUS_T *)data = (AM_UART_STATUS_T){.readable = serial_head < serial_end, .eof = serial_eof, .error = serial_error};
+        break;
+    case AM_UART_RX:
+        assert(serial_head < serial_end);
+        *(AM_UART_RX_T *)data = (AM_UART_RX_T){.data = (char)serial_input[serial_head++]};
+        break;
     case AM_GPU_CONFIG:
         *(AM_GPU_CONFIG_T *)data = (AM_GPU_CONFIG_T){.present = true, .width = WIDTH, .height = HEIGHT};
         break;
@@ -149,6 +165,16 @@ void ioe_read(int reg, void *data)
     default:
         assert(0);
     }
+}
+
+size_t putbuf(const void *data, size_t size)
+{
+    const size_t available = sizeof(serial_output) - serial_output_size;
+    size_t written = size < available ? size : available;
+    memcpy(serial_output + serial_output_size, data, written);
+    serial_output_size += written;
+    ++serial_submissions;
+    return written;
 }
 
 void ioe_write(int reg, void *data)
@@ -204,6 +230,48 @@ bool switch_fg_pcb(int index)
 
     change_focus(index, index);
     return true;
+}
+
+static void test_serial_input(void)
+{
+    uint8_t data[4] = {0};
+    assert(device_serial_events() == 0);
+    assert(serial_read(data, 0, sizeof(data)) == (size_t)-FS_EAGAIN);
+
+    serial_end = 3;
+    assert(serial_read(NULL, 0, 0) == 0);
+    assert(device_serial_events() == POLLIN);
+    assert(serial_read(data, 0, 1) == 1 && data[0] == 0xff);
+    assert(serial_read(data, 0, sizeof(data)) == 2 && data[0] == 0 && data[1] == '\n');
+    assert(device_serial_events() == 0);
+
+    /* Read buffered bytes before reporting a terminal condition. */
+    serial_end = 4;
+    serial_eof = true;
+    assert(device_serial_events() == (POLLIN | POLLHUP));
+    assert(serial_read(data, 0, sizeof(data)) == 1 && data[0] == 'a');
+    assert(device_serial_events() == POLLHUP && serial_read(data, 0, 1) == 0);
+
+    serial_end = 5;
+    serial_eof = false;
+    serial_error = true;
+    assert(device_serial_events() == (POLLIN | POLLERR));
+    assert(serial_read(data, 0, sizeof(data)) == 1 && data[0] == 'b');
+    assert(device_serial_events() == POLLERR && serial_read(data, 0, 1) == (size_t)-FS_EIO);
+    assert(serial_read(NULL, 0, 0) == 0);
+}
+
+static void test_serial_output(void)
+{
+    const uint8_t bytes[] = {'x', 0, 0xff, '\n'};
+    assert(serial_write(NULL, 0, 0) == 0 && serial_submissions == 0);
+    assert(serial_write(bytes, 0, sizeof(bytes)) == sizeof(bytes));
+    assert(serial_submissions == 1 && !memcmp(serial_output, bytes, sizeof(bytes)));
+
+    serial_output_size = sizeof(serial_output) - 2;
+    assert(serial_write(bytes, 0, sizeof(bytes)) == 2);
+    assert(!memcmp(serial_output + sizeof(serial_output) - 2, bytes, 2));
+    assert(serial_write(bytes, 0, 1) == (size_t)-FS_EIO);
 }
 
 static void test_input(void)
@@ -419,7 +487,11 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "framebuffer"))
         test_framebuffer();
     else if (!strcmp(argv[1], "input"))
+    {
         test_input();
+        test_serial_input();
+        test_serial_output();
+    }
     else if (!strcmp(argv[1], "audio"))
         test_audio();
     else if (!strcmp(argv[1], "ioctl"))

@@ -50,7 +50,7 @@ int fs_pipe2(int descriptors[2], int flags);
 int fs_memfd_create(const char *name, unsigned flags);
 
 /*
- * Pipe calls return -EAGAIN when they cannot progress. The syscall layer may
+ * Stream calls return -EAGAIN when they cannot progress. The syscall layer may
  * reschedule and retry a blocking call; O_NONBLOCK callers receive the error.
  */
 bool fs_is_nonblocking(int fd);

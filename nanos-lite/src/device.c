@@ -3,6 +3,7 @@
 #include <common.h>
 #include <device.h>
 #include <memory.h>
+#include <poll.h>
 #include <proc.h>
 #include <stdint.h>
 #include <sys/audio.h>
@@ -648,17 +649,53 @@ size_t mouse_read(void *buf, size_t offset, size_t len)
     return copy_event_record(buf, len, event, event_len);
 }
 
+static bool has_uart;
+
+int device_serial_events(void)
+{
+    if (!has_uart)
+        return POLLHUP;
+
+    const AM_UART_STATUS_T status = io_read(AM_UART_STATUS);
+    return (status.readable ? POLLIN : 0) | (status.eof ? POLLHUP : 0) | (status.error ? POLLERR : 0);
+}
+
+size_t serial_read(void *buf, size_t offset, size_t len)
+{
+    (void)offset;
+    uint8_t *bytes = buf;
+    size_t count = 0;
+
+    /* The trap path serialises readers. Only consume RX after a positive
+     * status check, as every byte value (including 0xff) is valid input. */
+    while (count < len)
+    {
+        const int events = device_serial_events();
+        if (!(events & POLLIN))
+        {
+            if (count)
+                break;
+
+            if (events & POLLERR)
+                return (size_t)-FS_EIO;
+
+            return events & POLLHUP ? 0 : (size_t)-FS_EAGAIN;
+        }
+
+        bytes[count++] = (uint8_t)io_read(AM_UART_RX).data;
+    }
+
+    return count;
+}
+
 size_t serial_write(const void *buf, size_t offset, size_t len)
 {
     (void)offset;
-    const char *buff = (const char *)buf;
+    if (len == 0)
+        return 0;
 
-    for (size_t i = 0; i < len; i++)
-    {
-        putch(buff[i]);
-    }
-
-    return len;
+    size_t written = putbuf(buf, len);
+    return written ? written : (size_t)-FS_EIO;
 }
 
 int framebuffer_ioctl(unsigned long request, void *argument)
@@ -1095,5 +1132,6 @@ void init_device()
 {
     Log("Initializing devices...");
     ioe_init();
+    has_uart = io_read(AM_UART_CONFIG).present;
     init_fb_backing();
 }

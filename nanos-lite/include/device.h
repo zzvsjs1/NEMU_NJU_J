@@ -8,6 +8,8 @@
 void device_poll(void);
 bool device_input_pending(int display, bool mouse);
 bool device_audio_writable(int group);
+/* Non-consuming POLLIN/POLLHUP/POLLERR snapshot of the shared UART receiver. */
+int device_serial_events(void);
 
 /* These bracket a focus change, never an ordinary CPU context switch.
  * NWM keeps the physical display while the selected audio group changes. */

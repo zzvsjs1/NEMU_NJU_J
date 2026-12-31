@@ -57,6 +57,20 @@ extern "C"
     // ----------------------- TRM: Turing Machine -----------------------
     extern Area heap;
     void putch(char ch);
+    /* Like putch, this is available before ioe_init. Return the number of
+     * bytes accepted synchronously, including any embedded zeroes. */
+#if defined(__PLATFORM_NEMU)
+    size_t putbuf(const void *data, size_t size);
+#else
+    static inline size_t putbuf(const void *data, size_t size)
+    {
+        const char *bytes = (const char *)data;
+        for (size_t i = 0; i < size; ++i)
+            putch(bytes[i]);
+
+        return size;
+    }
+#endif
     void halt(int code) __attribute__((__noreturn__));
 
     // -------------------- IOE: Input/Output Devices --------------------

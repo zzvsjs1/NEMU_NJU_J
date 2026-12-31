@@ -7,7 +7,12 @@
 #include <memory/vaddr.h>
 #include <utils.h>
 
-static int is_batch_mode = false;
+static bool is_batch_mode;
+
+bool sdb_is_batch_mode(void)
+{
+    return is_batch_mode;
+}
 
 void init_regex();
 void init_wp_pool();

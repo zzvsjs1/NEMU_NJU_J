@@ -31,11 +31,28 @@
  * range.  Keep framebuffer and audio sample storage outside the small control
  * page because bulk pixel/sample traffic would otherwise overlap registers.
  */
-#define SERIAL_PORT (DEVICE_BASE + 0x00003f8)
 #define KBD_ADDR (DEVICE_BASE + 0x0000060)
 #define MOUSE_ADDR (DEVICE_BASE + 0x0000070)
 #define RTC_ADDR (DEVICE_BASE + 0x0000048)
 #define VGACTL_ADDR (DEVICE_BASE + 0x0000100)
+
+#define SERIAL_PORT (DEVICE_BASE + 0x00003f8)
+/* Preserve the byte data port and 16550 line-status bits 0, 5 and 6.
+ * TX_SRC and TX_SIZE are NEMU extensions. A 32-bit size write synchronously
+ * submits a guest virtual range. Reading it back returns bytes accepted. */
+enum
+{
+    NEMU_UART_DATA = 0,
+    NEMU_UART_LSR = 5,
+    NEMU_UART_RX_READY = 0x01,
+    NEMU_UART_RX_ERROR = 0x02,
+    NEMU_UART_RX_EOF = 0x80,
+    NEMU_UART_TX_EMPTY = 0x60,
+    NEMU_UART_TX_SRC = 8,
+    NEMU_UART_TX_SIZE = 12,
+    NEMU_UART_REG_BYTES = 16,
+    NEMU_UART_MAX_WRITE = 4096,
+};
 
 enum
 {

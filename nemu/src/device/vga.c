@@ -3,6 +3,7 @@
 #include <isa.h>
 
 #include <memory/paddr.h>
+#include "guest-read.h"
 #include <utils.h>
 
 #if defined(CONFIG_VGA_SHOW_SCREEN) && !defined(CONFIG_TARGET_AM)
@@ -209,55 +210,6 @@ static void vga_fps_count_blit(uint64_t bytes)
 }
 #endif
 
-static bool vga_guest_read_chunk(vaddr_t addr, size_t wanted, uint8_t **host, size_t *len)
-{
-    if (wanted == 0)
-        return false;
-
-    paddr_t paddr = 0;
-    const int mmu = isa_mmu_check(addr, 1, MEM_TYPE_READ);
-
-    if (mmu == MMU_DIRECT)
-    {
-        paddr = (paddr_t)addr;
-    }
-    else if (mmu == MMU_TRANSLATE)
-    {
-        const paddr_t ret = isa_mmu_translate(addr, 1, MEM_TYPE_READ);
-
-        if ((ret & (paddr_t)VGA_PAGE_MASK) != MEM_RET_OK)
-        {
-            return false;
-        }
-
-        paddr = (ret & ~(paddr_t)VGA_PAGE_MASK) | (paddr_t)(addr & VGA_PAGE_MASK);
-    }
-    else
-    {
-        return false;
-    }
-
-    if (!in_pmem(paddr))
-        return false;
-
-    size_t chunk = VGA_PAGE_SIZE - (size_t)(addr & VGA_PAGE_MASK);
-    const paddr_t pmem_end = (paddr_t)CONFIG_MBASE + (paddr_t)CONFIG_MSIZE;
-
-    if ((paddr_t)(paddr + chunk) > pmem_end)
-    {
-        chunk = (size_t)(pmem_end - paddr);
-    }
-
-    if (chunk > wanted)
-    {
-        chunk = wanted;
-    }
-
-    *host = guest_to_host(paddr);
-    *len = chunk;
-    return chunk > 0;
-}
-
 static bool vga_guest_write_chunk(vaddr_t addr, size_t wanted, uint8_t **host, size_t *len, paddr_t *paddr_out)
 {
     if (wanted == 0)
@@ -319,7 +271,7 @@ static bool vga_copy_backing(vaddr_t src, vaddr_t dst, uint32_t bytes)
     uint8_t *source, *destination;
     size_t available;
     paddr_t address;
-    if (!vga_guest_read_chunk(src, bytes, &source, &available) || available != bytes)
+    if (!device_guest_read_chunk(src, bytes, &source, &available) || available != bytes)
         return false;
 
     if (!vga_guest_write_chunk(dst, bytes, &destination, &available, &address) || available != bytes)
@@ -362,7 +314,7 @@ static void vga_blit_from_guest(vaddr_t src, int x, int y, int w, int h)
             size_t chunk = 0;
             const vaddr_t cur = row_src + (vaddr_t)done;
             const size_t remain = row_bytes - done;
-            Assert(vga_guest_read_chunk(cur, remain, &host, &chunk), "vga: cannot translate blit source vaddr=" FMT_WORD, (word_t)cur);
+            Assert(device_guest_read_chunk(cur, remain, &host, &chunk), "vga: cannot translate blit source vaddr=" FMT_WORD, (word_t)cur);
             memcpy(dst + done, host, chunk);
             done += chunk;
         }
