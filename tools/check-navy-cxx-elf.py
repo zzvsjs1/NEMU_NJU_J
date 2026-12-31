@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate static RV64 objects against the Navy C++ runtime."""
+"""Validate static RISC-V objects against the Navy C++ runtime."""
 
 import argparse
 import os
@@ -8,6 +8,15 @@ import re
 import subprocess
 import sys
 from typing import NamedTuple
+
+
+# All profiles use soft float and uncompressed instructions. The embedded
+# ABI additionally requires EF_RISCV_RVE, independently of Tag_RISCV_arch.
+TARGETS = {
+    "riscv32": ("ELF32", "rv32i", 0),
+    "riscv32e": ("ELF32", "rv32e", 0x8),
+    "riscv64": ("ELF64", "rv64i", 0),
+}
 
 
 class Section(NamedTuple):
@@ -20,7 +29,7 @@ class Section(NamedTuple):
     alignment: str
 
 
-def check(path: Path, *, pthread: bool = True) -> None:
+def check(path: Path, *, isa: str = "riscv64", pthread: bool = True) -> None:
     prefix = os.environ.get("CROSS_COMPILE", "riscv64-unknown-elf-")
     output = subprocess.check_output(
         [prefix + "readelf", "-W", "-h", "-A", "-S", "-l", str(path)],
@@ -37,10 +46,11 @@ def check(path: Path, *, pthread: bool = True) -> None:
         raise ValueError("no ELF objects found")
 
     for member in objects:
-        check_object(member, pthread=pthread)
+        check_object(member, isa=isa, pthread=pthread)
 
     storage = "static TLS support" if pthread else "no TLS"
-    print(f"PASS: RV64 soft-float, supported ISA and {storage}: {path.name}")
+    label = isa.replace("riscv", "RV").upper()
+    print(f"PASS: {label} soft-float, supported ISA and {storage}: {path.name}")
 
 
 def check_tls(output: str, sections: list[Section], *, executable: bool, pthread: bool) -> None:
@@ -83,9 +93,13 @@ def check_tls(output: str, sections: list[Section], *, executable: bool, pthread
             raise ValueError(f"invalid TLS initialiser offset: {name}")
 
 
-def check_object(output: str, *, pthread: bool = True) -> None:
-    if re.findall(r"Class:\s+(\S+)", output) != ["ELF64"]:
-        raise ValueError("expected exclusively ELF64 objects")
+def check_object(output: str, *, isa: str = "riscv64", pthread: bool = True) -> None:
+    if not pthread and isa != "riscv64":
+        raise ValueError("the legacy runtime only supports riscv64")
+
+    elf_class, base_isa, expected_flags = TARGETS[isa]
+    if re.findall(r"Class:\s+(\S+)", output) != [elf_class]:
+        raise ValueError(f"expected exclusively {elf_class} objects")
 
     if not re.search(r"Data:\s+2's complement, little endian", output):
         raise ValueError("expected little-endian objects")
@@ -95,8 +109,8 @@ def check_object(output: str, *, pthread: bool = True) -> None:
 
     flags = re.findall(r"Flags:\s+(0x[0-9a-fA-F]+)", output)
 
-    if len(flags) != 1 or int(flags[0], 16) != 0:
-        raise ValueError("found compressed, embedded or non-soft-float ABI flags")
+    if len(flags) != 1 or int(flags[0], 16) != expected_flags:
+        raise ValueError(f"expected {isa} soft-float ABI flags {expected_flags:#x}, got {flags}")
 
     architectures = re.findall(r'Tag_RISCV_arch:\s+"([^"]+)"', output)
 
@@ -106,11 +120,13 @@ def check_object(output: str, *, pthread: bool = True) -> None:
     for architecture in architectures:
         parts = architecture.split("_")
 
-        if not re.fullmatch(r"rv64i\d+p\d+", parts[0]):
+        if not re.fullmatch(rf"{base_isa}\d+p\d+", parts[0]):
             raise ValueError(f"unexpected base ISA: {architecture}")
 
         # GCC records both the A extension and its component extensions.
-        allowed = "m|zicsr|zifencei|zmmul"
+        allowed = "m|zicsr|zmmul"
+        if isa == "riscv64":
+            allowed += "|zifencei"
         if pthread:
             allowed += "|a|zaamo|zalrsc"
 
@@ -143,6 +159,7 @@ def check_object(output: str, *, pthread: bool = True) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--isa", choices=TARGETS, default="riscv64", help="target ISA (default: riscv64)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--pthread", action="store_true", help="use the default threaded ABI")
     mode.add_argument("--legacy", action="store_true", help="inspect older RV64IM binaries without TLS")
@@ -151,6 +168,6 @@ if __name__ == "__main__":
 
     for argument in args.files:
         try:
-            check(argument, pthread=not args.legacy)
+            check(argument, isa=args.isa, pthread=not args.legacy)
         except (ValueError, subprocess.CalledProcessError) as error:
             sys.exit(f"{argument}: {error}")

@@ -6,7 +6,7 @@ include $(NAVY_HOME)/scripts/runtime/versions.mk
 NAVY_PREBUILT := $(if $(NAVY_CXX_PROFILE),$(NAVY_CXX_SYSROOT))
 NAVY_RUNTIME_DIR := $(NAVY_HOME)/runtime/build/$(ISA)
 ifneq ($(NAVY_CXX_PROFILE),)
-NAVY_RUNTIME_DIR := $(or $(NAVY_CXX_BUILD_DIR),$(NAVY_HOME)/runtime/cxx/build)/pthread
+NAVY_RUNTIME_DIR := $(or $(NAVY_CXX_BUILD_DIR),$(NAVY_HOME)/runtime/cxx/build)/$(NAVY_CXX_DIR_$(ISA))
 endif
 NAVY_SYSROOT := $(or $(NAVY_PREBUILT),$(NAVY_RUNTIME_DIR)/sysroot/$(NAVY_TARGET))
 NAVY_MANIFEST := $(NAVY_SYSROOT)/build-manifest.txt

@@ -11,7 +11,7 @@ emulator_isa=$isa
 case "$isa" in
     riscv64) preset=riscv64-am-headless_defconfig ;;
     riscv32) preset=riscv32-am-headless-jit_defconfig ;;
-    riscv32e) preset=riscv32e-nanos-headless_defconfig; emulator_isa=riscv32 ;;
+    riscv32e) preset=riscv32e-am-headless_defconfig; emulator_isa=riscv32 ;;
     x86) preset=x86-am_defconfig ;;
     mips32) preset=mips32-am-headless_defconfig ;;
     *) printf 'Unsupported ISA %s\n' "$isa" >&2; exit 2 ;;
@@ -75,8 +75,8 @@ for size in 64M 32G; do
     python3 navy-apps/scripts/mkfat32.py "$work/root" "$work/build/ramdisk.img"
 
     if [[ $size == 32G ]]; then
-        # Move the one-cluster root near the end. Both directory access and
-        # allocations adjacent to the parent must now use offsets above 4 GiB.
+        # Place the root and the next allocations above 4 GiB so the host
+        # can check both directory and file writes at large offsets.
         python3 - "$work/$size.img" <<'PY'
 import struct
 import sys
@@ -103,9 +103,13 @@ with open(sys.argv[1], 'r+b') as image:
         image.write(bytes(4))
         image.seek(fat + new_root * 4)
         image.write(eoc)
-    for sector in (0, int.from_bytes(boot[50:52], 'little')):
+    fsinfo, backup = struct.unpack_from('<HH', boot, 48)
+    for sector in (0, backup):
         image.seek(sector * 512 + 44)
         image.write(struct.pack('<I', new_root))
+        # New chains start at the FSInfo hint, independently of the parent.
+        image.seek((sector + fsinfo) * 512 + 492)
+        image.write(struct.pack('<I', new_root + 1))
 PY
     fi
 

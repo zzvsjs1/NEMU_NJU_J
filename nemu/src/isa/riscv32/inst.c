@@ -375,7 +375,6 @@ static void riscv_store(Decode *s, word_t addr, int len, word_t value)
     }
 }
 
-#ifdef RISCV_HAS_A
 /* The A extension combines Zalrsc and Zaamo. Reject reserved encodings before
  * checking the address, even if the same operand would also fault. */
 static void riscv_atomic(Decode *s, int rd, word_t addr, word_t value)
@@ -471,7 +470,6 @@ static void riscv_atomic(Decode *s, int rd, word_t addr, word_t value)
     const word_t old = lr ? pmem_load_reserved(&access) : pmem_atomic(&access, op, value, 0);
     R(rd) = len == 4 ? riscv_sext32(old) : old;
 }
-#endif
 
 /*
  * Check JAL, JALR, and taken-branch targets.  This implementation has no
@@ -1023,9 +1021,7 @@ static int decode_exec(Decode *s)
         }
     });
 
-#ifdef RISCV_HAS_A
     INSTPAT("??????? ????? ????? ??? ????? 01011 11", amo, R, riscv_atomic(s, rd, src1, src2));
-#endif
 
     /* Stores already invalidate translated code on each physical write. */
     INSTPAT("??????? ????? ????? 000 ????? 00011 11", fence, N, __atomic_thread_fence(__ATOMIC_SEQ_CST));

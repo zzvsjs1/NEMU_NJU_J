@@ -1,8 +1,8 @@
 # Navy pthread runtime
 
-RV32, RV32E+A and RV64 Nanos programs include pthread
+RV32, RV32E and RV64 Nanos programs include pthread
 support by default. `legacy` and `pthread` are aliases for the same C build.
-RV64 also has a [C++ sysroot](../../../../runtime/cxx/README.md) selected by
+Each ABI also has a [C++ sysroot](../../../../runtime/cxx/README.md) selected by
 `cxx` or `cxx-pthread`. Build from the repository root. Guest x86 and MIPS32
 support is future work.
 
@@ -180,7 +180,7 @@ entire allocated heap at that point.
 
 | Target | Heap before (bytes) | Heap after (bytes) | Saving (bytes) |
 | --- | ---: | ---: | ---: |
-| RV32 and RV32E+A | 383,556 | 348,724 | 34,832 |
+| RV32 and RV32E | 383,556 | 348,724 | 34,832 |
 | RV64 | 476,688 | 420,192 | 56,496 |
 
 The [miniSDL capacity test](../../../../tests/miniSDL-thread-test/main.c)

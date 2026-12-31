@@ -1,10 +1,19 @@
 # Optional Navy C++ runtime
 
-Navy supplies one static C++ runtime for RV64 Nanos-lite applications. It
+Navy supplies a static C++ runtime for each RISC-V Nanos-lite ABI. It
 combines Newlib, libm, libstdc++, the C++ ABI runtime and the unwinder with
 POSIX threads and static TLS. It uses GNU17, C++23, exceptions, RTTI,
-`rv64ima_zicsr_zifencei`, little-endian `lp64`, software floating-point and
-strict alignment. Applications that never start a worker use the same runtime.
+little-endian byte order, software floating point and strict alignment.
+
+| Navy ISA | Compiler architecture | ABI | Directory under `navy-apps/runtime/cxx/build/` |
+| --- | --- | --- | --- |
+| `riscv32` | `rv32ima_zicsr` | `ilp32` | `riscv32/` |
+| `riscv32e` | `rv32ema_zicsr` | `ilp32e` | `riscv32e/` |
+| `riscv64` | `rv64ima_zicsr_zifencei` | `lp64` | `pthread/` |
+
+All three NEMU targets provide the A extension. RV32E uses the shared
+`riscv32e-am-headless_defconfig` preset for AM and Nanos-lite.
+Bare AM programmes have their own startup and freestanding runtime.
 
 ## Build and check
 
@@ -13,12 +22,14 @@ also builds the runtime if needed.
 
 ```bash
 source scripts/setup-env.sh
-bash tools/build-navy-cxx-runtime.sh
-bash tools/check-navy-cxx.sh
+bash tools/build-navy-cxx-runtime.sh riscv32
+bash tools/build-navy-cxx-runtime.sh riscv32e
+bash tools/check-navy-cxx.sh riscv32
+bash tools/check-navy-cxx.sh riscv32e
 ```
 
-The builder writes to `navy-apps/runtime/cxx/build/pthread/`. It accepts
-`--pthread` for older callers. It leaves the previous `build/sysroot/` intact.
+Both commands accept one ISA, default to `riscv64` and accept a leading
+`--pthread` for older callers. The builder leaves the previous `build/sysroot/` intact.
 
 The full check validates the library archives and boots both `cpp-runtime-test`
 and `cpp-thread-test` in Nanos-lite. Each run uses a private writable disk
@@ -26,13 +37,14 @@ image and requires the final destruction marker and a good NEMU trap. The
 runner uses a private NEMU configuration and removes its temporary
 directory on exit. Set `KEEP_TEST_ARTIFACTS=1` to retain the logs and images.
 
-To exercise the prepared runtime with both the interpreter and the JIT, run
-`bash tools/check-nanos-threads.sh --cxx riscv64`.
+Run `bash tools/check-nanos-threads.sh --cxx all` to exercise threads with
+the interpreter on all three targets and the JIT on RV32 and RV64.
 
 The ELF checker validates each archive member and requires a single static
 TLS template in executables. It accepts the A extension and its components,
 and rejects unsupported ISA extensions, oversized TLS alignment and mismatched
-ABI flags. Its `--pthread` flag selects the default behaviour. Use
+ABI flags. Pass `--isa riscv32` or `--isa riscv32e` for 32-bit inputs.
+Its `--pthread` flag selects the default behaviour. Use
 `python3 tools/check-navy-cxx-elf.py --legacy FILE` only to inspect previously
 built RV64IM objects and executables without TLS.
 
@@ -54,11 +66,11 @@ The build accepts the following environment overrides.
 | Variable | Purpose |
 | --- | --- |
 | `CROSS_COMPILE` | Compiler/binutils prefix, default `riscv64-unknown-elf-` |
-| `NAVY_CXX_BUILD_DIR` | Parent of the generated `pthread/` directory |
+| `NAVY_CXX_BUILD_DIR` | Parent of the three ABI directories listed above |
 | `JOBS` | Parallel library compilation jobs, default 8 |
 
 Use absolute paths because configure and make change working directories
-during the build. The `pthread/` directory contains the build logs, sysroot,
+during the build. Each ABI directory contains its own build logs, sysroot,
 lock and configuration fingerprint. Changes to the recipe, compiler or
 platform headers invalidate stale products. Cleaning the entire
 `runtime/cxx/build` directory removes all sysroots under it.
@@ -82,14 +94,14 @@ make -C navy-apps/apps/my-cpp-app ISA=riscv64
 ```
 
 The compatibility name `NAVY_RUNTIME=cxx` selects the same runtime. Both
-names produce objects, archives and executables with the `riscv64-cxx`
+names produce objects, archives and executables with the `<ISA>-cxx`
 suffix. Navy rebuilds the OS and application-library adapters against the
 matching headers. The sysroot supplies the C library and compiler runtime.
 
 The application build prepares its sysroot automatically. Set
 `NAVY_CXX_BUILD_DIR` to change the build location. To use a prepared sysroot
 read-only, set `NAVY_CXX_SYSROOT` to its `riscv64-unknown-elf` directory.
-The manifest must match the compiler, runtime profile and Newlib pin.
+The manifest must match the compiler, ISA, runtime profile and Newlib pin.
 
 ## Runtime ownership
 
@@ -150,14 +162,14 @@ The program in `navy-apps/tests/cpp-runtime-test` covers the following cases.
 - Priority-constructor exceptions, 96 exit callbacks and global destruction.
 
 The threaded program in `navy-apps/tests/cpp-thread-test` additionally
-checks concurrent exceptions, shared static initialisation, 32-bit and 64-bit
-atomics, packed byte and halfword updates, resource ownership across threads,
+checks concurrent exceptions, shared static initialisation, 32-bit atomic
+operations, packed byte and halfword updates, resource ownership across threads,
 timed waits, 768 simultaneously held locks, 1,200 pairs of short-lived locks,
 contended `call_once` retry, thread-exit notifications and TLS destruction
 when returning from main, calling `std::exit` and calling `pthread_exit`.
 
-The runtime targets RV64 only. Dynamic linking is unsupported. Threaded
-programs run on one emulated CPU. Explicit `pthread_exit` and deferred
+Dynamic linking is unsupported. Threaded programs run on one emulated CPU.
+Explicit `pthread_exit` and deferred
 POSIX cancellation run cleanup handlers without unwinding automatic C++
 objects. Use cooperative shutdown and return normally from C++ workers
 that own resources in automatic objects. Locale support is

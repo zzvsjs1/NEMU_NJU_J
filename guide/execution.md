@@ -21,8 +21,7 @@ as defaults. Use a matching NEMU configuration and guest architecture.
 | `riscv64-am-headless-jit_defconfig` | `riscv64-nemu` | JIT timing without counters |
 | `riscv64-am-headless-jit-stats_defconfig` | `riscv64-nemu` | JIT diagnostics |
 | `riscv32-am-headless-jit_defconfig` | `riscv32-nemu` | RV32 JIT with counters |
-| `riscv32e-am-headless_defconfig` | `riscv32e-nemu` | Bare-metal RV32E interpreter without A |
-| `riscv32e-nanos-headless_defconfig` | `riscv32e-nemu` | Nanos-lite RV32E interpreter with A |
+| `riscv32e-am-headless_defconfig` | `riscv32e-nemu` | RV32E interpreter for both AM and Nanos-lite |
 | `x86-am-jit_defconfig` | `x86-nemu` | IA-32 JIT with counters |
 
 Loading a preset replaces `nemu/.config`. For example, to build the RV64 JIT and run CoreMark, use
@@ -41,18 +40,18 @@ function tracing, watchpoints and DiffTest disabled. The RV64 executable keeps t
 
 NEMU uses the host compiler. AM and Navy use GNU17 and C++23, with `riscv64-unknown-elf-`
 as the default RISC-V tool prefix. Set `CROSS_COMPILE` to use another compatible toolchain.
-The standalone AM and Navy application builds use these defaults.
+Standalone AM and Navy applications use the same architecture and ABI on each target.
 
-| Target | Standalone AM | Navy on Nanos-lite | ABI |
-| --- | --- | --- | --- |
-| RV32 | `rv32im_zicsr` | `rv32ima_zicsr` | `ilp32` |
-| RV32E | `rv32em_zicsr` | `rv32ema_zicsr` | `ilp32e` |
-| RV64 | `rv64im_zicsr_zifencei` | `rv64ima_zicsr_zifencei` | `lp64` |
+| Target | Architecture | ABI |
+| --- | --- | --- |
+| RV32 | `rv32ima_zicsr` | `ilp32` |
+| RV32E | `rv32ema_zicsr` | `ilp32e` |
+| RV64 | `rv64ima_zicsr_zifencei` | `lp64` |
 
-Nanos-lite selects `RV32E_A=1` for the RV32E AM build. Guest IA-32 and
+All three targets include the A extension. Guest IA-32 and
 MIPS32 ports of the [threaded runtime](../nanos-lite/THREADS.md) are future work.
 See the [toolchain check](../navy-apps/tests/toolchain-test/README.md) and the optional
-[RV64 C++ runtime](../navy-apps/runtime/cxx/README.md).
+[Navy C++ runtime](../navy-apps/runtime/cxx/README.md).
 
 ## Runtime options
 
@@ -80,8 +79,8 @@ enables native `IDIV`. Leave these at their defaults when collecting a baseline.
 RV32 and RV64 share the [instruction decoder](../nemu/src/isa/riscv32/inst.c).
 `nemu/src/isa/riscv64` is a symbolic link to `riscv32`. The decoder implements
 RV32IMA and RV64IMA, including RV64 word operations, CSR access and optional
-scalar floating point. RV32E has 16 integer registers and supports A only
-with `CONFIG_RV32E_A`. Compressed, vector and hypervisor instructions are
+scalar floating point. The RV32E target implements RV32EMA with 16 integer
+registers. Compressed, vector and hypervisor instructions are
 outside the implemented set.
 
 A provides word LR/SC and AMOs, plus doubleword forms on RV64. Both JITs

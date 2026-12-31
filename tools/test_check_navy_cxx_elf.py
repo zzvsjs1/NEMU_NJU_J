@@ -26,10 +26,10 @@ class ElfChecks(unittest.TestCase):
         self.directory = Path(self.temporary.name)
         self.prefix = os.environ.get("CROSS_COMPILE", "riscv64-unknown-elf-")
 
-    def compile(self, name, source, arch="rv64im_zicsr_zifencei", extra=()):
+    def compile(self, name, source, arch="rv64im_zicsr_zifencei", extra=(), *, abi="lp64"):
         path = self.directory / name
         subprocess.run(
-            [self.prefix + "gcc", "-std=gnu17", "-march=" + arch, "-mabi=lp64",
+            [self.prefix + "gcc", "-std=gnu17", "-march=" + arch, "-mabi=" + abi,
              *extra, "-c", "-x", "c", "-", "-o", str(path)],
             input=source, text=True, check=True, capture_output=True,
         )
@@ -39,7 +39,7 @@ class ElfChecks(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             checker.check(path, **options)
 
-    def executable(self, *, threaded=True):
+    def executable(self, *, threaded=True, arch="rv64ima_zicsr_zifencei", abi="lp64"):
         source = """
             STORAGE int value = 1;
             _Alignas(64) STORAGE int zero;
@@ -47,10 +47,13 @@ class ElfChecks(unittest.TestCase):
             __attribute__((section(".preinit_array"))) void (*preinit)(void) = _start;
         """
         path = self.directory / ("threaded.elf" if threaded else "legacy.elf")
-        arch = "rv64ima" if threaded else "rv64im"
+
+        if not threaded:
+            arch = "rv64im_zicsr_zifencei"
+
         storage = "_Thread_local" if threaded else ""
         subprocess.run(
-            [self.prefix + "gcc", f"-march={arch}_zicsr_zifencei", "-mabi=lp64", f"-DSTORAGE={storage}",
+            [self.prefix + "gcc", f"-march={arch}", f"-mabi={abi}", f"-DSTORAGE={storage}",
              "-nostdlib", "-funwind-tables", "-static", "-x", "c", "-", "-o", str(path)],
             input=source, text=True, check=True, capture_output=True,
         )
@@ -69,6 +72,40 @@ class ElfChecks(unittest.TestCase):
                 self.assertIn("static TLS template", result.stderr)
 
         subprocess.run([*command, "--legacy", legacy], check=True, capture_output=True)
+
+    def test_rv32_executables_require_matching_abi(self):
+        for isa, arch, abi, other in (
+            ("riscv32", "rv32ima_zicsr", "ilp32", "riscv32e"),
+            ("riscv32e", "rv32ema_zicsr", "ilp32e", "riscv32"),
+        ):
+            with self.subTest(isa=isa):
+                path = self.executable(arch=arch, abi=abi)
+                subprocess.run(
+                    [sys.executable, checker.__file__, "--isa", isa, path],
+                    check=True, capture_output=True,
+                )
+                with self.assertRaisesRegex(ValueError, "ELF64"):
+                    self.check(path)
+                with self.assertRaisesRegex(ValueError, "ABI flags"):
+                    self.check(path, isa=other)
+                with self.assertRaisesRegex(ValueError, "legacy"):
+                    self.check(path, isa=isa, pthread=False)
+
+    def test_rv32_base_must_match_even_with_matching_flags(self):
+        path = self.compile("base.o", "int value;", "rv32ima_zicsr", abi="ilp32")
+        # Set EF_RISCV_RVE without changing the independent architecture tag.
+        image = bytearray(path.read_bytes())
+        image[36:40] = (0x8).to_bytes(4, "little")
+        path.write_bytes(image)
+        with self.assertRaisesRegex(ValueError, "base ISA"):
+            self.check(path, isa="riscv32e")
+
+    def test_rv32_rejects_hardware_float_and_unsupported_extensions(self):
+        for abi, reason in (("ilp32f", "ABI flags"), ("ilp32", "unsupported extension")):
+            with self.subTest(abi=abi):
+                path = self.compile("float.o", "int value;", "rv32imaf_zicsr", abi=abi)
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.check(path, isa="riscv32")
 
     def test_accepts_tls_and_a_extension(self):
         path = self.compile("tls.o", "__thread int value = 1;", "rv64ima_zicsr_zifencei")

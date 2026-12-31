@@ -72,15 +72,6 @@ else
 HAS_NAVY = 1
 RAMDISK_FILE = build/ramdisk.img
 
-# Nanos user programmes use word atomics. A bare RV32E AM build still uses
-# its own preset, which deliberately omits A.
-ifeq ($(ARCH),riscv32e-nemu)
-export RV32E_A := 1
-ifneq ($(RV32E_A),1)
-$(error Nanos requires RV32E_A=1 for its user runtime)
-endif
-endif
-
 ifeq ($(NANOS_SCHED),foreground)
 CFLAGS += -DNANOS_PREFER_FOREGROUND
 else ifneq ($(NANOS_SCHED),fair)

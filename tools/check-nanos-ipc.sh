@@ -19,7 +19,7 @@ for guest_isa in "$@"; do
     emulator_isa=$guest_isa
     case "$guest_isa" in
         riscv32) defconfig=riscv32-am-headless-jit_defconfig ;;
-        riscv32e) defconfig=riscv32e-nanos-headless_defconfig; emulator_isa=riscv32 ;;
+        riscv32e) defconfig=riscv32e-am-headless_defconfig; emulator_isa=riscv32 ;;
         riscv64) defconfig=riscv64-am-headless_defconfig ;;
         *) printf 'Unsupported guest ISA: %s\n' "$guest_isa" >&2; exit 2 ;;
     esac

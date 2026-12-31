@@ -335,6 +335,7 @@ void check_instructions(void)
     check(misa & 1);
     check_widths();
 #ifdef __riscv_e
+    check((misa & (1u << ('E' - 'A'))) && !(misa & (1u << ('I' - 'A'))));
     check_rv32e_operands();
 #endif
     check_reservations();

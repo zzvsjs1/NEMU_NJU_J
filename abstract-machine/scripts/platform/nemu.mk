@@ -12,6 +12,9 @@ AM_SRCS := platform/nemu/trm.c \
 
 CFLAGS    += -fdata-sections -ffunction-sections
 CFLAGS    += -I$(AM_HOME)/am/src/platform/nemu/include
+ifneq ($(filter riscv32 riscv32e riscv64,$(ISA)),)
+CXXFLAGS  += -fuse-cxa-atexit
+endif
 LDSCRIPTS += $(AM_HOME)/scripts/linker.ld
 LDFLAGS   += --defsym=_pmem_start=0x80000000 --defsym=_entry_offset=0x0
 LDFLAGS   += --gc-sections -e _start
@@ -27,11 +30,10 @@ NEMU_DEFCONFIG_FILE = $(NEMU_HOME)/configs/$(NEMU_DEFCONFIG)
 NEMU_CONFIG_STAMP_TEXT = $(NEMU_DEFCONFIG) $(wordlist 1,2,$(shell cksum "$(NEMU_DEFCONFIG_FILE)" 2>/dev/null))
 
 # A manual defconfig change does not update AM's stamp. Check the actual
-# register set and atomic extension both before reusing it and after setup.
+# register set both before reusing it and after setup.
 NEMU_ISA_MATCH = grep -qx 'CONFIG_ISA_$(NEMU_CONFIG_ISA)=y' "$(NEMU_HOME)/.config"
 ifeq ($(ISA),riscv32e)
 NEMU_ISA_MATCH += && grep -qx 'CONFIG_RVE=y' "$(NEMU_HOME)/.config"
-NEMU_ISA_MATCH += && $(if $(filter 1,$(RV32E_A)),,!) grep -qx 'CONFIG_RV32E_A=y' "$(NEMU_HOME)/.config"
 else ifeq ($(ISA),riscv32)
 NEMU_ISA_MATCH += && ! grep -qx 'CONFIG_RVE=y' "$(NEMU_HOME)/.config"
 endif

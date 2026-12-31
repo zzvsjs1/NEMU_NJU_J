@@ -37,7 +37,9 @@
         ioe_write(reg, &__io_param); \
     })
 
+#ifndef __cplusplus
 #define static_assert(const_cond) static char CONCAT(_static_assert_, __LINE__)[(const_cond) ? 1 : -1] __attribute__((unused))
+#endif
 
 // panic() avoids libc formatting so it remains usable very early in startup,
 // before malloc, stdio buffers, or a full kernel console have been initialised.

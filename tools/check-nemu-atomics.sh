@@ -5,15 +5,15 @@ set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 if (( $# == 0 )) || [[ $# == 1 && $1 == all ]]; then
-    set -- riscv32 riscv64 riscv32e riscv32e-nanos
+    set -- riscv32 riscv64 riscv32e
 fi
 
 needs_softfloat=0
 for isa in "$@"; do
     case $isa in
         riscv32|riscv64) needs_softfloat=1 ;;
-        riscv32e|riscv32e-nanos) ;;
-        *) printf 'Usage: %s [all | riscv32 riscv64 riscv32e riscv32e-nanos]\n' "$0" >&2; exit 2 ;;
+        riscv32e) ;;
+        *) printf 'Usage: %s [all | riscv32 riscv64 riscv32e]\n' "$0" >&2; exit 2 ;;
     esac
 done
 
@@ -34,7 +34,7 @@ source tools/test-workspace.sh
 setup_test_workspace nemu-atomics
 work=$test_dir
 cd "$work"
-unset ISA ARCH GUEST_ISA ENGINE NEMU_DEFCONFIG RV32E_A CROSS_COMPILE COMPILE_COMMANDS NEMU_EXIT_AFTER_INSTR NEMU_DISK_SNAPSHOT MAKEFLAGS MFLAGS
+unset ISA ARCH GUEST_ISA ENGINE NEMU_DEFCONFIG CROSS_COMPILE COMPILE_COMMANDS NEMU_EXIT_AFTER_INSTR NEMU_DISK_SNAPSHOT MAKEFLAGS MFLAGS
 export PATH="$PATH:/opt/riscv/bin" TMPDIR="$work/tmp" CCACHE_DISABLE=1
 export NAVY_HOME="$work/navy-apps"
 export AM_RUNTIME_DIR="$repo/navy-apps/scripts/runtime"
@@ -46,6 +46,7 @@ truncate -s 512 "$NAVY_HOME/build/ramdisk.img"
 ulimit -c 0
 
 jobs=${JOBS:-2}
+rv32_preset=riscv32-am-headless-jit_defconfig
 
 # The build group captures stderr. Preserve the original stream for failures
 # so tail never appends a copy of a failed build to its own log.
@@ -53,21 +54,13 @@ exec 3>&2
 for isa in "$@"; do
     target=$isa
     arch=$isa-nemu
-    am_options=()
     case $isa in
-        riscv32) preset=riscv32-am-headless-jit_defconfig ;;
+        riscv32) preset=$rv32_preset ;;
         riscv64) preset=riscv64-am-headless-jit-stats_defconfig ;;
-        riscv32e|riscv32e-nanos)
-            target=riscv32
-            arch=riscv32e-nemu
-            if [[ $isa == riscv32e-nanos ]]; then
-                am_options=(RV32E_A=1)
-            fi
-            ;;
+        riscv32e) target=riscv32 ;;
     esac
 
-    # RV32 and both RV32E presets share a NEMU binary name, and both E
-    # guests share AM archive names. Keep objects and configurations separate.
+    # RV32 and RV32E share a NEMU binary name. Keep their builds separate.
     build="$work/$isa"
     cd "$repo"
     rsync -aR --exclude='build/' --exclude='*.o' --exclude='*.d' \
@@ -87,24 +80,29 @@ for isa in "$@"; do
     binary="$target-nemu-interpreter"
     trap 'tail -40 "$build_log" >&3' ERR
     {
-        make -s -j"$jobs" -C "$suite" ARCH="$arch" "${am_options[@]}" image
-        if [[ $arch == riscv32e-nemu ]]; then
-            # Keep the AM stamp but change the emulator underneath it. A
-            # second invocation must restore the requested A extension.
-            make -s -C "$suite" ARCH="$arch" "${am_options[@]}" nemu-config
-            if [[ $isa == riscv32e ]]; then
-                make -s -C "$NEMU_HOME" riscv32e-nanos-headless_defconfig
-            else
-                make -s -C "$NEMU_HOME" riscv32e-am-headless_defconfig
+        make -s -j"$jobs" -C "$suite" ARCH="$arch" image
+        if [[ $isa == riscv32e ]]; then
+            # A manual RV32 selection leaves AM's RV32E stamp intact. AM
+            # must check the actual register set before trusting that stamp.
+            make -s -C "$suite" ARCH="$arch" nemu-config
+            stamp=$(<"$NEMU_HOME/.config.defconfig")
+            [[ $stamp == "riscv32e-am-headless_defconfig "* ]]
+            grep -qx 'CONFIG_RVE=y' "$NEMU_HOME/.config"
+
+            make -s -C "$NEMU_HOME" "$rv32_preset"
+            grep -qx 'CONFIG_ISA_riscv32=y' "$NEMU_HOME/.config"
+            if [[ $(<"$NEMU_HOME/.config.defconfig") != "$stamp" ]] || grep -qx 'CONFIG_RVE=y' "$NEMU_HOME/.config"; then
+                printf 'Expected a plain RV32 configuration with an unchanged RV32E stamp.\n' >&3
+                exit 1
             fi
-            make -s -C "$suite" ARCH="$arch" "${am_options[@]}" nemu-config
+
+            make -s -C "$suite" ARCH="$arch" nemu-config
+            grep -qx 'CONFIG_RVE=y' "$NEMU_HOME/.config"
         else
             make -s -C "$NEMU_HOME" "$preset"
         fi
         make -s -j"$jobs" -C "$NEMU_HOME" SC55_PREPARED=0 SCEMU_PREPARED=0 app
-        if [[ $isa != riscv32e ]]; then
-            make -s -C "$NEMU_HOME" -f Makefile -f "$suite/host.mk" SC55_PREPARED=0 SCEMU_PREPARED=0 atomic-host
-        fi
+        make -s -C "$NEMU_HOME" -f Makefile -f "$suite/host.mk" SC55_PREPARED=0 SCEMU_PREPARED=0 atomic-host
     } > "$build_log" 2>&1
     trap - ERR
 
@@ -132,10 +130,8 @@ for isa in "$@"; do
         python3 "$suite/report.py" "$isa" "$engine"
     done
 
-    if [[ $isa != riscv32e ]]; then
-        if ! NEMU_DISABLE_JIT=0 timeout 30s "$NEMU_HOME/build/atomic-host" > "$isa-state.log" 2>&1 || ! grep -q 'ATOMIC HOST STATE OK' "$isa-state.log"; then
-            tail -30 "$isa-state.log" >&2
-            exit 1
-        fi
+    if ! NEMU_DISABLE_JIT=0 timeout 30s "$NEMU_HOME/build/atomic-host" > "$isa-state.log" 2>&1 || ! grep -q 'ATOMIC HOST STATE OK' "$isa-state.log"; then
+        tail -30 "$isa-state.log" >&2
+        exit 1
     fi
 done

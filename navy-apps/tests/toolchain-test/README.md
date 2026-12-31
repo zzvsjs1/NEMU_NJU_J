@@ -25,7 +25,7 @@ No neighbouring toolchain checkout or configured GCC build is required.
   and automatically migrates the previous clean, detached checkout.
   A different branch or tracked edits must be resolved by the developer.
 - [GNU GCC 16.1.0](https://ftp.gnu.org/gnu/gcc/gcc-16.1.0/gcc-16.1.0.tar.xz)
-  supplies libgcc and the optional RV64 C++ libraries. The first build
+  supplies libgcc and the optional C++ libraries for all three ABIs. The first build
   downloads about 98 MiB, verifies SHA-256 and generates target headers
   and `libgcc.mvars`. It uses the installed cross compiler to compile the
   libraries. The installed compiler and its multilibs stay unchanged.
@@ -41,8 +41,8 @@ Navy configures Newlib and libm for local-exec TLS, retargetable locks,
 64-bit time and software floating point. Libos owns startup, syscalls
 and pthread operations. The [C++ profile](../../runtime/cxx/README.md)
 also builds the C libraries with unwind information for exceptions.
-Both profiles use libgcc built for the requested ISA and ABI. Plain
-32-bit AM kernels use a separate freestanding libgcc without A or TLS.
+Both profiles use libgcc built for the requested ISA and ABI. RISC-V NEMU
+AM kernels include A and use a separate freestanding runtime without TLS.
 The x86 and MIPS32 Navy guest ports remain future work.
 
 Navy compiles RISC-V applications and libraries with separate sections for
@@ -61,7 +61,7 @@ bash tools/check-nanos-ipc.sh
 bash tools/check-navy-cxx.sh
 ```
 
-The first two runners cover RV64, RV32 and RV32E+A. Pass `riscv64`,
+The first two runners cover RV64, RV32 and RV32E. Pass `riscv64`,
 `riscv32` or `riscv32e` to select one. The runners use private NEMU
 configurations, object directories and disk images. They remove temporary
 files on exit, including after failures. Set `KEEP_TEST_ARTIFACTS=1` to
@@ -75,5 +75,6 @@ float. Run just that check with `bash tools/check-libc-soft-math.sh`.
 Success requires a programme marker and a good NEMU trap.
 
 The IPC runner checks audio, process creation, pipes and shared memory.
-The RV64 C++ runner validates the libraries and exercises exceptions,
-RTTI, standard library facilities and threads.
+The C++ runner validates the libraries and exercises exceptions, RTTI,
+standard library facilities and threads. It defaults to RV64. Pass
+`riscv32` or `riscv32e` to check the corresponding 32-bit runtime.

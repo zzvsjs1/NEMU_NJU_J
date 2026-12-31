@@ -51,8 +51,8 @@ endif
 override NAVY_CXX_PROFILE := $(filter cxx cxx-pthread,$(NAVY_RUNTIME))
 ifneq ($(NAVY_CXX_PROFILE),)
 ifneq ($(NAVY_BUILD_GOALS),)
-  ifneq ($(ISA),riscv64)
-    $(error NAVY_RUNTIME=$(NAVY_RUNTIME) currently requires ISA=riscv64)
+  ifeq ($(filter riscv32 riscv32e riscv64,$(ISA)),)
+    $(error NAVY_RUNTIME=$(NAVY_RUNTIME) requires ISA=riscv32, riscv32e or riscv64)
   endif
 endif
 endif

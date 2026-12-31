@@ -14,7 +14,7 @@ for isa in "$@"; do
     machine="$isa"
     case "$isa" in
         riscv32|riscv64) preset="$isa-am-headless-jit_defconfig" ;;
-        riscv32e) machine=riscv32; preset=riscv32e-nanos-headless_defconfig ;;
+        riscv32e) machine=riscv32; preset=riscv32e-am-headless_defconfig ;;
         *) echo "Unsupported ISA: $isa" >&2; exit 2 ;;
     esac
     echo "Building serial-test for $isa"

@@ -7,11 +7,6 @@
 #define RISCV_GPR_NUM MUXDEF(CONFIG_RVE, 16, 32)
 #endif
 
-/* Only NEMU's RV32E targets can omit A. Keep decode and misa in sync. */
-#if !defined(CONFIG_RVE) || defined(CONFIG_RV32E_A)
-#define RISCV_HAS_A 1
-#endif
-
 /*
  * Every instruction supported by this target is a fixed-width, four-byte base
  * instruction.  The compressed C extension is not implemented, so IALIGN is 32

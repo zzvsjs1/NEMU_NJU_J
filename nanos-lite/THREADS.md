@@ -6,7 +6,7 @@ and file descriptors. Processes in an application share a CPU budget. This
 allows games and their workers to progress concurrently
 on a single emulated instruction stream.
 
-This release targets **RV32, RV32E+A and RV64**. Guest x86 (IA-32) and
+This release targets **RV32, RV32E and RV64**. Guest x86 (IA-32) and
 MIPS32 support is future work. Their builds and behaviour are outside this
 test matrix. The x86-64 **host** still runs the RISC-V JIT and native atomics.
 
@@ -14,8 +14,8 @@ test matrix. The x86-64 **host** still runs the RISC-V JIT and native atomics.
 
 | `NAVY_RUNTIME` input | Guest targets | Runtime |
 | --- | --- | --- |
-| Default, `legacy` or `pthread` | RV32, RV32E+A and RV64 | C pthread, local-exec TLS and per-thread Newlib state |
-| `cxx` or `cxx-pthread` | RV64 | The same pthread implementation, POSIX gthreads, C++ TLS destructors, exceptions and atomics |
+| Default, `legacy` or `pthread` | RV32, RV32E and RV64 | C pthread, local-exec TLS and per-thread Newlib state |
+| `cxx` or `cxx-pthread` | RV32, RV32E and RV64 | The same pthread implementation, POSIX gthreads, C++ TLS destructors, exceptions and atomics |
 
 Navy builds one libos implementation for Nanos. The old profile names
 select the same archives as their current counterparts. `ISA=native`
@@ -249,8 +249,8 @@ RV64 also supports doubleword operations.
 The runtime uses local-exec TLS. The loader validates the
 `PT_TLS` template and initialises each thread before it becomes runnable.
 TLS is available in main-program constructors. AM sets up a normal C
-argument for worker entry. Nanos builds for `ARCH=riscv32e-nemu` select
-`RV32E_A=1`, the ILP32E ABI and `riscv32e-nanos-headless_defconfig`.
+argument for worker entry. AM and Nanos builds for `ARCH=riscv32e-nemu`
+use the ILP32E ABI and `riscv32e-am-headless_defconfig`.
 The loader checks the [RISC-V ELF flag `EF_RISCV_RVE`](https://riscv-non-isa.github.io/riscv-elf-psabi-doc/)
 before mapping a segment. RV32 and RV32E share the same ELF class and
 machine ID, but their Nanos traps read the call number from `a7` and `a5`
@@ -265,10 +265,9 @@ bits of `mepc` are zero on both CSR writes and trap entry, including before
 checks the saved PC, `mtval`, device exclusion and trap return.
 
 The RV32E interpreter has sixteen integer registers. It traps on reserved
-high-register encodings and doubleword AMOs. The ordinary bare-metal
-RV32E configuration has no A extension. Its privileged AM exchange masks
-interrupts around the load and store. The bare-metal tests exercise both
-choices, including switching back after a manual change of preset.
+high-register encodings and doubleword AMOs. AM uses `amoswap.w.aqrl`
+on all three targets. The bare-metal tests also check that AM restores
+the RV32E register configuration after a manual switch to RV32.
 
 A standalone AM image has no Nanos scheduler, Navy startup code or pthread
 runtime. The Navy port of AM is different. For example, FCEUX links against
@@ -318,8 +317,8 @@ For future guest ports, the relevant references are
 
 ## Private checks
 
-In both runners, `all` selects RISC-V only. The atomic checks also cover
-plain RV32E without A. Run from the repository root with the cross-compilers,
+In both runners, `all` selects the three RISC-V targets.
+Run from the repository root with the cross-compilers,
 SDL2 development files, Python 3.10 or later, rsync and the prepared
 NEMU SoftFloat checkout. The first two runners use private source copies,
 build directories, disk images and logs. They check the selected engine, the

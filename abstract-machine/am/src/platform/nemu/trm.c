@@ -1,4 +1,5 @@
 #include <am.h>
+#include <klib.h>
 #include <nemu.h>
 
 extern char _heap_start;
@@ -19,11 +20,30 @@ void halt(int code)
         ;
 }
 
-void _trm_init()
+#ifdef __riscv
+typedef void (*Initializer)(void);
+extern Initializer __preinit_array_start[], __preinit_array_end[];
+extern Initializer __init_array_start[], __init_array_end[];
+
+static void run_initializers(Initializer *first, Initializer *end)
+{
+    while (first != end)
+    {
+        (*first++)();
+    }
+}
+#endif
+
+void _trm_init(void)
 {
     // Bare-metal startup has no argc/argv setup from an operating system. The
     // build system patches MAINARGS_PLACEHOLDER into mainargs and AM passes that
     // single string directly to the kernel or test entry point.
-    int ret = main(mainargs);
-    halt(ret);
+#ifdef __riscv
+    run_initializers(__preinit_array_start, __preinit_array_end);
+    run_initializers(__init_array_start, __init_array_end);
+    exit(main(mainargs));
+#else
+    halt(main(mainargs));
+#endif
 }

@@ -27,11 +27,6 @@ for isa in "$@"; do
     esac
 done
 
-if (( with_cxx )) && [[ " $* " != *" riscv64 "* ]]; then
-    printf '%s\n' '--cxx requires riscv64 in the target list' >&2
-    exit 2
-fi
-
 if [[ ! -e nemu/tools/softfloat/repo/.git ]]; then
     echo 'Missing local SoftFloat checkout' >&2
     exit 2
@@ -97,7 +92,7 @@ build_programme() {
     elif [[ $test == thread-test ]]; then
         check_thread_tls
     elif [[ $test == cpp-thread-test ]]; then
-        python3 tools/check-navy-cxx-elf.py --pthread "$binary"
+        python3 tools/check-navy-cxx-elf.py --isa "$isa" --pthread "$binary"
     fi
 
     if [[ $test == group-test ]]; then
@@ -116,7 +111,7 @@ for isa in "$@"; do
     emulator_isa=$isa
     case "$isa" in
         riscv32) preset=riscv32-am-headless-jit_defconfig ;;
-        riscv32e) preset=riscv32e-nanos-headless_defconfig; emulator_isa=riscv32 ;;
+        riscv32e) preset=riscv32e-am-headless_defconfig; emulator_isa=riscv32 ;;
         riscv64) preset=riscv64-am-headless-jit-stats_defconfig ;;
     esac
 
@@ -126,7 +121,7 @@ for isa in "$@"; do
     fi
 
     tests=(single-test thread-test wait-test miniSDL-thread-test group-test)
-    if [[ $isa == riscv64 && $with_cxx == 1 ]]; then
+    if (( with_cxx )); then
         tests+=(cpp-thread-test)
     fi
 

@@ -12,13 +12,12 @@ cleanup_net_test() {
 }
 
 setup_net_test() {
-    local preset nemu_isa profile=nanos expected_a='CONFIG_RV32E_A=y' standalone=0
+    local preset nemu_isa bare=0 standalone=0
     root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
     isa=riscv64
 
     if [[ ${1:-} == --bare ]]; then
-        profile=am
-        expected_a='# CONFIG_RV32E_A is not set'
+        bare=1
         shift
     elif [[ ${1:-} == --standalone ]]; then
         standalone=1
@@ -35,7 +34,7 @@ setup_net_test() {
         suite=--slirp
     fi
 
-    if [[ $profile == am && $suite == --tap ]]; then
+    if (( bare )) && [[ $suite == --tap ]]; then
         echo "Use tools/check-net-tap.sh for TAP guest tests" >&2
         return 2
     fi
@@ -45,7 +44,7 @@ setup_net_test() {
         return 2
     fi
 
-    unset ISA ARCH GUEST_ISA ENGINE RV32E_A NAVY_RUNTIME NEMU_NET NEMU_NET_HOST_LOOPBACK NEMU_NET_HOSTFWD NEMU_NET_MAC NEMU_TAP
+    unset ISA ARCH GUEST_ISA ENGINE NAVY_RUNTIME NEMU_NET NEMU_NET_HOST_LOOPBACK NEMU_NET_HOSTFWD NEMU_NET_MAC NEMU_TAP
     unset NEMU_DEFCONFIG COMPILE_COMMANDS NEMU_X86_JIT NEMU_DISK_SNAPSHOT NET_LAN_STANDBY NET_TEST_HOST NET_SERVER_TEST
     export PATH="$PATH:/opt/riscv/bin"
     export SDL_VIDEODRIVER=dummy NEMU_SDCARD=
@@ -86,7 +85,7 @@ setup_net_test() {
             engines=(interpreter)
             ;;
         riscv32e)
-            preset="riscv32e-$profile-headless_defconfig"
+            preset=riscv32e-am-headless_defconfig
             nemu_isa=riscv32
             engines=(interpreter)
             ;;
@@ -121,11 +120,9 @@ setup_net_test() {
     fi
 
     # RV32E shares the RV32 binary name. Check the actual generated variant.
-    if [[ $isa == riscv32e ]]; then
-        if ! grep -qxF 'CONFIG_RVE=y' "$NEMU_HOME/.config" || ! grep -qxF "$expected_a" "$NEMU_HOME/.config"; then
-            printf 'Unexpected RV32E configuration in %s\n' "$preset" >&2
-            return 1
-        fi
+    if [[ $isa == riscv32e ]] && ! grep -qxF 'CONFIG_RVE=y' "$NEMU_HOME/.config"; then
+        printf 'Unexpected RV32E configuration in %s\n' "$preset" >&2
+        return 1
     fi
 }
 

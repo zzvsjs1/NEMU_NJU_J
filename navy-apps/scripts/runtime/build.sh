@@ -7,25 +7,26 @@ unset MAKEFLAGS MFLAGS MAKELEVEL MAKEOVERRIDES CC CXX CFLAGS CXXFLAGS CPPFLAGS L
 cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 navy=$PWD
 runtime=$navy/scripts/runtime
-isa=${1:?expected riscv32, riscv32e, riscv64 or riscv64-cxx}
+source "$runtime/versions.mk"
+isa=${1:?expected riscv32, riscv32e or riscv64 with an optional -cxx suffix}
 build_root=$navy/runtime/build/$isa
 mode=pthread
 common_flags='-O2 -ffunction-sections -fdata-sections'
-case "$isa" in
+case "${isa%-cxx}" in
     riscv32) arch_flags=(-march=rv32ima_zicsr -mabi=ilp32) ;;
     riscv32e) arch_flags=(-march=rv32ema_zicsr -mabi=ilp32e) ;;
-    riscv64|riscv64-cxx) arch_flags=(-march=rv64ima_zicsr_zifencei -mabi=lp64) ;;
+    riscv64) arch_flags=(-march=rv64ima_zicsr_zifencei -mabi=lp64) ;;
     *) echo "Unsupported Navy runtime target: $isa" >&2; exit 2 ;;
 esac
 
-if [[ $isa == riscv64-cxx ]]; then
+if [[ $isa == *-cxx ]]; then
     mode=cxx-pthread
-    build_root=${NAVY_CXX_BUILD_DIR:-"$navy/runtime/cxx/build"}/pthread
+    directory=NAVY_CXX_DIR_${isa%-cxx}
+    build_root=${NAVY_CXX_BUILD_DIR:-"$navy/runtime/cxx/build"}/${!directory}
     arch_flags+=(-D__NAVY_CXX_RUNTIME__)
     common_flags+=' -g -fexceptions -funwind-tables'
 fi
 
-source "$runtime/versions.mk"
 target=$NAVY_TARGET
 version=$NAVY_VERSION
 cache=$navy/runtime/build/gcc-$version

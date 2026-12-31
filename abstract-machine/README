@@ -7,6 +7,38 @@ abstraction layer of the computer hardware:
 * virtual memory and protection (Virtual Memory Extension);
 * multiprocessing (Multiprocessing Extension).
 
+FREESTANDING C++23 ON RISC-V NEMU
+
+Add .cc or .cpp files to SRCS and define the AM entry point as
+`extern "C" int main(const char *args)`. If the only C++ code is in an
+archive, pass AM_CXX_RUNTIME=1 to make. All three RISC-V NEMU targets
+include A and use RV32IMA/ilp32, RV32EMA/ilp32e or RV64IMA/lp64.
+AM and Nanos-lite share the riscv32e-am-headless_defconfig preset.
+
+C++ applications enable exceptions and RTTI. The first build uses
+navy-apps/scripts/runtime/bare.sh to compile GCC's freestanding libsupc++,
+the static libgcc unwinder and the startup objects for the selected ABI.
+The script uses the same verified GCC source archive as Navy. It schedules
+frame registration before guest initialisers and deregistration after the
+last finaliser. The runtime uses the compiler's freestanding C++ headers
+and klib, with no hosted standard library, threads or TLS.
+
+AM runs global constructors before main. Returning from main or calling
+exit() runs registered destructors in reverse order, then the finalisation
+array. halt() stops immediately, including on a panic. The single-threaded
+runtime guards local static initialisation and has 256 destructor slots
+independent of the heap. Exhausting these slots triggers a panic.
+
+Scalar, array and over-aligned new/delete use the klib heap. After any
+new_handler retries, ordinary allocation failure throws std::bad_alloc
+and the std::nothrow forms return nullptr. Uncaught exceptions terminate
+through abort(). Exception objects and the unwinder's first-use frame
+index can use malloc too. A kernel that manages its own heap must provide
+compatible malloc/free before using these features.
+
+Run `bash tools/check-am-cxx.sh` from the repository root to test all three
+targets, or pass an ISA such as riscv32e to test one.
+
 CONTACTS
 
 Bug reports and suggestions go to Yanyan Jiang (jyy@nju.edu.cn) and Zihao 

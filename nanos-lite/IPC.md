@@ -33,7 +33,7 @@ and `accept` retain numbers 55–57.
 ## Verification
 
 Run the audio and IPC checks from the repository root. The runner builds
-private guest images for RV32, RV32E+A and RV64. Pass an ISA such as
+private guest images for RV32, RV32E and RV64. Pass an ISA such as
 `riscv64` to select just one. Set `KEEP_TEST_ARTIFACTS=1` to keep the logs.
 
 ```bash

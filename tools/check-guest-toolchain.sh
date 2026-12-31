@@ -30,11 +30,6 @@ for guest_isa in "$@"; do
         riscv64|riscv32|riscv32e) ;;
         *) printf 'Unsupported guest ISA: %s\n' "$guest_isa" >&2; exit 2 ;;
     esac
-
-    if [[ "$workload" == cpp-* && "$guest_isa" != riscv64 ]]; then
-        printf 'The optional C++ profile currently supports RV64 only\n' >&2
-        exit 2
-    fi
 done
 
 source tools/test-workspace.sh
@@ -47,7 +42,7 @@ for guest_isa in "$@"; do
     case "$guest_isa" in
         riscv64) defconfig=riscv64-am-headless_defconfig ;;
         riscv32) defconfig=riscv32-am-headless-jit_defconfig ;;
-        riscv32e) defconfig=riscv32e-nanos-headless_defconfig; emulator_isa=riscv32 ;;
+        riscv32e) defconfig=riscv32e-am-headless_defconfig; emulator_isa=riscv32 ;;
     esac
 
     run_log="$test_dir/$guest_isa-toolchain-run.log"
@@ -64,8 +59,8 @@ for guest_isa in "$@"; do
         NAVY_APPS="" NAVY_TESTS="$workload" FS_MODE=fat32 -j"${JOBS:-4}" image >> "$build_log" 2>&1
 
     if [[ "$workload" == cpp-* ]]; then
-        python3 "$repo_root/tools/check-navy-cxx-elf.py" \
-            "$NAVY_HOME/tests/$workload/build/$workload-riscv64-cxx" >> "$build_log" 2>&1
+        python3 "$repo_root/tools/check-navy-cxx-elf.py" --isa "$guest_isa" \
+            "$NAVY_HOME/tests/$workload/build/$workload-$guest_isa-cxx" >> "$build_log" 2>&1
     fi
 
     trap - ERR

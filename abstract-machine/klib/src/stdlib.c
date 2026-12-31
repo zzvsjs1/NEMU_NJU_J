@@ -138,8 +138,32 @@ int atoi(const char *nptr)
     return (int)strtol(nptr, NULL, 10);
 }
 
+#if defined(__riscv) && defined(__PLATFORM_NEMU)
+// GCC's freestanding std::terminate handler calls abort. It must not
+// re-enter the guest's destructors while unwinding a failed exception.
+__attribute__((noreturn)) void abort(void)
+{
+    panic("abort");
+}
+#endif
+
 void exit(int status)
 {
+#if defined(__riscv) && defined(__PLATFORM_NEMU)
+    // A weak reference keeps the destructor table out of C-only images.
+    extern void __cxa_finalize(void *) __attribute__((weak));
+    extern void (*__fini_array_start[])(void), (*__fini_array_end[])(void);
+    if (__cxa_finalize)
+    {
+        __cxa_finalize(NULL);
+    }
+
+    for (void (**end)(void) = __fini_array_end; end != __fini_array_start;)
+    {
+        (*--end)();
+    }
+#endif
+
     halt(status);
 }
 

@@ -24,7 +24,7 @@ typedef struct
     uint32_t *prev_link;
 } FreeLinks;
 
-#define ALIGNMENT ((size_t)16)
+#define ALIGNMENT KLIB_MALLOC_ALIGNMENT
 #define ALLOCATED ((size_t)1)
 #define MIN_BLOCK_SIZE ROUNDUP(sizeof(Block) + sizeof(FreeLinks), ALIGNMENT)
 

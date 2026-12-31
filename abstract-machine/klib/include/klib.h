@@ -42,9 +42,11 @@ extern "C"
     void *calloc(size_t nmemb, size_t size);
     void *realloc(void *ptr, size_t size);
     void free(void *ptr);
-    void exit(int status);
+    void exit(int status) __attribute__((__noreturn__));
 
 #if !defined(__ISA_NATIVE__) || defined(__NATIVE_USE_KLIB__)
+#define KLIB_MALLOC_ALIGNMENT ((size_t)16)
+
     // Read-only klib diagnostics. Capacity excludes the header and requires a
     // live allocation. The free-list walk reports payload bytes after heap init.
     typedef struct

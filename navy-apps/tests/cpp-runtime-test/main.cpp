@@ -218,10 +218,10 @@ static void check_exceptions()
     auto aligned = std::make_unique<Aligned>();
     assert(reinterpret_cast<std::uintptr_t>(aligned.get()) % 256 == 0);
 
-    // Test both allocator overflow and a request which reaches the kernel's
-    // brk rejection: four GiB exceeds Nanos's user address window. Volatile
-    // prevents compile-time rejection/optimisation of these deliberate failures.
-    const std::size_t requests[] = {std::numeric_limits<std::size_t>::max(), std::size_t{1} << 32};
+    // A one-GiB request fits size_t on all three ABIs but would consume the
+    // entire user address window, including the image and stack. Keep it
+    // separate from the allocator overflow case.
+    const std::size_t requests[] = {std::numeric_limits<std::size_t>::max(), std::size_t{1} << 30};
 
     for (std::size_t request : requests)
     {

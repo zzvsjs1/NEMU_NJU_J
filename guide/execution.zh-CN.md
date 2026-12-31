@@ -20,8 +20,7 @@
 | `riscv64-am-headless-jit_defconfig` | `riscv64-nemu` | 测量 JIT 性能，关闭统计计数器 |
 | `riscv64-am-headless-jit-stats_defconfig` | `riscv64-nemu` | 收集 JIT 诊断数据 |
 | `riscv32-am-headless-jit_defconfig` | `riscv32-nemu` | 带统计计数器的 RV32 JIT |
-| `riscv32e-am-headless_defconfig` | `riscv32e-nemu` | 裸机 RV32E 解释器，关闭 A 扩展 |
-| `riscv32e-nanos-headless_defconfig` | `riscv32e-nemu` | Nanos-lite 的 RV32E 解释器，开启 A 扩展 |
+| `riscv32e-am-headless_defconfig` | `riscv32e-nemu` | AM 裸机和 Nanos-lite 共用的 RV32E 解释器 |
 | `x86-am-jit_defconfig` | `x86-nemu` | 带统计计数器的 IA-32 JIT |
 
 加载预设会覆盖 `nemu/.config`。下面的命令构建 RV64 JIT 并运行 CoreMark。
@@ -40,17 +39,17 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy make -C am-kernels/benchmarks/corema
 
 NEMU 使用主机编译器。AM 和 Navy 使用 GNU17 和 C++23，RISC-V 工具链前缀默认为 `riscv64-unknown-elf-`。
 可通过 `CROSS_COMPILE` 指定其他兼容工具链。
-独立 AM 裸机程序和运行在 Nanos-lite 上的 Navy 应用分别使用下列默认参数。
+同一目标上的 AM 裸机程序和 Navy 应用使用相同的指令集和 ABI。
 
-| 目标 | 独立 AM 裸机程序 | Navy 应用 | ABI |
-| --- | --- | --- | --- |
-| RV32 | `rv32im_zicsr` | `rv32ima_zicsr` | `ilp32` |
-| RV32E | `rv32em_zicsr` | `rv32ema_zicsr` | `ilp32e` |
-| RV64 | `rv64im_zicsr_zifencei` | `rv64ima_zicsr_zifencei` | `lp64` |
+| 目标 | 指令集 | ABI |
+| --- | --- | --- |
+| RV32 | `rv32ima_zicsr` | `ilp32` |
+| RV32E | `rv32ema_zicsr` | `ilp32e` |
+| RV64 | `rv64ima_zicsr_zifencei` | `lp64` |
 
-Nanos-lite 在构建 RV32E 的 AM 时设置 `RV32E_A=1`。
+三个目标均支持 A 扩展。
 [线程运行库](../nanos-lite/THREADS.md)对 IA-32 和 MIPS32 客户机的支持留待后续。
-参见[工具链检查](../navy-apps/tests/toolchain-test/README.md)和可选的 [RV64 C++ 运行库](../navy-apps/runtime/cxx/README.md)。
+参见[工具链检查](../navy-apps/tests/toolchain-test/README.md)和可选的 [Navy C++ 运行库](../navy-apps/runtime/cxx/README.md)。
 
 ## 运行时选项
 
@@ -77,7 +76,7 @@ Nanos-lite 在构建 RV32E 的 AM 时设置 `RV32E_A=1`。
 RV32 和 RV64 共用[指令解码器](../nemu/src/isa/riscv32/inst.c)。
 `nemu/src/isa/riscv64` 是指向 `riscv32` 的符号链接。
 解码器支持 RV32IMA、RV64IMA、RV64 字操作、CSR 访问和可选的标量浮点扩展。
-RV32E 有 16 个整数寄存器，通过 `CONFIG_RV32E_A` 选择是否支持 A 扩展。
+RV32E 目标实现 RV32EMA，保留 16 个整数寄存器。
 目前不支持压缩、向量和虚拟化扩展指令。
 
 A 扩展支持字宽的 LR/SC 和 AMO，RV64 还支持双字形式。两种 RISC-V JIT 都把原子指令交给

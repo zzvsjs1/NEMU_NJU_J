@@ -1,24 +1,6 @@
 #include "atomics.h"
 #include <klib.h>
 
-#if defined(__riscv_e) && !defined(__riscv_atomic)
-#define RV32E_WITHOUT_A
-static volatile unsigned illegal_count;
-
-static Context *handle_event(Event event, Context *context)
-{
-    if (event.event == EVENT_ERROR)
-    {
-        check(context->mcause == 2);
-        illegal_count++;
-        context->mepc += 4;
-        return context;
-    }
-
-    check(event.event == EVENT_IRQ_TIMER);
-    return context;
-}
-#else
 #define NEMU_PLATFORM_CONSTANTS_ONLY
 #include <nemu.h>
 
@@ -203,14 +185,11 @@ void check_reservations(void)
     check_capture_dma();
     putstr("ATOMIC DMA OK\n");
 }
-#endif
 
 int main(void)
 {
     check(cte_init(handle_event));
-#ifndef RV32E_WITHOUT_A
     check(ioe_init());
-#endif
 
     int value = -1;
     iset(false);
@@ -220,21 +199,9 @@ int main(void)
     iset(false);
     putstr("ATOMIC EXCHANGE OK\n");
 
-#ifdef __riscv_e
-    uintptr_t misa;
-    asm volatile("csrr %0, misa" : "=r"(misa));
-    check((misa & (1u << ('E' - 'A'))) && !(misa & (1u << ('I' - 'A'))));
-#endif
-
-#ifdef RV32E_WITHOUT_A
-    check(!(misa & 1));
-    asm volatile(".word 0x0000202f" : : : "memory"); // AMOADD.W zero, zero, (zero).
-    check(illegal_count == 1);
-#else
     check_compiler_atomics();
     check_instructions();
     check_preemption();
-#endif
 
     putstr("ATOMIC COMPLETE\n");
     return 0;

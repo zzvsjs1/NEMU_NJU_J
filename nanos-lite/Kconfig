@@ -5,7 +5,8 @@ choice
   default NANOS_ARCH_RV64
   help
     Select the target for the kernel and the Navy disk image. Configure
-    the matching CPU in NEMU separately.
+    the matching CPU in NEMU separately. All three targets include the
+    RISC-V A extension.
 
 config NANOS_ARCH_RV64
   bool "RV64"
@@ -14,7 +15,7 @@ config NANOS_ARCH_RV32
   bool "RV32"
 
 config NANOS_ARCH_RV32E
-  bool "RV32E with word atomics (A)"
+  bool "RV32E"
 endchoice
 
 choice

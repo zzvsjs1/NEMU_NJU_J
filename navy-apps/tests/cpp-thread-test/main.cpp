@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -30,7 +31,7 @@ using namespace std::chrono_literals;
 
 static std::atomic<unsigned> initialisations;
 static std::atomic<unsigned> destructors;
-static std::atomic<unsigned long> total;
+static std::atomic<std::uint32_t> total;
 static std::mutex mutex;
 static std::condition_variable condition;
 static unsigned waiting;

@@ -138,14 +138,12 @@ word_t getCSRValue(const word_t address)
 #endif
     case RISCV_CSR_MISA:
     {
-        word_t misa = ((word_t)RISCV_MISA_MXL_ENCODING << RISCV_MISA_MXL_SHIFT) | (1u << ('M' - 'A')) | (1u << ('S' - 'A')) | (1u << ('U' - 'A'));
+        word_t misa = ((word_t)RISCV_MISA_MXL_ENCODING << RISCV_MISA_MXL_SHIFT) |
+                      (1u << ('A' - 'A')) | (1u << ('M' - 'A')) | (1u << ('S' - 'A')) | (1u << ('U' - 'A'));
 #ifdef CONFIG_RVE
         misa |= 1u << ('E' - 'A');
 #else
         misa |= 1u << ('I' - 'A');
-#endif
-#ifdef RISCV_HAS_A
-        misa |= 1u << ('A' - 'A');
 #endif
 #ifdef CONFIG_RISCV_FPU
         misa |= 1u << ('F' - 'A');
