@@ -16,36 +16,9 @@ static PCB pcb[MAX_NR_PROC];
 static int next_pid = 1;
 static int initial_exit_status;
 
-/* Keep the launch PID for as long as any member survives. Reaping a leader
- * cannot accidentally give the next occupant of its PCB slot the old focus. */
-static int group_owner[MAX_NR_PROC];
-
 int current_group_id(void)
 {
     return current == NULL ? -1 : current->group;
-}
-
-int proc_display(int group)
-{
-#if defined(NANOS_NWM_MODE) || defined(NANOS_WINDOW_MANAGER)
-    return group == 0 ? 0 : -1;
-#else
-    return group >= 0 && group < NR_FOREGROUND_PROC ? group : -1;
-#endif
-}
-
-int current_pcb_index(void)
-{
-    return proc_display(current_group_id());
-}
-
-int foreground_pcb_index(void)
-{
-#if defined(NANOS_NWM_MODE) || defined(NANOS_WINDOW_MANAGER)
-    return 0;
-#else
-    return proc_display(foreground_group_id());
-#endif
 }
 
 static bool group_alive(int group)
@@ -82,66 +55,7 @@ static bool set_focus(int group)
 
 bool switch_fg_pcb(int index)
 {
-#if defined(NANOS_NWM_MODE) || defined(NANOS_WINDOW_MANAGER)
-    (void)index;
-    return false;
-#else
     return index >= 0 && index < NR_FOREGROUND_PROC && set_focus(index);
-#endif
-}
-
-static bool is_manager(void)
-{
-#ifdef NANOS_WINDOW_MANAGER
-    return current == &pcb[0];
-#else
-    return false;
-#endif
-}
-
-static int find_group(int launch_pid)
-{
-    for (int group = 0; group < MAX_NR_PROC; group++)
-    {
-        if (group_owner[group] == launch_pid)
-        {
-            return group;
-        }
-    }
-
-    return -1;
-}
-
-bool proc_is_foreground_owner(void)
-{
-    return current != NULL && group_owner[foreground_group_id()] == current->pid;
-}
-
-int proc_group_alive(int launch_pid)
-{
-    if (!is_manager())
-    {
-        return -EPERM;
-    }
-
-    return launch_pid > 0 && find_group(launch_pid) >= 0;
-}
-
-int proc_focus_group(int pid)
-{
-    if (!is_manager())
-    {
-        return -EPERM;
-    }
-
-    int group = pid == 0 ? 0 : find_group(pid);
-    if (group < 0)
-    {
-        return -ESRCH;
-    }
-
-    set_focus(group);
-    return 0;
 }
 
 static void retire_group(int group)
@@ -153,22 +67,16 @@ static void retire_group(int group)
 
     if (foreground_group_id() == group)
     {
-        /* Prefer the manager when it still exists. If it terminates before
-         * a client, the surviving applications must still have a focus. */
-#ifdef NANOS_WINDOW_MANAGER
-        set_focus(0);
-#endif
-        for (int offset = 1; foreground_group_id() == group && offset < MAX_NR_PROC; offset++)
+        for (int offset = 1; offset < NR_FOREGROUND_PROC; offset++)
         {
-            if (set_focus((group + offset) % MAX_NR_PROC))
+            if (set_focus((group + offset) % NR_FOREGROUND_PROC))
             {
                 break;
             }
         }
     }
 
-    device_release_group(group, proc_display(group));
-    group_owner[group] = 0;
+    device_release_group(group);
 }
 
 static void initialise_slot(PCB *process, int index)
@@ -178,7 +86,6 @@ static void initialise_slot(PCB *process, int index)
     process->group = index;
     process->next_tid = NANOS_INITIAL_TID + 1;
     thread_new_group(index);
-    group_owner[index] = process->pid;
     assert(fs_process_init(&process->files) == 0);
     process->leader = thread_reserve(process, NANOS_INITIAL_TID);
     assert(process->leader != NULL);
@@ -198,20 +105,11 @@ void init_proc(void)
 {
     Log("Initialising processes...");
 
-#ifdef NANOS_NWM_MODE
-    static char *arguments[] = {
-        "/bin/nwm",
-#ifdef NANOS_NWM_SMOKE
-        "--smoke-test", "/bin/nwm-client-test",
-#endif
-        NULL,
-    };
-    start_process(0, arguments);
-#elif defined(NANOS_SINGLE_APP)
+#ifdef NANOS_SINGLE_APP
     static char *arguments[] = {"/bin/" NANOS_SINGLE_APP, NULL};
     start_process(0, arguments);
 #else
-    // Row order is the foreground PCB and F-key order.
+    // Row order is the foreground PCB and F-key order. Doom uses four argv entries plus NULL.
     static char *const games[][5] = {
         {"/bin/onscripter", "-r", "/share/games/ons", NULL},
         {"/bin/pal", NULL},
@@ -247,37 +145,17 @@ void init_net_test(void)
 }
 #endif
 
-static int vacant_group(void)
-{
-    for (int group = 1; group < MAX_NR_PROC; group++)
-    {
-        if (!group_owner[group])
-        {
-            return group;
-        }
-    }
-
-    return -1;
-}
-
 /* Fork resumes the already-advanced syscall PC on a new kernel stack. */
-int proc_fork(Context *context, bool new_group)
+int proc_fork(Context *context)
 {
-    if (new_group && !is_manager())
-    {
-        return -EPERM;
-    }
-
     if (current == NULL || current->as.ptr == NULL || next_pid == INT32_MAX)
     {
         return -EAGAIN;
     }
 
-    const int group = new_group ? vacant_group() : current->group;
     PCB *child = NULL;
 
-    /* Only slot zero has a special identity (init and, in NWM, the
-     * manager). All other slots can be reused independently of display IDs. */
+    /* Reserve slot zero for init, which adopts orphaned children. */
     for (int index = 1; index < MAX_NR_PROC; index++)
     {
         if (!pcb[index].used || (pcb[index].zombie && pcb[index].parent_pid == 0))
@@ -287,7 +165,7 @@ int proc_fork(Context *context, bool new_group)
         }
     }
 
-    if (child == NULL || group < 0)
+    if (child == NULL)
     {
         return -EAGAIN;
     }
@@ -311,16 +189,9 @@ int proc_fork(Context *context, bool new_group)
     child->used = true;
     child->pid = next_pid++;
     child->parent_pid = current->pid;
-    child->group = group;
+    child->group = current->group;
     child->leader = thread;
     child->next_tid = current->next_tid;
-
-    if (new_group)
-    {
-        thread_new_group(group);
-        group_owner[group] = child->pid;
-        fs_process_drop_audio(&child->files);
-    }
 
     /* The caller's TLS has the same virtual address in the child, backed
      * by private pages. An unbound caller still has its initial flag. */
@@ -421,6 +292,8 @@ void proc_exit(int status)
     thread_end_process(current);
     mm_retire(current);
     current->zombie = true;
+    /* waitpid reports a normal exit with the low byte clear and the
+     * low eight bits of the exit code in bits 8 to 15 for WEXITSTATUS. */
     current->exit_status = (status & 0xff) << 8;
 
     retire_group(current->group);

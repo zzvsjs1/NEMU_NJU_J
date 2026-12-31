@@ -261,25 +261,25 @@ static void test_serial_device(void)
     assert(fs_read(0, &byte, 1) == (size_t)-FS_EAGAIN && fs_would_block(0, false, 1));
     assert(fs_read(console, &byte, 1) == (size_t)-FS_EAGAIN && fs_would_block(console, false, 1));
     assert(!fs_would_block(console, true, 1));
-    assert(fs_poll_events(&boot_files, 0, POLLIN | POLLOUT, 1, 0, 0) == 0);
-    assert(fs_poll_events(&boot_files, console, POLLIN | POLLOUT, 1, 0, 0) == POLLOUT);
+    assert(fs_poll_events(&boot_files, 0, POLLIN | POLLOUT, 1, 0) == 0);
+    assert(fs_poll_events(&boot_files, console, POLLIN | POLLOUT, 1, 0) == POLLOUT);
 
     /* Stdin and every readable open observe one stream, regardless of display focus. */
     serial_events = POLLIN;
-    assert(fs_poll_events(&boot_files, 0, POLLIN, 1, -1, 8) == POLLIN);
-    assert(fs_poll_events(&boot_files, fd, POLLIN | POLLOUT, 1, 0, 0) == POLLOUT);
-    assert(fs_poll_events(&boot_files, input, POLLIN | POLLOUT, 1, 0, 0) == POLLIN);
-    assert(fs_poll_events(&boot_files, console, POLLIN | POLLOUT, 1, 0, 0) == (POLLIN | POLLOUT));
+    assert(fs_poll_events(&boot_files, 0, POLLIN, 1, 1) == POLLIN);
+    assert(fs_poll_events(&boot_files, fd, POLLIN | POLLOUT, 1, 0) == POLLOUT);
+    assert(fs_poll_events(&boot_files, input, POLLIN | POLLOUT, 1, 0) == POLLIN);
+    assert(fs_poll_events(&boot_files, console, POLLIN | POLLOUT, 1, 0) == (POLLIN | POLLOUT));
     assert(fs_read(0, &byte, 1) == 1 && byte == 'x');
-    assert(fs_poll_events(&boot_files, input, POLLIN, 1, 0, 0) == 0);
+    assert(fs_poll_events(&boot_files, input, POLLIN, 1, 0) == 0);
 
     serial_events = POLLIN | POLLHUP;
     assert(fs_read(console, &byte, 1) == 1 && byte == 'x');
-    assert(fs_poll_events(&boot_files, 0, POLLIN, 1, 0, 0) == POLLHUP);
-    assert(fs_poll_events(&boot_files, fd, POLLIN | POLLOUT, 1, 0, 0) == POLLOUT);
+    assert(fs_poll_events(&boot_files, 0, POLLIN, 1, 0) == POLLHUP);
+    assert(fs_poll_events(&boot_files, fd, POLLIN | POLLOUT, 1, 0) == POLLOUT);
     assert(fs_read(input, &byte, 1) == 0);
     serial_events = POLLERR;
-    assert(fs_poll_events(&boot_files, console, POLLIN, 1, 0, 0) == POLLERR);
+    assert(fs_poll_events(&boot_files, console, POLLIN, 1, 0) == POLLERR);
     assert(fs_read(0, &byte, 1) == (size_t)-FS_EIO);
 
     /* Redirecting descriptor zero must detach it from the UART. */
@@ -287,8 +287,8 @@ static void test_serial_device(void)
     int pipe[2];
     assert(saved >= 0 && fs_pipe2(pipe, 0) == 0);
     assert(fs_dup2(pipe[0], 0) == 0);
-    assert(fs_poll_events(&boot_files, 0, POLLIN, 1, 0, 0) == 0);
-    assert(fs_poll_events(&boot_files, saved, POLLIN, 1, 0, 0) == POLLERR);
+    assert(fs_poll_events(&boot_files, 0, POLLIN, 1, 0) == 0);
+    assert(fs_poll_events(&boot_files, saved, POLLIN, 1, 0) == POLLERR);
     assert(fs_write(pipe[1], "p", 1) == 1 && fs_read(0, &byte, 1) == 1 && byte == 'p');
     assert(fs_dup2(saved, 0) == 0 && fs_close(saved) == 0);
     assert(fs_close(pipe[0]) == 0 && fs_close(pipe[1]) == 0);
@@ -419,9 +419,9 @@ static void test_pipes(void)
     assert(fs_write(pipe[1], "abc", 3) == (size_t)-FS_EAGAIN);
     assert(fs_would_block(pipe[1], true, 3));
     assert(!fs_would_block(pipe[1], true, 2));
-    assert(fs_poll_events(&parent, pipe[0], POLLIN, 1, 0, 0) == POLLIN);
-    assert(fs_poll_events(&parent, pipe[1], POLLOUT, 3, 0, 0) == 0);
-    assert(fs_poll_events(&parent, pipe[1], POLLOUT, 2, 0, 0) == POLLOUT);
+    assert(fs_poll_events(&parent, pipe[0], POLLIN, 1, 0) == POLLIN);
+    assert(fs_poll_events(&parent, pipe[1], POLLOUT, 3, 0) == 0);
+    assert(fs_poll_events(&parent, pipe[1], POLLOUT, 2, 0) == POLLOUT);
     assert(fs_read(pipe[0], buffer, PGSIZE - 2) == PGSIZE - 2);
     assert(fs_write(pipe[1], "hello", 5) == 5);
 
@@ -440,10 +440,10 @@ static void test_pipes(void)
     assert(memcmp(buffer, "hello!", 6) == 0);
     assert(fs_read(pipe[0], buffer, 1) == 0);
     assert(!fs_would_block(pipe[0], false, 1));
-    assert(fs_poll_events(&parent, pipe[0], POLLIN, 1, 0, 0) & POLLHUP);
+    assert(fs_poll_events(&parent, pipe[0], POLLIN, 1, 0) & POLLHUP);
     const unsigned generation = parent.entries[pipe[0]].generation;
     assert(fs_close(pipe[0]) == 0);
-    assert(fs_poll_events(&parent, pipe[0], POLLIN, 1, 0, 0) == POLLNVAL);
+    assert(fs_poll_events(&parent, pipe[0], POLLIN, 1, 0) == POLLNVAL);
 
     assert(fs_pipe2(pipe, 0) == 0);
     assert(!fs_is_nonblocking(pipe[0]));
@@ -461,6 +461,15 @@ static void test_memory_files(void)
     FsProcess parent, child;
     assert(fs_process_init(&parent) == 0);
     fs_process_switch(&parent);
+
+    char label[FS_MEMFD_NAME_MAX + 2];
+    memset(label, 'a', sizeof(label));
+    label[sizeof(label) - 1] = '\0';
+    assert(fs_memfd_create(label, 0) == -FS_EINVAL);
+    label[FS_MEMFD_NAME_MAX] = '\0';
+    int labelled_fd = fs_memfd_create(label, 0);
+    assert(labelled_fd >= 0 && fs_close(labelled_fd) == 0);
+
     int fd = fs_memfd_create("framebuffer", 0);
     assert(fd == 3);
     assert(fs_ftruncate(fd, PGSIZE + 3) == 0);

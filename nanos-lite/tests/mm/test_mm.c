@@ -179,6 +179,19 @@ static void test_page_table_and_brk_clear_reused_pages(void)
     assert(prior[3 * PGSIZE] == 0xa5);
 }
 
+static void test_mapping_page_budget(void)
+{
+    /* One reference page, 512 data pages, one full Sv39 table and four
+     * spare table pages. Reaching 512 must charge the extra table. */
+    static _Alignas(PGSIZE) unsigned char pool[(1 + 512 + 1 + 4) * PGSIZE];
+    heap = (Area){.start = pool, .end = pool + sizeof(pool)};
+    init_mm();
+    assert(mm_mapping_pages_available(512 * PGSIZE));
+    assert(new_page(1) != NULL);
+    assert(!mm_mapping_pages_available(512 * PGSIZE));
+    assert(mm_mapping_pages_available(511 * PGSIZE));
+}
+
 static void test_invalid_counts_are_rejected(void)
 {
     reset_allocator();
@@ -195,6 +208,7 @@ int main(void)
     test_references_delay_reuse();
     test_failed_allocation_preserves_count();
     test_page_table_and_brk_clear_reused_pages();
+    test_mapping_page_budget();
     test_invalid_counts_are_rejected();
     puts("mm allocator tests passed");
     return 0;

@@ -5,7 +5,9 @@
 
 enum
 {
+    /* Provision a group for every PCB slot, even though fork shares a group. */
     SCHED_MAX_GROUPS = 20,
+    /* The ready and waiting bitmaps use one bit per system-wide thread slot. */
     SCHED_MAX_THREADS = 64,
 };
 

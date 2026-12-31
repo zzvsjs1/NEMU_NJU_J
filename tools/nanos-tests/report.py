@@ -141,7 +141,14 @@ if test == "wait-test":
             f"thread stacks, TLS or page tables leaked: {probes}")
     require(len({row["allocated_pages"] for row in probes}) > 1, "no extra page table was allocated")
 
-    workers = [row for row in threads if row["pid"] == 1 and row["tid"] != 1 and row["tid"] not in reclaim]
+    # A futex wake completes the saved frame directly. Descriptor waits must
+    # retry in their own address space to finish the transfer.
+    futex = {row["tid"] for row in records("WAIT-TEST futex ")}
+    sleepers = [row for row in threads if row["pid"] == 1 and row["tid"] in futex]
+    require(len(sleepers) == 1 and sleepers[0]["blocks"] == 1 and sleepers[0]["retries"] == 0,
+            f"futex wait should block once without restarting: {sleepers}")
+
+    workers = [row for row in threads if row["pid"] == 1 and row["tid"] != 1 and row["tid"] not in reclaim | futex]
     require(len(workers) == 5 and all(row["blocks"] == 1 and row["retries"] == 1 for row in workers),
             f"blocked descriptors should be retried only on a wake: {workers}")
 

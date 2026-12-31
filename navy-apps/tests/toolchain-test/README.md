@@ -57,7 +57,7 @@ also contain substantial debug information, especially in the C++ profile.
 
 ```bash
 bash tools/check-guest-toolchain.sh
-bash tools/check-nwm-nanos.sh
+bash tools/check-nanos-ipc.sh
 bash tools/check-navy-cxx.sh
 ```
 
@@ -74,6 +74,6 @@ also checks the linked symbols, ELF attributes and disassembly for soft
 float. Run just that check with `bash tools/check-libc-soft-math.sh`.
 Success requires a programme marker and a good NEMU trap.
 
-The NWM runner checks audio, IPC, drawing and launcher responsiveness.
+The IPC runner checks audio, process creation, pipes and shared memory.
 The RV64 C++ runner validates the libraries and exercises exceptions,
 RTTI, standard library facilities and threads.

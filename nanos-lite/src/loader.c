@@ -6,6 +6,11 @@
 #include "loader_checks.h"
 #include "pagewalk.h"
 
+/* A fresh Sv39 mapping can consume a root, two lower-level tables and
+ * one data page. Keep this conservative margin before protect() and each
+ * new ELF page, and leave it available after allocating the stack pages. */
+enum { LOADER_PAGE_RESERVE = 4 };
+
 #ifdef __LP64__
 #define ELF_CLASS ELFCLASS64
 #define Elf_Ehdr Elf64_Ehdr
@@ -223,8 +228,7 @@ static int load_mapped(PCB *pcb, int fd, const Elf_Phdr *phdr, uintptr_t entry, 
         void *page_pa = NULL;
         if (nanos_pagewalk_can_map_user_page(pcb->as.ptr, page_va))
         {
-            /* Leave space for a leaf and any new intermediate tables. */
-            if (free_page_count() < 4)
+            if (free_page_count() < LOADER_PAGE_RESERVE)
             {
                 return -ENOMEM;
             }
@@ -368,8 +372,8 @@ static uintptr_t build_user_stack(uintptr_t ustack_va_base, uintptr_t ustack_va_
 
     /*
      * Account for both NULL terminators and argc in pointer_words.  This must
-     * happen before copying strings: the physical stack sits after earlier
-     * bump allocations, so writing below its base would corrupt them.
+     * happen before copying strings because the adjacent physical page
+     * may belong to another allocation even with a virtual guard page.
      */
     assert(nanos_loader_stack_layout_fits(ustack_va_base, ustack_va_end, string_bytes, pointer_words, &expected_sp_va));
     assert(nanos_loader_stack_layout_fits(ustack_pa_base, ustack_pa_end, string_bytes, pointer_words, &expected_sp_pa));
@@ -441,7 +445,7 @@ static uintptr_t build_user_stack(uintptr_t ustack_va_base, uintptr_t ustack_va_
 
 int context_uload(PCB *pcb, const char *filename, char *const argv[], char *const envp[])
 {
-    if (free_page_count() < 4)
+    if (free_page_count() < LOADER_PAGE_RESERVE)
     {
         return -ENOMEM;
     }
@@ -458,7 +462,7 @@ int context_uload(PCB *pcb, const char *filename, char *const argv[], char *cons
     uintptr_t ustack_va_end = (uintptr_t)pcb->as.area.end;
     uintptr_t ustack_va_base = user_stack_base(&pcb->as);
 
-    void *ustack_pa_base = free_page_count() >= NANOS_STACK_PAGES + 4 ? new_page(NANOS_STACK_PAGES) : NULL;
+    void *ustack_pa_base = free_page_count() >= NANOS_STACK_PAGES + LOADER_PAGE_RESERVE ? new_page(NANOS_STACK_PAGES) : NULL;
     if (ustack_pa_base == NULL)
     {
         return -ENOMEM;

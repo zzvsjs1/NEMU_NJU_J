@@ -99,7 +99,6 @@ This command rebuilds the FAT32 image and boots straight into the player.
 make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=NavyMusicPlayer FS_MODE=fat32 NEMUFLAGS=-b update run
 ```
 
-For `NANOS_INIT=nwm`, follow the [desktop instructions](../../../README.md#start-the-desktop).
 When upgrading from a single MIDI device, rebuild Nanos-lite and replace the player in the guest image.
 Omit `update` to reuse a matching image. If only the music has changed,
 [repack the image](../../../guide/devices.md#disk) to keep the installed applications.
@@ -115,8 +114,8 @@ Omit `update` to reuse a matching image. If only the music has changed,
 - **WAV and FLAC** support mono and stereo at 8–192 kHz. Use uncompressed PCM
   or 32-bit float for WAV and native FLAC streams for `.flac`.
 
-The guest command `/bin/NavyMusicPlayer /share/music` opens a folder. Pass a full
-file path to play a track directly. Folder browsing requires FAT32 on Nanos-lite.
+The player accepts a folder or a full file path as its first argument.
+A file path starts playback immediately. Folder browsing requires FAT32 on Nanos-lite.
 
 ## Tests and licences
 

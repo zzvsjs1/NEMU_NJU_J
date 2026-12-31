@@ -11,6 +11,7 @@ uint8_t fat32_lfn_checksum(const uint8_t short_name[11])
 {
     uint8_t sum = 0;
 
+    /* Rotate the eight-bit sum right once before adding each 8.3 name byte. */
     for (int i = 0; i < 11; i++)
     {
         sum = (uint8_t)(((sum & 1u) ? 0x80u : 0u) + (sum >> 1) + short_name[i]);
@@ -21,7 +22,8 @@ uint8_t fat32_lfn_checksum(const uint8_t short_name[11])
 
 static uint16_t lfn_unit_at(const Fat32LfnEntry *entry, unsigned index)
 {
-    /* Name fields can be unaligned and are little-endian on disk. */
+    /* Each slot splits 13 UTF-16LE units across potentially unaligned fields
+     * of 5, 6 and 2 units. Their logical starting indices are 0, 5 and 11. */
     const uint8_t *raw = (const uint8_t *)entry;
     size_t offset;
 
@@ -119,6 +121,7 @@ int fat32_lfn_to_utf8(const Fat32LfnEntry *pieces, size_t count, char *out, size
                     goto invalid;
                 }
 
+                /* Two ten-bit surrogate payloads encode the offset from U+10000. */
                 code = 0x10000u + ((uint32_t)(high - 0xd800) << 10) + (code - 0xdc00);
                 high = 0;
             }

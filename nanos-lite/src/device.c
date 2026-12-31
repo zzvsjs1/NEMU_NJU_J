@@ -94,18 +94,18 @@ static void fb_set_cursor(uint32_t shape)
 static uint32_t fb_user_bounce[PGSIZE / sizeof(uint32_t)] __attribute__((aligned(PGSIZE)));
 #endif
 
-/* NWM clients have separate audio groups but no physical display slot.
- * Count open descriptions, leaving dup/fork reference counting to the FS. */
+/* Count open descriptions, leaving dup/fork reference counting to the FS. */
 typedef struct
 {
     AudioConfig config;
     unsigned opens;
     uint64_t updated_us;
-    uint64_t queued_millionths; /* Fixed-point bytes for a virtual S16 stream. */
+    /* Scale bytes by 1,000,000 so elapsed microseconds times bytes/second
+     * can be subtracted directly without losing fractional bytes. */
+    uint64_t queued_millionths;
 } AudioEndpoint;
 
-static AudioEndpoint audio_state[MAX_NR_PROC];
-static int previous_display;
+static AudioEndpoint audio_state[NR_FOREGROUND_PROC];
 static int previous_group;
 
 static size_t round_up_to_page(size_t size)
@@ -141,14 +141,14 @@ static void init_fb_backing(void)
     fb_backing_ready = true;
 }
 
-static bool valid_foreground_index(int owner)
+static bool valid_group(int owner)
 {
     return owner >= 0 && owner < NR_FOREGROUND_PROC;
 }
 
 static bool owns_display(int owner)
 {
-    return valid_foreground_index(owner) && owner == foreground_pcb_index();
+    return valid_group(owner) && owner == foreground_group_id();
 }
 
 static void prepare_fb_backing(int owner)
@@ -217,19 +217,16 @@ static size_t update_fb_backing(int owner, const uint8_t *source, size_t offset,
 
 void device_capture_foreground_before_switch(void)
 {
-    previous_display = foreground_pcb_index();
     previous_group = foreground_group_id();
 
-#if !defined(NANOS_NWM_MODE) && !defined(NANOS_SINGLE_APP)
-    /* Games switch physical displays. NWM only changes the active client,
-     * so capturing its compositor on each window change would be wasted. */
-    const int owner = previous_display;
+#ifndef NANOS_SINGLE_APP
+    const int owner = previous_group;
     if (!fb_backing_ready)
     {
         return;
     }
 
-    if (!valid_foreground_index(owner) || fb_state[owner] != FB_ON_SCREEN)
+    if (!valid_group(owner) || fb_state[owner] != FB_ON_SCREEN)
     {
         return;
     }
@@ -268,9 +265,9 @@ static void fb_restore_foreground(void)
         return;
     }
 
-    const int owner = foreground_pcb_index();
+    const int owner = foreground_group_id();
 
-    if (!valid_foreground_index(owner))
+    if (!valid_group(owner))
     {
         return;
     }
@@ -283,11 +280,6 @@ static void fb_restore_foreground(void)
 #endif
 }
 
-static bool valid_group(int group)
-{
-    return group >= 0 && group < MAX_NR_PROC;
-}
-
 static void audio_program(const AudioConfig *config)
 {
     /* Reapplying even an identical format flushes NEMU's ring under its
@@ -297,9 +289,6 @@ static void audio_program(const AudioConfig *config)
 
 static void audio_switch(int old_group, int new_group)
 {
-    if (old_group == new_group)
-        return;
-
     AudioEndpoint *old = valid_group(old_group) ? &audio_state[old_group] : NULL;
     AudioEndpoint *next = valid_group(new_group) ? &audio_state[new_group] : NULL;
 
@@ -323,9 +312,9 @@ static void audio_switch(int old_group, int new_group)
 
 enum
 {
-    INPUT_BUDGET = 16,
-    INPUT_CAPACITY = 128,
-    MOUSE_BUTTONS = 3
+    INPUT_BUDGET = 16,    /* Bound each poll to this many keyboard/mouse pairs. */
+    INPUT_CAPACITY = 128, /* Slots per device per group, including reserved releases. */
+    MOUSE_BUTTONS = 3     /* Only left, middle and right can remain held. */
 };
 
 typedef struct
@@ -359,7 +348,7 @@ static void route_key(AM_INPUT_KEYBRD_T key)
     if (code >= LENGTH(keyname))
         return;
 
-#if !defined(NANOS_NWM_MODE) && !defined(NANOS_SINGLE_APP)
+#ifndef NANOS_SINGLE_APP
     /* Consume both hotkey edges even when a game has already exited. */
     if (code >= AM_KEY_F1 && code < AM_KEY_F1 + NR_FOREGROUND_PROC)
     {
@@ -370,8 +359,8 @@ static void route_key(AM_INPUT_KEYBRD_T key)
     }
 #endif
 
-    const int owner = foreground_pcb_index();
-    if (!valid_foreground_index(owner))
+    const int owner = foreground_group_id();
+    if (!valid_group(owner))
         return;
 
     InputQueue *queue = &input[owner];
@@ -419,8 +408,8 @@ static void queue_mouse(InputQueue *queue, AM_INPUT_MOUSE_T mouse)
 
 static void route_mouse(AM_INPUT_MOUSE_T mouse)
 {
-    const int owner = foreground_pcb_index();
-    if (!valid_foreground_index(owner))
+    const int owner = foreground_group_id();
+    if (!valid_group(owner))
         return;
 
     InputQueue *queue = &input[owner];
@@ -476,35 +465,29 @@ static void release_input(InputQueue *queue)
 
 void device_note_foreground_switch(void)
 {
-    if (previous_display != foreground_pcb_index())
-    {
-        if (valid_foreground_index(previous_display))
-            release_input(&input[previous_display]);
+    const int next = foreground_group_id();
+    if (previous_group == next)
+        return;
 
-        fb_restore_foreground();
-    }
+    if (valid_group(previous_group))
+        release_input(&input[previous_group]);
 
-    audio_switch(previous_group, foreground_group_id());
+    fb_restore_foreground();
+    audio_switch(previous_group, next);
 }
 
-void device_release_group(int group, int display)
+void device_release_group(int group)
 {
-    if (valid_group(group))
-    {
-        assert(audio_state[group].opens == 0);
-        audio_state[group] = (AudioEndpoint){0};
-    }
+    assert(valid_group(group) && audio_state[group].opens == 0);
+    audio_state[group] = (AudioEndpoint){0};
 
-    if (valid_foreground_index(display))
-    {
-        InputQueue *queue = &input[display];
-        queue->key_head = queue->key_count = 0;
-        queue->mouse_head = queue->mouse_count = 0;
-        fb_state[display] = FB_DISCARDED;
+    InputQueue *queue = &input[group];
+    queue->key_head = queue->key_count = 0;
+    queue->mouse_head = queue->mouse_count = 0;
+    fb_state[group] = FB_DISCARDED;
 #if NEMU_LAZY_FB_CAPTURE
-        fb_cursor[display] = FRAMEBUFFER_CURSOR_DEFAULT;
+    fb_cursor[group] = FRAMEBUFFER_CURSOR_DEFAULT;
 #endif
-    }
 }
 
 void device_poll(void)
@@ -526,7 +509,7 @@ void device_poll(void)
 
 bool device_input_pending(int display, bool mouse)
 {
-    if (!valid_foreground_index(display))
+    if (!valid_group(display))
         return false;
 
     return mouse ? input[display].mouse_count != 0 : input[display].key_count != 0;
@@ -596,7 +579,7 @@ size_t keyboard_read(void *buf, size_t offset, size_t len)
     if (len == 0)
         return 0;
 
-    const int owner = current_pcb_index();
+    const int owner = current_group_id();
     if (!device_input_pending(owner, false))
         device_poll();
 
@@ -627,7 +610,7 @@ size_t mouse_read(void *buf, size_t offset, size_t len)
     if (len == 0)
         return 0;
 
-    const int owner = current_pcb_index();
+    const int owner = current_group_id();
     if (!device_input_pending(owner, true))
         device_poll();
 
@@ -714,9 +697,9 @@ int framebuffer_ioctl(unsigned long request, void *argument)
             return -FS_EINVAL;
         }
 
-        const int owner = current_pcb_index();
+        const int owner = current_group_id();
 
-        if (!valid_foreground_index(owner))
+        if (!valid_group(owner))
             return -FS_EACCES;
 
         fb_cursor[owner] = shape;
@@ -791,9 +774,9 @@ size_t framebuffer_write(const void *buf, size_t offset, size_t len)
         offset > size || len > size - offset)
         return (size_t)-FS_EINVAL;
 
-    const int owner = current_pcb_index();
+    const int owner = current_group_id();
 
-    if (!valid_foreground_index(owner))
+    if (!valid_group(owner))
         return (size_t)-FS_EACCES;
 
     if (!owns_display(owner))
@@ -896,6 +879,7 @@ static int audio_free_bytes(int group)
         endpoint->updated_us = now;
     }
 
+    /* Round occupancy up so writers only see whole free bytes. */
     const int used = (int)((endpoint->queued_millionths + 999999) / 1000000);
     return used >= capacity ? 0 : capacity - used;
 }

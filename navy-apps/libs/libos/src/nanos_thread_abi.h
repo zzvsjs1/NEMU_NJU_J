@@ -9,8 +9,22 @@ enum
     /* A fresh image starts here. A fork keeps the caller's existing TID. */
     NANOS_INITIAL_TID = 1,
     NANOS_THREAD_DETACHED = 1,
-    NANOS_WAIT_CANCELLABLE = 1,
     NANOS_CLOCK_PAIR = 0x4e430001,
+};
+
+/* The third SYS_futex argument selects how to decode the first two.
+ * WAIT takes a request pointer and size. WAKE takes a word address and count. */
+enum
+{
+    NANOS_FUTEX_WAIT = 0,
+    NANOS_FUTEX_WAKE = 1,
+};
+
+/* Only explicit cancellation points such as condition waits opt in.
+ * Cancelling a mutex acquisition could strand a runtime lock. */
+enum
+{
+    NANOS_FUTEX_CANCELLABLE = 1,
 };
 
 /* Setters return the previous enable flag. A query leaves the state alone
@@ -26,7 +40,7 @@ enum
 };
 
 /* Private SYS_clock_gettime selector for converting an absolute realtime
- * deadline to the monotonic microseconds used by NanosThreadWait. The
+ * deadline to the monotonic microseconds used by NanosFutexWait. The
  * third argument must specify the full size of this output record. */
 typedef struct
 {
@@ -53,9 +67,11 @@ typedef struct
 } NanosThreadCreate;
 
 /*
- * Compare the aligned user word with expected and sleep in one kernel action.
- * The address identifies a wait queue within the process. A zero absolute
- * monotonic deadline means that the caller has not requested a timeout.
+ * NANOS_FUTEX_WAIT compares an aligned 32-bit word with expected and registers
+ * the sleeper atomically. Its key is (process, virtual address), even when two
+ * processes map the same memory file. deadline_us is an absolute monotonic
+ * time in microseconds, or zero for no timeout. The caller must recheck its
+ * predicate after a wake, which neither modifies the word nor grants a lock.
  */
 typedef struct
 {
@@ -65,4 +81,4 @@ typedef struct
     uint64_t deadline_us;
     uint32_t expected;
     uint32_t flags;
-} NanosThreadWait;
+} NanosFutexWait;

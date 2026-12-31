@@ -352,6 +352,8 @@ int fat32_load_fsinfo(Fat32Volume *vol)
         return -1;
     }
 
+    /* FSInfo fixes its three signatures at byte offsets 0, 484 and 508.
+     * The two 32-bit hints follow the middle signature at 488 and 492. */
     if (get_le32(&sector[0]) != FAT32_FSINFO_LEAD_SIG || get_le32(&sector[484]) != FAT32_FSINFO_STRUCT_SIG ||
         get_le32(&sector[508]) != FAT32_FSINFO_TRAIL_SIG)
     {

@@ -43,7 +43,7 @@ ifeq ($(NANOS_INIT),)
 $(error Invalid NANOS_PROGRAM name in .config. Check the single programme in make menuconfig)
 endif
 else
-NANOS_INIT := $(if $(CONFIG_NANOS_BOOT_NWM),nwm,$(if $(CONFIG_NANOS_BOOT_NWM_SMOKE),nwm-smoke,games))
+NANOS_INIT := games
 endif
 
 else
@@ -93,29 +93,13 @@ else ifneq ($(NANOS_SCHED_STATS),0)
 $(error NANOS_SCHED_STATS must be 0 or 1)
 endif
 
-# NWM and its regression workloads share the same process/IPC implementation.
-# Keep image selection explicit so the default games image remains available.
-ifneq ($(filter nwm nwm-smoke,$(NANOS_INIT)),)
-CFLAGS += -DNANOS_NWM_MODE
-NAVY_APPS := nwm nterm fceux NavyMusicPlayer
-NAVY_TESTS :=
-ifeq ($(NANOS_INIT),nwm-smoke)
-CFLAGS += -DNANOS_NWM_SMOKE
-NAVY_APPS := nwm
-NAVY_TESTS := nwm-client-test
-endif
-NAVY_UPDATE_APP_ARGS += APPS="$(NAVY_APPS)" TESTS="$(NAVY_TESTS)"
-else ifneq ($(NANOS_INIT),games)
+ifneq ($(NANOS_INIT),games)
 CFLAGS += -DNANOS_SINGLE_APP=\"$(NANOS_INIT)\"
 # A single boot target can be an application or a test. Explicit image lists
 # still take precedence, e.g. when a test launches additional applications.
 NAVY_APPS ?= $(if $(wildcard $(NAVY_HOME)/apps/$(NANOS_INIT)/Makefile),$(NANOS_INIT))
 NAVY_TESTS ?= $(filter-out $(NAVY_APPS),$(NANOS_INIT))
 NAVY_UPDATE_APP_ARGS += APPS="$(NAVY_APPS)" TESTS="$(NAVY_TESTS)"
-endif
-
-ifneq ($(filter nwm nwm-smoke nwm-launcher-test,$(NANOS_INIT)),)
-CFLAGS += -DNANOS_WINDOW_MANAGER
 endif
 
 ifeq ($(STRACE),1)
@@ -127,7 +111,7 @@ ifeq ($(ARCH),mips32-nemu)
 CFLAGS += -DNANOS_INIT_MIPS32_PA4
 ifeq ($(NANOS_INIT),games)
 NAVY_TESTS := hello
-NAVY_UPDATE_APP_ARGS += VME=1 EXTRA_APPS="menu nterm nslider NavyMusicPlayer" TESTS="$(NAVY_TESTS)"
+NAVY_UPDATE_APP_ARGS += VME=1 EXTRA_APPS="menu nslider NavyMusicPlayer" TESTS="$(NAVY_TESTS)"
 endif
 endif
 

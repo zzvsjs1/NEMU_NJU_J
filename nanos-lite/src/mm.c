@@ -121,6 +121,20 @@ size_t free_page_count(void)
     return available_pages;
 }
 
+bool mm_mapping_pages_available(size_t bytes)
+{
+    assert(bytes % PGSIZE == 0);
+
+    /* A 4 KiB table holds 512 Sv39 PTEs or 1024 32-bit PTEs. Budget for
+     * the smaller fan-out. Four extra pages cover partially filled tables
+     * at either end and the upper level of the 1 GiB Sv39 user range.
+     * AM may allocate these tables inside map(), where failure is fatal. */
+    const size_t min_entries = PGSIZE / sizeof(uint64_t);
+    const size_t spare_tables = 4;
+    const size_t pages = bytes / PGSIZE;
+    return pages + pages / min_entries + spare_tables <= free_page_count();
+}
+
 static void *pg_alloc(int bytes)
 {
     assert(bytes > 0 && bytes % PGSIZE == 0);
@@ -167,10 +181,7 @@ int mm_brk(uintptr_t brk)
         }
     }
 
-    /* Reserve spare pages for intermediate tables as well as heap leaves. */
-    const size_t pages = (end - begin) / PGSIZE;
-
-    if (pages + pages / 512u + 4u > free_page_count())
+    if (!mm_mapping_pages_available(end - begin))
     {
         return -1;
     }
@@ -201,10 +212,15 @@ int mm_brk(uintptr_t brk)
 
 void init_mm(void)
 {
+    /* Nanos owns the entire AM heap, including during early boot. Calling
+     * klib malloc would place its block headers over the page references.
+     * AM page tables must use the pg_alloc/free_page callbacks below. */
     const uintptr_t begin = page_round_up((uintptr_t)heap.start);
     const uintptr_t end = (uintptr_t)heap.end & ~(uintptr_t)(PGSIZE - 1u);
     assert(end > begin);
 
+    /* Size the uint16_t reference table for the full span, then exclude
+     * its own pages. Only page_start and above can be handed to callers. */
     const size_t maximum_pages = (end - begin) / PGSIZE;
     page_refs = (uint16_t *)begin;
     page_start = page_round_up(begin + maximum_pages * sizeof(*page_refs));

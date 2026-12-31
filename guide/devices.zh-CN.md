@@ -24,9 +24,9 @@ NEMU 模拟硬件，抽象机（AM）负责读写设备寄存器，Nanos-lite �
 | `mw DX DY X Y BUTTONS` | 滚动滚轮，`DX DY` 表示水平和垂直滚动量 |
 
 `BUTTON` 可以是 `LEFT`、`MIDDLE` 或 `RIGHT`，对应的按下状态掩码分别为 1、2 和 4。
-`X Y` 通常是屏幕坐标，[向 NWM 申请鼠标事件的应用](../navy-apps/apps/nwm/README.md#mouse-and-cursor)收到的是画布内坐标。
+`X Y` 是帧缓冲区内的坐标。
 游戏模式下，Nanos-lite 在定时器中断时轮询输入，即使当前应用从不读取键盘，F1–F5 也能切换焦点。
-普通键鼠事件只送到前台应用。在 NWM 模式下，由窗口管理器向客户程序转发事件。
+普通键鼠事件只送到前台应用。
 
 升级设备接口后请重新编译链接旧版 NDL 的程序。原先直接打开合并事件文件的程序应改用这两个队列或 `NDL_PollEvent()`。
 
@@ -164,11 +164,11 @@ mkdir -p "$HOME/nemu-card"/{music,roms,documents}
 make -C nemu sdcard-image SDCARD_SRC="$HOME/nemu-card"
 ```
 
-修改菜单配置后需要重新编译 NEMU。安装好 [RV64 桌面](../README.zh-CN.md)后，
+修改菜单配置后需要重新编译 NEMU。安装好 [RV64 播放器镜像](../README.zh-CN.md#启动-navymusicplayer)后，
 用以下命令即可编译模拟器并按保存的配置启动客户机。
 
 ```bash
-make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm FS_MODE=fat32 NEMUFLAGS=-b run
+make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=NavyMusicPlayer FS_MODE=fat32 NEMUFLAGS=-b run
 ```
 
 ### 临时覆盖菜单配置
@@ -185,18 +185,18 @@ python3 navy-apps/scripts/mkfat32.py --size 8G "$HOME/nemu-card" "$HOME/nemu-car
 镜像中的空闲空间无需立即分配。省略 `--size` 时自动计算容量，至少预留 64 MiB 可用空间。
 
 即使菜单已开启写入，也可以用 `NEMU_SDCARD_MODE=ro` 临时以只读模式启动。
-例如，在客户机中运行 `/bin/NavyMusicPlayer /sd/music` 可打开卡上的音乐目录。
+在播放器的文件浏览器中打开 `/sd/music` 即可访问卡上的音乐目录。
 
 ```bash
 NEMU_SDCARD="$HOME/nemu-card.img" NEMU_SDCARD_MODE=ro \
-  make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm FS_MODE=fat32 NEMUFLAGS=-b run
+  make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=NavyMusicPlayer FS_MODE=fat32 NEMUFLAGS=-b run
 ```
 
 需要将修改直接写入镜像时，关闭 NEMU 后按以下方式启动。下次启动时继续使用同一个镜像即可保留修改。
 
 ```bash
 NEMU_SDCARD="$HOME/nemu-card.img" NEMU_SDCARD_MODE=rw \
-  make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm FS_MODE=fat32 NEMUFLAGS=-b run
+  make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=NavyMusicPlayer FS_MODE=fat32 NEMUFLAGS=-b run
 ```
 
 - 创建镜像和启动 NEMU 时，`NEMU_SDCARD` 都优先于 `CONFIG_SDCARD_IMG_PATH`。由于 Make 会切换工作目录，请使用绝对路径。

@@ -57,6 +57,7 @@ int fat32_parse_bpb(const uint8_t sector[512], uint32_t disk_block_size, Fat32Vo
         return -1;
     }
 
+    /* The boot sector signature is the little-endian word 0xaa55 at byte 510. */
     if (sector[510] != 0x55 || sector[511] != 0xaa)
     {
         return -1;
@@ -81,6 +82,7 @@ int fat32_parse_bpb(const uint8_t sector[512], uint32_t disk_block_size, Fat32Vo
     const uint32_t root_cluster = get_le32(&sector[44]);          /* BPB_RootClus */
     const uint16_t fsinfo_sector = get_le16(&sector[48]);         /* BPB_FSInfo */
     const uint16_t backup_boot_sector = get_le16(&sector[50]);    /* BPB_BkBootSec */
+    /* BPB_ExtFlags bit 7 disables mirroring and selects bits 0..3 as the FAT index. */
     const bool mirror_fats = (ext_flags & 0x0080u) == 0;
     const uint8_t active_fat = mirror_fats ? 0 : (uint8_t)(ext_flags & 0x000fu);
 
@@ -129,6 +131,7 @@ int fat32_parse_bpb(const uint8_t sector[512], uint32_t disk_block_size, Fat32Vo
         return -1;
     }
 
+    /* FAT classifies volumes with fewer than 65,525 data clusters as FAT12 or FAT16. */
     if (cluster_count < 65525u)
     {
         return -1;
@@ -139,6 +142,7 @@ int fat32_parse_bpb(const uint8_t sector[512], uint32_t disk_block_size, Fat32Vo
         return -1;
     }
 
+    /* Each four-byte slot covers one cluster, including reserved entries 0 and 1. */
     const uint64_t fat_entries = (uint64_t)fat_size_32 * 512u / 4u;
 
     if (fat_entries < cluster_count + 2u)

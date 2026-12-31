@@ -119,7 +119,7 @@ static void check_descriptors(const NanosSockAddr4 *peer)
 
 static void timer_callback(void *arg)
 {
-    assert(foreground_pcb_index() == 1);
+    assert(foreground_group_id() == 1);
     timer_expired = true;
 }
 
@@ -159,7 +159,7 @@ static void check_listeners(void)
     assert(nanos_trap(SYS_accept, listener, read_only - length + 1, addrlen) == -EFAULT);
     assert(nanos_trap(SYS_accept, listener, addr, addrlen) == -EAGAIN);
     assert(nanos_trap(SYS_accept, listener, 0, read_only) == -EAGAIN);
-    assert(fs_poll_events(&current->files, listener, POLLIN | POLLOUT, 1, 0, 0) == 0);
+    assert(fs_poll_events(&current->files, listener, POLLIN | POLLOUT, 1, current_group_id()) == 0);
 
     /* Duplicating a listener keeps the local port reserved to the last close. */
     int copy = fs_dup(listener);
@@ -227,10 +227,10 @@ static uint32_t check_resolver(uint8_t *buffer)
     const uintptr_t output = user_address(reply);
 
     strcpy(name, "bad..test");
-    assert(nanos_trap(SYS_resolve_ipv4, user_address(name), strlen(name), output) == -EINVAL);
+    assert(nanos_trap(SYS_getaddrinfo, user_address(name), strlen(name), output) == -EINVAL);
 
     strcpy(name, "missing.test");
-    assert(nanos_trap(SYS_resolve_ipv4, user_address(name), strlen(name), output) == -EHOSTUNREACH);
+    assert(nanos_trap(SYS_getaddrinfo, user_address(name), strlen(name), output) == -EHOSTUNREACH);
 
     /*
      * Release one lookup before its reply arrives. Its callback must remain
@@ -242,7 +242,7 @@ static uint32_t check_resolver(uint8_t *buffer)
     assert(abandoned);
     net_lookup_release(abandoned);
 
-    assert(nanos_trap(SYS_resolve_ipv4, user_address(name), strlen(name), output) == 0);
+    assert(nanos_trap(SYS_getaddrinfo, user_address(name), strlen(name), output) == 0);
     memcpy(&address, reply, sizeof(address));
     assert(address == lwip_htonl(NEMU_NET_GATEWAY));
     /* Interrupts are disabled, so callbacks cannot free a request slot
@@ -368,7 +368,7 @@ static void check_segment_pressure(int fd, uint8_t *buffer, bool awaiting_ack)
     /* Exercise the same shortage with and without an outstanding segment.
      * Only the former can be woken by a later ACK on this socket. */
     assert(fs_send(fd, buffer, TCP_MSS) == (awaiting_ack ? -EAGAIN : -ENOBUFS));
-    const int events = fs_poll_events(&current->files, fd, POLLOUT, 1, current_pcb_index(), current_group_id());
+    const int events = fs_poll_events(&current->files, fd, POLLOUT, 1, current_group_id());
     assert(events == (awaiting_ack ? 0 : POLLOUT));
     while (used)
     {
@@ -387,8 +387,8 @@ static void check_half_close(int fd, uint8_t *buffer, size_t length)
 
     assert(TCP_SND_BUF < length && fs_send(fd, buffer, TCP_SND_BUF) == TCP_SND_BUF);
     assert(fs_send(fd, buffer + TCP_SND_BUF, 1) == -EAGAIN);
-    assert(fs_poll_events(&current->files, fd, POLLOUT, 1, current_pcb_index(), current_group_id()) == 0);
-    assert(fs_poll_events(&current->files, fd, POLLIN, 1, current_pcb_index(), current_group_id()) == POLLIN);
+    assert(fs_poll_events(&current->files, fd, POLLOUT, 1, current_group_id()) == 0);
+    assert(fs_poll_events(&current->files, fd, POLLIN, 1, current_group_id()) == POLLIN);
 
     size_t sent = TCP_SND_BUF;
     while (sent < length)
@@ -484,7 +484,7 @@ void net_test_thread(void *arg)
     /* Serialise raw API calls as in the normal trap handler and yield explicitly. */
     iset(false);
 
-    if (current_pcb_index() == 1)
+    if (current_group_id() == 1)
     {
         const uint32_t start = sys_now();
         while (!timer_expired)
@@ -524,7 +524,7 @@ void net_test_thread(void *arg)
         yield();
     }
 
-    assert(timer_expired && foreground_pcb_index() == 0 && current_pcb_index() == 0);
+    assert(timer_expired && foreground_group_id() == 0 && current_group_id() == 0);
     printf("NET FOREGROUND TIMER PASS\n");
 
     wait_for_lease();

@@ -8,6 +8,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* A 4 KiB page leaves 12 offset bits. Sv32 and Sv39 store the physical
+ * page number above ten flag/software bits. x86 and AM's MIPS32 tables
+ * keep the physical base in bits 31..12 and use low bits for attributes. */
 #define PAGE_SHIFT 12u
 #define PAGE_SIZE ((uintptr_t)1u << PAGE_SHIFT)
 #define PTE_V ((uintptr_t)1u << 0)
@@ -28,6 +31,9 @@
 #define NANOS_PAGEWALK_IS_MIPS32
 #endif
 
+/* A 4 KiB table holds 1024 four-byte entries (10 index bits) or 512
+ * eight-byte entries (9 bits). Two or three levels respectively cover
+ * 32 or 39 virtual address bits once the page offset is included. */
 #if defined(NANOS_PAGEWALK_IS_MIPS32)
 typedef uint32_t NanosPte;
 #define PAGEWALK_LEVELS 2
@@ -191,9 +197,8 @@ static int pte_protection(NanosPte pte)
     writable = (pte & PTE_W) != 0;
 #endif
 
-    /* Every page created by the Nanos loader is readable. Preserve the write
-     * bit when cloning so x86 read-only image pages do not become writable.
-     */
+    /* Visitors expect AM's MMAP_READ (1) and MMAP_WRITE (2) flags.
+     * Every loader page is readable. Preserve its write permission on fork. */
     return 1 | (writable ? 2 : 0);
 }
 

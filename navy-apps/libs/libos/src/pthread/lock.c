@@ -15,21 +15,21 @@ void navy_share_locks(void)
 
 int navy_wait_word(void *address, uint32_t expected, uint64_t deadline_us, bool cancellable)
 {
-    const NanosThreadWait request = {
+    const NanosFutexWait request = {
         .version = NANOS_THREAD_VERSION,
         .size = sizeof(request),
         .address = (uintptr_t)address,
         .deadline_us = deadline_us,
         .expected = expected,
-        .flags = cancellable ? NANOS_WAIT_CANCELLABLE : 0,
+        .flags = cancellable ? NANOS_FUTEX_CANCELLABLE : 0,
     };
-    return -nanos_trap(SYS_thread_wait, (intptr_t)&request, sizeof(request), 0);
+    return -nanos_trap(SYS_futex, (intptr_t)&request, sizeof(request), NANOS_FUTEX_WAIT);
 }
 
 void navy_wake_word(void *address, int count)
 {
     /* Internal futex words are always aligned and alive until the wake. */
-    if (nanos_trap(SYS_thread_wake, (intptr_t)address, count, 0) < 0)
+    if (nanos_trap(SYS_futex, (intptr_t)address, count, NANOS_FUTEX_WAKE) < 0)
     {
         abort();
     }

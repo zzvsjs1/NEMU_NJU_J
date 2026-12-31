@@ -1,5 +1,4 @@
 #include <errno.h>
-#include <navy/app.h>
 #include <poll.h>
 #include <time.h>
 #include <unistd.h>
@@ -54,19 +53,4 @@ unsigned sleep(unsigned seconds)
 {
     struct timespec duration = {.tv_sec = seconds};
     return nanosleep(&duration, NULL) == 0 ? 0 : seconds;
-}
-
-pid_t navy_spawn_group(void)
-{
-    return checked_result(nanos_trap(SYS_spawn_group, 0, 0, 0));
-}
-
-int navy_focus_group(pid_t pid)
-{
-    return checked_result(nanos_trap(SYS_focus_group, pid, 0, 0));
-}
-
-int navy_group_alive(pid_t launch_pid)
-{
-    return checked_result(nanos_trap(SYS_group_alive, launch_pid, 0, 0));
 }

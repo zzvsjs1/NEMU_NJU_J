@@ -24,12 +24,6 @@ choice
 config NANOS_BOOT_GAMES
   bool "Games launcher"
 
-config NANOS_BOOT_NWM
-  bool "NWM desktop"
-
-config NANOS_BOOT_NWM_SMOKE
-  bool "NWM smoke test"
-
 config NANOS_BOOT_SINGLE
   bool "Single Navy application or test"
 endchoice
@@ -40,7 +34,7 @@ config NANOS_PROGRAM
   default "hello"
   help
     Enter the directory name under navy-apps/apps or navy-apps/tests,
-    for example nterm or net-api. Run make update to rebuild the image.
+    for example hello or net-api. Run make update to rebuild the image.
 
 choice
   prompt "File system"

@@ -7,11 +7,16 @@ while another has focus.
 
 - [Scheduling and threads](THREADS.md) covers the 4∶1 policy, pthread and
   RV64 C++ support, timers, test coverage and how to measure performance.
-- [Running NWM](NWM.md) covers forked applications, pipes, shared canvases and
-  input routing on RV32, RV32E+A and RV64. The x86 and MIPS32 guest ports
-  are future work.
+- [Processes and IPC](IPC.md) covers process creation, pipes, shared memory
+  and descriptor inheritance.
 - [Navy images](../navy-apps/README.md#file-system-image) describes the files
   replaced by `update`. Back up guest data before using that target.
+
+[NWM](../navy-apps/apps/nwm/README.md) and [NTerm](../navy-apps/apps/nterm/README.md)
+are no longer maintained. The desktop boot options and automatic terminal
+restart have been removed. If you saved a desktop configuration, use
+`make -C nanos-lite menuconfig` to select a supported programme and rebuild
+the matching disk image before booting.
 
 ## Kernel configuration
 
@@ -151,7 +156,9 @@ to a client opening a socket.
 
 - Include `<sys/socket.h>`, `<netinet/in.h>`, `<arpa/inet.h>` and `<unistd.h>`.
   Use `inet_pton` for IPv4 literals or `resolve_ipv4(name, &address)` for a DNS
-  lookup. Use `htons` for the port. Both address and port use network byte order.
+  lookup. The underlying `SYS_getaddrinfo` returns one IPv4 address. IPv6,
+  service names and address lists are unsupported. Use `htons` for the port.
+  Both address and port use network byte order.
 - Use `socket(AF_INET, SOCK_STREAM, 0)` or `socket(AF_INET, SOCK_DGRAM, 0)`,
   then `connect`, `send`, `recv` and `close`. Only zero send/receive flags are
   supported. Connected sockets also support `read` and `write`. Up to eight

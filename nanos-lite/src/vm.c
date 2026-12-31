@@ -4,14 +4,15 @@
 
 enum
 {
+    /* Match Navy's MAP_SHARED and MAP_PRIVATE | MAP_ANONYMOUS. The
+     * kernel-only VM_THREAD tag keeps live stacks and TLS out of munmap. */
     VM_SHARED = 1,
     VM_THREAD = 0x100,
     VM_PRIVATE_ANONYMOUS = 2 | 0x20,
+    /* Negative results use the errno numbers from Navy's Newlib headers. */
     VM_ENOMEM = 12,
     VM_EFAULT = 14,
     VM_EINVAL = 22,
-    VM_PAGE_TABLE_ENTRIES = 512,
-    VM_MMAP_SPARE_TABLES = 4,
 };
 
 /* Contexts with a null page-table marker can still run on the previous
@@ -272,18 +273,6 @@ static bool mmap_request_valid(const NanosMmapRequest *request)
            (request->flags == VM_SHARED || request->flags == VM_PRIVATE_ANONYMOUS);
 }
 
-static bool mmap_pages_available(size_t length)
-{
-    const size_t leaf_pages = length / PGSIZE;
-
-    /*
-     * One page-table page contains at least 512 entries on supported targets.
-     * Four spare tables cover boundary crossings and upper-level tables.
-     */
-    const size_t upper_bound = leaf_pages + leaf_pages / VM_PAGE_TABLE_ENTRIES + VM_MMAP_SPARE_TABLES;
-    return upper_bound <= free_page_count();
-}
-
 /* A thread's private reservation is [guard | stack | TLS]. User-provided
  * stacks stay owned by the caller. Include the guard in the interval even
  * though it has no leaf, so neither mmap nor brk can fill it accidentally. */
@@ -311,7 +300,7 @@ int mm_thread_allocate(PCB *process, ThreadMemory *memory, uintptr_t stack, size
     uintptr_t lower = ROUNDUP(process->max_brk, PGSIZE);
     uintptr_t upper = (uintptr_t)process->as.area.end - NANOS_STACK_RESERVED;
     int slot = vacant_mapping(process);
-    if (slot < 0 || lower >= upper || total > upper - lower || !mmap_pages_available((size_t)total - guard_bytes))
+    if (slot < 0 || lower >= upper || total > upper - lower || !mm_mapping_pages_available((size_t)total - guard_bytes))
     {
         return -VM_ENOMEM;
     }
@@ -409,7 +398,7 @@ intptr_t mm_mmap(PCB *process, const void *request_pointer, size_t request_size)
     const uintptr_t upper = (uintptr_t)process->as.area.end - NANOS_STACK_RESERVED;
     const int slot = vacant_mapping(process);
 
-    if (slot < 0 || lower > upper || length > upper - lower || !mmap_pages_available(length))
+    if (slot < 0 || lower > upper || length > upper - lower || !mm_mapping_pages_available(length))
     {
         return -VM_ENOMEM;
     }

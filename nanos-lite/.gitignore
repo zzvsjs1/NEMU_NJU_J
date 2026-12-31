@@ -6,7 +6,7 @@
 !*.[cSh]
 !.gitignore
 !README.md
-!NWM.md
+!IPC.md
 !THREADS.md
 !resources/logo.txt
 /vendor/lwip/

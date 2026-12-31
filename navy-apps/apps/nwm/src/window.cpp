@@ -14,8 +14,6 @@
 #ifdef __ISA_NATIVE__
 #include <sys/prctl.h>
 #include <signal.h>
-#elif defined(__NAVY__)
-#include <navy/app.h>
 #endif
 
 void Window::draw_raw_px(int x, int y, uint32_t color)
@@ -111,13 +109,7 @@ Window::Window(WindowManager *wm, const char *cmd, const char *const *argv, cons
             return;
         }
 
-#if defined(__NAVY__) && !defined(__ISA_NATIVE__)
-        /* Give a new window its own scheduling group before its first
-         * instruction. Descendants of the client continue to share it. */
-        pid_t p = navy_spawn_group();
-#else
         pid_t p = fork();
-#endif
 
         if (p == 0)
         { // child
@@ -393,17 +385,8 @@ Window::~Window()
 bool Window::update()
 {
 #if defined(__NAVY__) && !defined(__ISA_NATIVE__)
-    /* A successor can keep using the canvas and input pipe after fork.
-     * Keep both alive until the last process in the window group exits. */
     if (leader_exited)
-    {
-        const int alive = navy_group_alive(child_pid);
-        if (alive == 0)
-            return false;
-
-        if (alive < 0)
-            perror("nwm: group status");
-    }
+        return false;
 #else
     int status;
 

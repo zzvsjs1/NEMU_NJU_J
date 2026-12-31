@@ -122,7 +122,7 @@ int pthread_detach(pthread_t thread)
 
 void pthread_yield(void)
 {
-    nanos_trap(SYS_yield, 0, 0, 0);
+    nanos_trap(SYS_sched_yield, 0, 0, 0);
 }
 
 int pthread_kill(pthread_t thread, int signal)

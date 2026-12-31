@@ -148,6 +148,8 @@ static void lfn_reset(Fat32LfnState *state)
 static void lfn_add(Fat32LfnState *state, const uint8_t raw_entry[FAT32_DIR_ENTRY_SIZE])
 {
     const Fat32LfnEntry *entry = (const Fat32LfnEntry *)raw_entry;
+    /* Bits 0..4 hold the one-based ordinal. Bit 6 marks the last piece,
+     * encountered first on disk. Bits 5 and 7 are reserved. */
     const unsigned sequence = entry->order & 0x1fu;
 
     if ((entry->order & 0xa0u) || sequence == 0 || sequence > FAT32_MAX_LFN_PIECES)
@@ -560,6 +562,8 @@ static int find_in_directory_full(const Fat32Volume *vol, uint32_t dir_cluster, 
         const uint8_t first_byte = raw_entry[0];
         const uint8_t attr = raw_entry[11];
 
+        /* 0x00 ends the directory. A deleted slot (0xe5) ends only the
+         * current long-name sequence, as later entries can still be live. */
         if (first_byte == 0x00)
         {
             return -1;
@@ -819,6 +823,7 @@ static int make_short_alias(const Fat32Volume *vol, uint32_t dir_cluster, const 
         }
     }
 
+    /* The eight-byte base must fit a prefix byte, '~' and at most six digits. */
     for (unsigned index = 1; index < 1000000u; index++)
     {
         char suffix[8];
@@ -869,7 +874,8 @@ static int name_needs_lfn(const char *name, const uint8_t short_name[11])
 }
 
 /*
- * Count the LFN slots needed for an ASCII name.
+ * Each LFN slot holds 13 UTF-16 units. An ASCII name that fills its last
+ * slot exactly needs no terminator. Otherwise a NUL precedes 0xffff padding.
  */
 static uint32_t lfn_entry_count_for_name(const char *name)
 {

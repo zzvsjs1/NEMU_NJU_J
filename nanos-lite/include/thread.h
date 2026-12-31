@@ -41,7 +41,7 @@ typedef struct
     WaitKind kind;
     bool cancellable;
     bool restarting;
-    uint64_t deadline_us;
+    uint64_t deadline_us; /* Absolute AM uptime in microseconds. Zero disables the timeout. */
     uintptr_t key;
     size_t length;
     size_t count;
@@ -96,7 +96,7 @@ void thread_cancel_wait(void);
 void thread_cancel_io(Thread *thread);
 void thread_account(void);
 
-int thread_wait_word(const NanosThreadWait *request);
+int thread_wait_word(const NanosFutexWait *request);
 int thread_wake_word(uintptr_t address, int maximum);
 void thread_block(WaitKind kind, uintptr_t key, uint64_t deadline_us, bool cancellable);
 void thread_service_waits(uint64_t now);

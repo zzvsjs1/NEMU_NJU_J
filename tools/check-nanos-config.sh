@@ -52,8 +52,8 @@ check_settings ARCH=riscv32e-nemu NANOS_INIT=net-api NANOS_NET=1 FS_MODE=flat \
 test ! -e include
 
 cp .config saved
-make -s ARCH=riscv64-nemu NANOS_INIT=nwm NANOS_NET=0 NEMU_SCHED_HZ=60 showconfig > settings
-check_settings ARCH=riscv64-nemu NANOS_INIT=nwm NANOS_NET=0 NEMU_SCHED_HZ=60
+make -s ARCH=riscv64-nemu NANOS_INIT=hello NANOS_NET=0 NEMU_SCHED_HZ=60 showconfig > settings
+check_settings ARCH=riscv64-nemu NANOS_INIT=hello NANOS_NET=0 NEMU_SCHED_HZ=60
 make -s clean
 cmp saved .config
 if make -s defconfig update > settings 2>&1; then
@@ -71,14 +71,14 @@ if make -s showconfig > settings 2>&1; then
 fi
 grep -q 'NANOS_PROGRAM' settings
 
+# Saved settings override the environment. Missing settings use Kconfig defaults.
 cat > .config <<'CONFIG'
 CONFIG_NANOS_ARCH_RV32=y
-CONFIG_NANOS_BOOT_NWM_SMOKE=y
 CONFIG_NANOS_HZ_60=y
 CONFIG
 make -s olddefconfig
 ARCH=riscv64-nemu NANOS_NET=1 make -s showconfig > settings
-check_settings ARCH=riscv32-nemu NANOS_INIT=nwm-smoke NANOS_NET=0 NEMU_SCHED_HZ=60
+check_settings ARCH=riscv32-nemu NANOS_INIT=games NANOS_NET=0 NEMU_SCHED_HZ=60
 
 make -s defconfig
 make -s showconfig > settings

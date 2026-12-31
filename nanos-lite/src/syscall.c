@@ -12,12 +12,14 @@
 #include <net.h>
 #endif
 
+/* Network paths return Navy's Newlib errno numbers even when lwIP is
+ * disabled. In particular ENETDOWN differs from the Linux host value. */
 enum
 {
     NANOS_EAGAIN = 11,
     NANOS_EFAULT = 14,
     NANOS_EINVAL = 22,
-    NANOS_ENETDOWN = 115, /* Navy newlib value, including builds without lwIP. */
+    NANOS_ENETDOWN = 115,
 };
 
 static uint64_t realtime_us(void)
@@ -148,7 +150,7 @@ static intptr_t network_call(uintptr_t operation, uintptr_t arg1, uintptr_t arg2
         return fs_socket((int)arg1, (int)arg2, (int)arg3);
     }
 
-    if (operation == SYS_resolve_ipv4)
+    if (operation == SYS_getaddrinfo)
     {
         return resolve_user_ipv4(arg1, arg2, arg3);
     }
@@ -200,7 +202,7 @@ static bool network_should_retry(uintptr_t operation, uintptr_t arg1, intptr_t r
     }
 
     // DNS takes a name as its first argument and has no descriptor flags.
-    return operation == SYS_resolve_ipv4 || !fs_is_nonblocking((int)arg1);
+    return operation == SYS_getaddrinfo || !fs_is_nonblocking((int)arg1);
 }
 #endif
 
@@ -279,7 +281,8 @@ static int check_user_arguments(uintptr_t operation, uintptr_t arg1, uintptr_t a
 
     case SYS_memfd_create:
     {
-        int result = user_string_bytes(arg1, 250, EINVAL);
+        /* The byte scan must include the terminating NUL after a full label. */
+        int result = user_string_bytes(arg1, FS_MEMFD_NAME_MAX + 1, EINVAL);
         return result < 0 ? result : 0;
     }
 
@@ -300,11 +303,13 @@ static int check_user_arguments(uintptr_t operation, uintptr_t arg1, uintptr_t a
         }
         break;
 
-    case SYS_wait:
+    case SYS_waitpid:
         return !arg2 || user_buffer_valid(arg2, sizeof(int), MMAP_WRITE) ? 0 : -EFAULT;
     case SYS_time:
         return !arg1 || user_buffer_valid(arg1, sizeof(time_t), MMAP_WRITE) ? 0 : -EFAULT;
     case SYS_times:
+        /* Navy passes 1,000,000 / CLOCKS_PER_SEC. The tick size must
+         * divide one second exactly in AM's microsecond time base. */
         if (arg2 && (arg3 == 0 || arg3 > 1000000 || 1000000u % arg3))
         {
             return -EINVAL;
@@ -434,7 +439,7 @@ static bool cancellation_point(uintptr_t operation)
     {
     case SYS_read:
     case SYS_write:
-    case SYS_wait:
+    case SYS_waitpid:
     case SYS_poll:
     case SYS_nanosleep:
     case SYS_thread_join:
@@ -442,7 +447,7 @@ static bool cancellation_point(uintptr_t operation)
     case SYS_connect:
     case SYS_send:
     case SYS_recv:
-    case SYS_resolve_ipv4:
+    case SYS_getaddrinfo:
         return true;
 
     default:
@@ -457,12 +462,12 @@ static int thread_request(uintptr_t operation, uintptr_t address, size_t length)
     union
     {
         NanosThreadCreate create;
-        NanosThreadWait wait;
+        NanosFutexWait wait;
         NanosTimespec duration;
     } request;
 
     size_t expected = operation == SYS_thread_create ? sizeof(request.create)
-                      : operation == SYS_thread_wait ? sizeof(request.wait)
+                      : operation == SYS_futex       ? sizeof(request.wait)
                                                      : sizeof(request.duration);
     if (length != expected)
     {
@@ -480,7 +485,7 @@ static int thread_request(uintptr_t operation, uintptr_t address, size_t length)
         return thread_create(&request.create);
     }
 
-    if (operation == SYS_thread_wait)
+    if (operation == SYS_futex)
     {
         return thread_wait_word(&request.wait);
     }
@@ -488,16 +493,42 @@ static int thread_request(uintptr_t operation, uintptr_t address, size_t length)
     return wait_sleep(&request.duration);
 }
 
+/* The three argument registers carry either a versioned wait record and
+ * its size, or a word address and a wake limit. Decode the operation before
+ * interpreting the pointer. Only WAIT may block, and its flags determine
+ * whether cancellation is allowed. A wake completes the saved trap frame
+ * directly, so retrying the comparison here would risk losing the wake. */
+static int futex_call(uintptr_t address, uintptr_t value, uintptr_t command)
+{
+    switch (command)
+    {
+    case NANOS_FUTEX_WAIT:
+        return thread_request(SYS_futex, address, value);
+    case NANOS_FUTEX_WAKE:
+        /* Reject negative and oversized counts before narrowing on RV64. */
+        if (value > INT32_MAX)
+            return -EINVAL;
+
+        return thread_wake_word(address, (int)value);
+    default:
+        return -EINVAL;
+    }
+}
+
 #ifdef STRACE
 static const char *syscall_name(uintptr_t num)
 {
-    /* Keep unknown IDs printable so the panic path still has context. */
+    /* Raw traps may use unassigned numbers. Keep them printable. */
     switch (num)
     {
     case SYS_exit:
         return "exit";
-    case SYS_yield:
-        return "yield";
+    case SYS_sched_yield:
+        return "sched_yield";
+    case SYS_waitpid:
+        return "waitpid";
+    case SYS_futex:
+        return "futex";
     case SYS_open:
         return "open";
     case SYS_read:
@@ -518,8 +549,8 @@ static const char *syscall_name(uintptr_t num)
         return "send";
     case SYS_recv:
         return "recv";
-    case SYS_resolve_ipv4:
-        return "resolve_ipv4";
+    case SYS_getaddrinfo:
+        return "getaddrinfo";
     case SYS_ioctl:
         return "ioctl";
     case SYS_close:
@@ -616,8 +647,8 @@ static void strace_log(uintptr_t num, uintptr_t arg1, uintptr_t arg2, uintptr_t 
     case SYS_clock_gettime:
         Log("strace: clock_gettime(%d, 0x%08" PRIxPTR ") = %d", (int)arg1, arg2, (int)ret);
         break;
-    case SYS_yield:
-        Log("strace: yield() = %d", (int)ret);
+    case SYS_sched_yield:
+        Log("strace: sched_yield() = %d", (int)ret);
         break;
     default:
         Log("strace: %s(0x%08" PRIxPTR ", 0x%08" PRIxPTR ", 0x%08" PRIxPTR ") = %d", syscall_name(num), arg1, arg2, arg3, (int)ret);
@@ -686,7 +717,6 @@ void do_syscall(Context *c, uintptr_t restart_pc)
     switch (operation)
     {
     case SYS_thread_create:
-    case SYS_thread_wait:
     case SYS_nanosleep:
         c->GPRx = thread_request(operation, arg1, arg2);
         break;
@@ -711,8 +741,8 @@ void do_syscall(Context *c, uintptr_t restart_pc)
         c->GPRx = thread_detach((int)arg1);
         break;
 
-    case SYS_thread_wake:
-        c->GPRx = thread_wake_word(arg1, (int)arg2);
+    case SYS_futex:
+        c->GPRx = futex_call(arg1, arg2, arg3);
         break;
 
     case SYS_thread_cancel:
@@ -731,14 +761,6 @@ void do_syscall(Context *c, uintptr_t restart_pc)
         }
         break;
 
-    case SYS_focus_group:
-        c->GPRx = proc_focus_group((int)arg1);
-        break;
-
-    case SYS_group_alive:
-        c->GPRx = proc_group_alive((int)arg1);
-        break;
-
     case SYS_exit:
     {
 #ifdef STRACE
@@ -746,22 +768,11 @@ void do_syscall(Context *c, uintptr_t restart_pc)
         Log("strace: exit(%d)", (int)arg1);
 #endif
 
-#ifdef NANOS_EXIT_RESTART_NTERM
-        if (proc_is_foreground_owner())
-        {
-            static char *const arguments[] = {"/bin/nterm", NULL};
-            if (proc_exec("/bin/nterm", arguments, NULL) == 0)
-            {
-                return;
-            }
-        }
-#endif
-
         proc_exit((int)arg1);
         return;
     }
 
-    case SYS_yield:
+    case SYS_sched_yield:
     {
         /* Nested yield traps would overwrite the syscall's kernel frame. */
         if (current_thread != NULL)
@@ -780,7 +791,7 @@ void do_syscall(Context *c, uintptr_t restart_pc)
     case SYS_connect:
     case SYS_send:
     case SYS_recv:
-    case SYS_resolve_ipv4:
+    case SYS_getaddrinfo:
     {
 #ifdef NANOS_NET
         const intptr_t result = network_call(operation, arg1, arg2, arg3);
@@ -793,7 +804,7 @@ void do_syscall(Context *c, uintptr_t restart_pc)
                 current_thread->net_deadline_us = monotonic_us() + NANOS_NET_TIMEOUT_US;
             }
 
-            if (operation == SYS_resolve_ipv4)
+            if (operation == SYS_getaddrinfo)
             {
                 thread_block(WAIT_DNS, 0, current_thread->net_deadline_us, true);
             }
@@ -832,10 +843,9 @@ void do_syscall(Context *c, uintptr_t restart_pc)
         break;
     }
 
-    case SYS_spawn_group:
     case SYS_fork:
     {
-        c->GPRx = proc_fork(c, operation == SYS_spawn_group);
+        c->GPRx = proc_fork(c);
         break;
     }
 
@@ -845,7 +855,7 @@ void do_syscall(Context *c, uintptr_t restart_pc)
         break;
     }
 
-    case SYS_wait:
+    case SYS_waitpid:
     {
         c->GPRx = proc_waitpid((int)arg1, (int *)arg2, (int)arg3);
 
@@ -1078,6 +1088,7 @@ void do_syscall(Context *c, uintptr_t restart_pc)
             break;
         }
 
+        /* AM provides microseconds. timespec expresses the fraction in nanoseconds. */
         copy_clock_result(arg2, arg3, us, 1000);
         c->GPRx = 0;
         break;

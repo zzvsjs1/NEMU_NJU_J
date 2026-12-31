@@ -3,8 +3,8 @@
 #include <common.h>
 
 #ifndef PGSIZE
-// All current VME code assumes Sv32-style 4 KiB pages: Context stacks, page
-// tables, ELF segment loading, and brk growth all round to this size.
+// All supported AM page tables use 4 KiB base pages. Stack reservations,
+// ELF segments and brk growth must use that same alignment.
 #define PGSIZE 4096
 #endif
 
@@ -16,6 +16,9 @@ void retain_page(void *page);
 size_t free_page_count(void);
 size_t peak_page_count(void);
 
+/* Preflight a contiguous, page-aligned virtual range in an existing address space. */
+bool mm_mapping_pages_available(size_t bytes);
+
 /* The supported RISC-V and MIPS profiles use four-byte instructions.
  * IA-32 entry points can start at any byte. */
 enum
@@ -25,7 +28,11 @@ enum
 #else
     NANOS_ENTRY_ALIGNMENT = 4,
 #endif
+    /* Per-process slots shared by mmap ranges and thread stack/TLS arenas.
+     * Unmapping the middle of a range needs one additional slot. */
     NANOS_MAX_MAPPINGS = 64,
+    /* The initial thread gets 32 KiB at the top of user space. Keep one
+     * unmapped guard page below it, outside both brk and mmap. */
     NANOS_STACK_PAGES = 8,
     NANOS_STACK_RESERVED = (NANOS_STACK_PAGES + 1) * PGSIZE,
 };

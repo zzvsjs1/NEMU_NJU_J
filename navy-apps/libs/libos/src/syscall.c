@@ -69,7 +69,7 @@ static intptr_t syscall_result(intptr_t ret)
 
 int sched_yield(void)
 {
-    return syscall_result(_syscall_(SYS_yield, 0, 0, 0));
+    return syscall_result(_syscall_(SYS_sched_yield, 0, 0, 0));
 }
 
 void _exit(int status)
@@ -281,7 +281,7 @@ int resolve_ipv4(const char *name, struct in_addr *address)
         return -1;
     }
 
-    return syscall_result(nanos_cancellable_trap(SYS_resolve_ipv4, (intptr_t)name, (intptr_t)length, (intptr_t)address));
+    return syscall_result(nanos_cancellable_trap(SYS_getaddrinfo, (intptr_t)name, (intptr_t)length, (intptr_t)address));
 }
 
 off_t _lseek(int fd, off_t offset, int whence)
@@ -520,7 +520,7 @@ pid_t _wait(int *status)
 
 pid_t waitpid(pid_t pid, int *status, int options)
 {
-    return syscall_result(nanos_cancellable_trap(SYS_wait, (intptr_t)pid, (intptr_t)status, options));
+    return syscall_result(nanos_cancellable_trap(SYS_waitpid, (intptr_t)pid, (intptr_t)status, options));
 }
 
 clock_t _times(struct tms *buf)

@@ -3,7 +3,7 @@
 NEMU exposes one CPU. A runnable thread can be pre-empted by the timer even
 if the application never calls `yield`. Threads in one process share memory
 and file descriptors. Processes in an application share a CPU budget. This
-allows a game, a window manager and their workers to progress concurrently
+allows games and their workers to progress concurrently
 on a single emulated instruction stream.
 
 This release targets **RV32, RV32E+A and RV64**. Guest x86 (IA-32) and
@@ -59,9 +59,8 @@ make -j1 -C nanos-lite ARCH=riscv64-nemu FS_MODE=fat32 NANOS_INIT=thread-test \
     NEMUFLAGS=-b update run
 ```
 
-Use `NANOS_INIT=games` for the five games or `NANOS_INIT=nwm` for the
-[window manager](NWM.md). Let existing applications select their usual
-runtime when building a mixed image.
+Use `NANOS_INIT=games` for the five games. Let each application select its
+usual runtime when building a mixed image.
 
 ## CPU time and focus
 
@@ -77,8 +76,6 @@ for the background group. A lone ready group has the entire CPU.
    costs at least one unit. Equal groups take turns.
 2. Within a group, runnable threads take turns. Seven new workers divide the
    group's share with their parent. Ordinary `fork` keeps the same group.
-   The manager can [launch an independent group](NWM.md#window-focus-and-cpu-time)
-   for each window.
 3. [Thread accounting](src/thread.c) charges the running segment before
    blocking, exiting or changing focus. Waking groups start no earlier than
    the current minimum and retain outstanding service debt. Reusing a group
@@ -130,6 +127,20 @@ in the saved context. A descriptor operation that made no progress can
 restart in its own address space when ready. Descriptor generations and
 user-buffer checks prevent an old request from using a reopened file or
 an unmapped page. A short transfer returns its byte count.
+
+The [system call table](../navy-apps/libs/libos/src/syscall.h) documents the
+three-register ABI. Navy uses `SYS_futex` (46) for both operations on a
+process-private 32-bit word. The last argument selects the operation.
+
+- `NANOS_FUTEX_WAIT` takes a [wait record](../navy-apps/libs/libos/src/nanos_thread_abi.h)
+  and its size. Comparing the word and registering the wait form one kernel
+  operation. If the word has changed, the caller gets `EAGAIN` immediately.
+- `NANOS_FUTEX_WAKE` takes the word address and a maximum number of waiters.
+  It returns the number woken. The caller must publish the new value before
+  waking waiters, and each waiter must recheck its condition.
+
+Rebuild applications with the matching Navy runtime. The separate wake
+call (47) has been retired and returns `-ENOSYS`.
 
 Large operations can still delay a timer. For example, opening a FAT32
 archive verifies only the first read run (up to 128 KiB). A distant seek
@@ -185,8 +196,7 @@ that the CPU has switched roots.
 
 F1 through F5 select ONScripter, PAL, FCEUX, Doom and Flappy Bird in the
 games image. The kernel captures and restores the display on a focus change.
-A background game updates its own backing store. NWM keeps the physical
-display and routes input to its clients. In a miniSDL program,
+A background game updates its own backing store. In a miniSDL program,
 keep video operations on the GUI thread. Workers can post events, and audio
 callbacks run independently of drawing. The first use of either the event
 queue or audio reserves both internal pthread mutexes for the lifetime
@@ -359,7 +369,7 @@ python3 tools/test_check_navy_cxx_elf.py
 python3 -B tools/nanos-tests/test_games.py
 ```
 
-See [NWM verification](NWM.md#verification) and
+See [IPC verification](IPC.md#verification) and
 [network verification](README.md#ipv4-networking) for additional
 multi-application checks. Run shared builds sequentially.
 

@@ -22,16 +22,24 @@
 /* IP headers start on a word boundary after the 14-byte Ethernet header. */
 #define ETH_PAD_SIZE 2
 #define MEM_ALIGNMENT __SIZEOF_POINTER__
+
+/* lwIP's 96 KiB heap and fixed receive pool are separate budgets. Each
+ * 1600-byte pool buffer must hold a full AM frame plus ETH_PAD_SIZE. */
 #define MEM_SIZE (96 * 1024)
 #define PBUF_POOL_SIZE 32
 #define PBUF_POOL_BUFSIZE 1600
 
+/* DHCP and DNS also need UDP control blocks. TCP control blocks may
+ * outlive closed descriptors, and all connections share the segment pool. */
 #define MEMP_NUM_UDP_PCB 16
 #define MEMP_NUM_TCP_PCB 16
 #define MEMP_NUM_TCP_PCB_LISTEN NANOS_MAX_SOCKETS
 #define TCP_LISTEN_BACKLOG 1
 #define MEMP_NUM_TCP_SEG 64
 
+/* Ethernet MTU minus the base IPv4 and TCP headers (1500 - 20 - 20).
+ * Budget four full segments per direction and cap out-of-order buffering
+ * at two pbufs per connection to limit pressure on the receive pool. */
 #define TCP_MSS 1460
 #define TCP_WND (4 * TCP_MSS)
 #define TCP_OOSEQ_MAX_PBUFS 2

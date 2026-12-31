@@ -4,7 +4,7 @@
 #include <sched.h>
 #else
 /* Newlib only declares sched_yield with POSIX threads or priority scheduling.
- * Nanos-lite also supports it for single-threaded processes via SYS_yield. */
+ * Nanos-lite also supports it for single-threaded processes via SYS_sched_yield. */
 #ifdef __cplusplus
 extern "C"
 {

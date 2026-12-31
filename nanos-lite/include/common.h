@@ -39,5 +39,6 @@ struct timespec
     long tv_nsec;  /* nanoseconds */
 };
 
+/* These IDs cross the trap boundary verbatim from Navy's Newlib headers. */
 #define CLOCK_REALTIME ((clockid_t)1)
 #define CLOCK_MONOTONIC ((clockid_t)4)

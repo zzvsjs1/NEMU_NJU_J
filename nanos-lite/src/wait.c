@@ -17,7 +17,7 @@ static int events_for(const PCB *process, const WaitDescriptor *watch, size_t le
         return POLLNVAL;
     }
 
-    return fs_poll_events(&process->files, watch->fd, watch->events, length, proc_display(process->group), process->group);
+    return fs_poll_events(&process->files, watch->fd, watch->events, length, process->group);
 }
 
 bool wait_io_ready(const Thread *thread)
@@ -67,6 +67,8 @@ int wait_poll(uintptr_t records, size_t count, int timeout_ms)
     if (!wait->restarting)
     {
         wait->count = count;
+        /* poll probes readiness for a single byte. A negative timeout
+         * means no deadline. Retries keep the original absolute time. */
         wait->length = 1;
         wait->deadline_us = timeout_ms < 0 ? 0 : now + (uint64_t)timeout_ms * 1000;
     }
@@ -112,6 +114,8 @@ int wait_sleep(const NanosTimespec *duration)
     }
 
     uint64_t now = io_read(AM_TIMER_UPTIME).us;
+    /* Round nanoseconds up to AM microseconds so a sub-microsecond sleep
+     * cannot become a zero-delay request. */
     uint64_t fraction = ((unsigned)duration->nsec + 999u) / 1000u;
     if ((uint64_t)duration->sec > (UINT64_MAX - now - fraction) / 1000000u)
     {

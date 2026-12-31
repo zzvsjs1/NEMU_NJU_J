@@ -20,6 +20,9 @@ enum
  */
 #define FS_MAX_DESCRIPTORS 128
 
+/* memfd_create accepts a diagnostic label of up to 249 bytes excluding NUL. */
+#define FS_MEMFD_NAME_MAX 249
+
 typedef struct FsOpen FsOpen;
 
 typedef struct
@@ -39,7 +42,6 @@ void fs_process_clone(FsProcess *destination, const FsProcess *source);
 void fs_process_close_all(FsProcess *process);
 void fs_process_exec(FsProcess *process);
 void fs_process_switch(FsProcess *process);
-void fs_process_drop_audio(FsProcess *process);
 
 int fs_dup(int fd);
 int fs_dup2(int fd, int destination);
@@ -54,7 +56,7 @@ int fs_memfd_create(const char *name, unsigned flags);
  */
 bool fs_is_nonblocking(int fd);
 bool fs_would_block(int fd, bool writing, size_t length);
-int fs_poll_events(const FsProcess *process, int fd, int events, size_t length, int display, int group);
+int fs_poll_events(const FsProcess *process, int fd, int events, size_t length, int group);
 
 #ifdef NANOS_NET
 /*

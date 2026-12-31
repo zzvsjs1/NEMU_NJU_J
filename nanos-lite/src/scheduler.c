@@ -116,8 +116,8 @@ int scheduler_choose(Scheduler *scheduler, int *selected_group)
         scheduler->focus_pending = false;
     }
 
-    /* Rebase all groups together, including sleepers. Never allow an old,
-     * large virtual time to turn into a permanent scheduling disadvantage. */
+    /* Rebase all groups together, including sleepers. Starting at 2^60
+     * leaves four bits of headroom for groups charged ahead of the floor. */
     if (scheduler->floor >= (UINT64_C(1) << 60))
     {
         for (int i = 0; i < SCHED_MAX_GROUPS; i++)

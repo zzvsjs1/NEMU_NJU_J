@@ -62,6 +62,8 @@ static Context *do_event(Event e, Context *c)
     case EVENT_PAGEFAULT:
     {
 #ifdef NANOS_INIT_PF_CAUSE_TEST
+        /* Match the deliberate write target in pf-cause-test so an unrelated
+         * page fault cannot satisfy the write-cause check below. */
         const uintptr_t expected_ref = 0x50000000u;
 
         if (e.ref != expected_ref)

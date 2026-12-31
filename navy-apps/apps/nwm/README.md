@@ -1,26 +1,11 @@
 # NWM
 
-NWM is the window manager for Navy. Each application runs in its own process and
-shares a canvas with the manager. The default Nanos-lite desktop includes Terminal,
-FCEUX and [NavyMusicPlayer](../NavyMusicPlayer/README.md).
+**NWM is no longer maintained.** Nanos-lite has removed its dedicated desktop
+boot mode and window management support. The source and client protocol remain
+available for historical reference.
 
-## Building and starting
-
-Follow the [desktop quick start](../../../README.md#start-the-desktop) to boot NWM.
-The [Nanos-lite guide](../../../nanos-lite/NWM.md) explains how to choose an ISA,
-change the installed applications and test the kernel services.
-
-Click an icon on NEMU, or use **←** and **→** to select an application and **Enter** to open it.
-
-| Shortcut | Action |
-| --- | --- |
-| Alt+R | Reopen the launcher |
-| Alt+Grave | Switch windows |
-| Alt+Arrow | Move the focused window |
-
-The launcher shows installed applications from its [catalogue](include/winimpl.h).
-Build clients for the same ISA as NWM and keep `Courier-7.bdf` and `Courier-8.bdf`
-in `/share/fonts/`. You can also pass application paths at startup, e.g. `/bin/nwm /bin/nterm`.
+NWM ran each application in a separate process and shared a canvas with it.
+The [launcher catalogue](include/winimpl.h) included [NTerm](../nterm/README.md).
 
 ## Client communication
 
@@ -54,26 +39,3 @@ A left drag keeps receiving events outside the window, with coordinates clamped
 to its edge. Commit the drag on release. Cancel it on motion without the left
 button held, including the `mm 0 0 0` sent when focus changes. A full event pipe
 can drop input, so clients should drain it regularly.
-
-## Regression checks
-
-Run `bash tools/check-nwm-nanos.sh riscv64` from the repository root to check IPC,
-shared canvases and the terminal launcher. Omit `riscv64` to test all four guest ISAs.
-
-<details>
-<summary>Check the launcher and compositor on the host without NEMU</summary>
-
-```bash
-mkdir -p .cache
-c++ -std=c++11 -Wall -Wextra -Werror \
-  -I navy-apps/apps/nwm/include -I navy-apps/libs/libbdf/include \
-  navy-apps/tests/nwm-appfinder-test.cpp -o .cache/nwm-appfinder-test
-.cache/nwm-appfinder-test
-c++ -std=c++17 -I navy-apps/apps/nwm/include -I navy-apps/libs/libbdf/include \
-  -I navy-apps/libs/libndl/include -I navy-apps/libs/libos/include \
-  navy-apps/tests/nwm-redraw-test.cpp \
-  navy-apps/apps/nwm/src/{wm,events,window}.cpp -Wl,--wrap=open -o .cache/nwm-redraw-test
-.cache/nwm-redraw-test
-```
-
-</details>

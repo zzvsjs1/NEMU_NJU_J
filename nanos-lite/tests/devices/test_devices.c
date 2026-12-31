@@ -19,7 +19,6 @@
 enum
 {
     NR_FOREGROUND_PROC = 5,
-    MAX_NR_PROC = 20,
     WIDTH = 4,
     HEIGHT = 3,
     CAPACITY = 64
@@ -28,7 +27,7 @@ enum
 static uint32_t control[8], screen[HEIGHT][WIDTH];
 static uint8_t pages[NR_FOREGROUND_PROC][PGSIZE] __attribute__((aligned(PGSIZE)));
 static unsigned allocated, captures, draws, controls;
-static int owner, focus, group, audio_focus;
+static int owner, focus;
 static unsigned queued, frequency, occupancy_reads;
 static void *rejected_buffer;
 static size_t checked_bytes;
@@ -47,24 +46,14 @@ static size_t serial_output_size, serial_submissions;
 #undef VGACTL_ADDR
 #define VGACTL_ADDR ((uintptr_t)control)
 
-int current_pcb_index(void)
+int current_group_id(void)
 {
     return owner;
 }
 
-int foreground_pcb_index(void)
-{
-    return focus;
-}
-
-int current_group_id(void)
-{
-    return group;
-}
-
 int foreground_group_id(void)
 {
-    return audio_focus;
+    return focus;
 }
 
 bool switch_fg_pcb(int index);
@@ -203,7 +192,7 @@ void ioe_write(int reg, void *data)
     assert(0);
 }
 
-static void change_focus(int display, int audio)
+static void change_focus(int group)
 {
     device_capture_foreground_before_switch();
     if (control[NEMU_VGACTL_CAPTURE_CMD])
@@ -214,8 +203,7 @@ static void change_focus(int display, int audio)
         ++captures;
     }
 
-    focus = display;
-    audio_focus = audio;
+    focus = group;
     device_note_foreground_switch();
 }
 
@@ -224,7 +212,7 @@ bool switch_fg_pcb(int index)
     if (index == focus)
         return false;
 
-    change_focus(index, index);
+    change_focus(index);
     return true;
 }
 
@@ -317,8 +305,8 @@ static void test_input(void)
     assert(!memcmp(data, "ku B\n", 5));
     keys[key_count++] = (AM_INPUT_KEYBRD_T){.keycode = AM_KEY_C, .keydown = true};
     device_poll();
-    change_focus(0, 0);
-    device_release_group(4, 4);
+    change_focus(0);
+    device_release_group(4);
     assert(!device_input_pending(4, false));
 }
 
@@ -338,32 +326,32 @@ static void test_framebuffer(void)
     assert(control[NEMU_VGACTL_BLIT_POS] == (uintptr_t)pages[1] + 12);
     assert(control[NEMU_VGACTL_BLIT_SIZE] == 12);
     assert(screen[1][1] == 6 && draws == 1 && captures == 0);
-    change_focus(1, 1);
+    change_focus(1);
     assert(screen[0][0] == 0 && screen[0][3] == 1 && screen[1][0] == 2 && screen[1][1] == 3);
     assert(draws == 2 && captures == 1);
 
     owner = 0;
     assert(framebuffer_write(pixels, 4, 4) == 4);
-    change_focus(0, 0);
+    change_focus(0);
     assert(screen[0][0] == 1 && screen[0][1] == 1 && screen[1][1] == 6);
     assert(draws == 3 && captures == 1);
 
     owner = -1;
     assert((intptr_t)framebuffer_write(pixels, 0, sizeof(pixels)) == -FS_EACCES);
     assert(screen[0][1] == 1 && draws == 3);
-    device_release_group(1, 1);
+    device_release_group(1);
     /* Exit invalidates the old screen in constant time. Its backing pages
      * remain private until a future restore establishes a clean display. */
     assert(!memcmp(pages[1] + 12, pixels, 12));
-    change_focus(1, 1);
+    change_focus(1);
     assert(!memcmp(screen, (uint8_t[sizeof(screen)]){0}, sizeof(screen)));
 
     /* Reusing a retired display for a partial background write must also
      * discard every untouched pixel belonging to the old application. */
-    device_release_group(0, 0);
+    device_release_group(0);
     owner = 0;
     assert(framebuffer_write(pixels, 4, 4) == 4);
-    change_focus(0, 0);
+    change_focus(0);
     uint32_t expected[WIDTH * HEIGHT] = {[1] = 1};
     assert(!memcmp(screen, expected, sizeof(expected)));
 }
@@ -420,13 +408,12 @@ static void test_audio(void)
     assert(audio_write(samples, 0, 9) == 2 && queued == CAPACITY);
     assert((intptr_t)audio_write(samples, 0, 1) == -FS_EAGAIN && !device_audio_writable(0));
 
-    group = 8;
-    owner = -1;
+    owner = 1;
     assert(audio_acquire(FS_O_RDWR) == 0 && free_bytes() == CAPACITY);
     assert(audio_ioctl(AUDIO_SET_CONFIG, &mono) == 0);
     assert(controls == 1 && frequency == 44100);
     assert(audio_write(samples, 0, sizeof(samples)) == CAPACITY && queued == CAPACITY);
-    assert((intptr_t)audio_write(samples, 0, 1) == -FS_EAGAIN && !device_audio_writable(8));
+    assert((intptr_t)audio_write(samples, 0, 1) == -FS_EAGAIN && !device_audio_writable(1));
 
     /* Eight thousand mono S16 frames/s drain sixteen bytes per millisecond.
      * Frequent observations must preserve fractional consumption. */
@@ -436,26 +423,24 @@ static void test_audio(void)
         free_bytes();
     }
 
-    assert(free_bytes() == 16 && device_audio_writable(8));
+    assert(free_bytes() == 16 && device_audio_writable(1));
     assert(audio_write(samples, 0, 32) == 16 && free_bytes() == 0);
     assert(queued == CAPACITY);
 
-    /* NWM changes audio focus while retaining the manager's physical screen. */
-    change_focus(0, 8);
-    assert(draws == 0 && captures == 0);
+    change_focus(1);
     assert(frequency == 8000 && queued == 0 && free_bytes() == CAPACITY);
     assert(audio_write(samples, 0, 8) == 8 && queued == 8);
     assert(audio_acquire(FS_O_RDWR | FS_O_NONBLOCK) == 0 && free_bytes() == 56);
     audio_release();
     assert(queued == 8 && free_bytes() == 56);
 
-    group = 0;
+    owner = 0;
     assert(free_bytes() == 0);
     now_us += 250;
     assert(free_bytes() == 44 && queued == 8);
     now_us = UINT64_MAX - 1;
     assert(free_bytes() == CAPACITY);
-    change_focus(0, 0);
+    change_focus(0);
     assert(frequency == 44100 && queued == 0);
     assert(audio_write(samples, 0, 8) == 8 && queued == 8);
     audio_release();
@@ -464,13 +449,13 @@ static void test_audio(void)
     assert((intptr_t)audio_write(samples, 0, 1) == -FS_EINVAL);
     audio_release();
 
-    group = 8;
-    change_focus(0, 8);
+    owner = 1;
+    change_focus(1);
     assert(frequency == 8000 && audio_write(samples, 0, 2) == 2);
-    change_focus(0, 2);
+    change_focus(2);
     assert(queued == 0);
     audio_release();
-    device_release_group(8, -1);
+    device_release_group(1);
     assert(audio_acquire(FS_O_RDWR) == 0 && (intptr_t)audio_write(samples, 0, 1) == -FS_EINVAL);
     audio_release();
 }

@@ -21,14 +21,17 @@ _Static_assert(PBUF_POOL_BUFSIZE >= NEMU_NET_CAPACITY + ETH_PAD_SIZE, "one frame
 
 uint32_t sys_now(void)
 {
+    /* lwIP measures time in milliseconds modulo 2^32. */
     return (uint32_t)(io_read(AM_TIMER_UPTIME).us / 1000);
 }
 
 uint32_t net_random(void)
 {
     /*
-     * AM has a microsecond clock but no entropy device. Vary the protocol
-     * identifiers across boots without sharing the kernel's rand() state.
+     * AM has a microsecond clock but no entropy device. Mix uptime into
+     * a linear congruential step modulo 2^32 to vary protocol identifiers
+     * independently of rand(). The fixed increment is odd and the
+     * multiplier is congruent to 1 modulo 4.
      */
     static uint32_t state;
 
@@ -75,7 +78,7 @@ static err_t configure_ethernet(struct netif *interface)
 
     interface->hwaddr_len = sizeof(mac.addr);
     memcpy(interface->hwaddr, mac.addr, sizeof(mac.addr));
-    interface->mtu = 1500;
+    interface->mtu = 1500; /* Ethernet payload bytes, excluding the link header. */
     interface->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET;
     return ERR_OK;
 }
@@ -248,7 +251,8 @@ int net_resolve_ipv4(NetLookup **pending, const char *name, size_t length, uint3
         return -EINVAL;
     }
 
-    /* The syscall supplies a counted string. Validate each DNS label before appending the terminator. */
+    /* The syscall supplies a counted string. A DNS label length uses six
+     * bits on the wire, so each dot-separated label must fit in 63 bytes. */
     size_t label_length = 0;
 
     for (size_t i = 0; i < length; ++i)

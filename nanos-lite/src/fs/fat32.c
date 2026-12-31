@@ -7,6 +7,7 @@
 #define FAT32_ENTRY_MASK 0x0fffffffu
 #define FAT32_RESERVED_CLUSTER_MIN 0x0ffffff0u
 #define FAT32_RESERVED_CLUSTER_MAX 0x0ffffff6u
+/* Match disk.c's 128 KiB bounce buffer when batching contiguous clusters. */
 #define FAT32_READ_RUN_MAX (128u * 1024u)
 
 static Fat32Volume mounted_volume;
@@ -463,6 +464,8 @@ static int update_dir_entry(const Fat32File *file)
         return -1;
     }
 
+    /* DIR_FstClusHI and DIR_FstClusLO straddle the write timestamp at
+     * bytes 22..25. DIR_FileSize occupies the final four bytes. */
     put_le16(&entry[20], (uint16_t)(file->first_cluster >> 16));
     put_le16(&entry[26], (uint16_t)file->first_cluster);
     put_le32(&entry[28], file->size);

@@ -9,6 +9,8 @@ typedef struct NetLookup NetLookup;
 
 enum
 {
+    /* A blocking network call shares one ten-second deadline across retries.
+     * accept() may wait indefinitely for the next connection. */
     NANOS_NET_TIMEOUT_US = 10 * 1000 * 1000,
 };
 

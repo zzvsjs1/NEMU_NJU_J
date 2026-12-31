@@ -68,6 +68,7 @@ static void report_scheduler(bool final)
 {
     static uint64_t last_report;
     const uint64_t now = io_read(AM_TIMER_UPTIME).us;
+    /* Limit serial traces to one sample per second of uptime, except at exit. */
     if (!final && now - last_report < 1000000)
     {
         return;
@@ -293,6 +294,7 @@ void thread_end_process(PCB *process)
 
 int thread_create(const NanosThreadCreate *request)
 {
+    /* The low four address bits must be clear for a 16-byte aligned user stack base. */
     if (request->version != NANOS_THREAD_VERSION || request->size != sizeof(*request) || request->reserved != 0 ||
         (request->flags & ~NANOS_THREAD_DETACHED) != 0 || request->entry % NANOS_ENTRY_ALIGNMENT || request->entry > UINTPTR_MAX ||
         request->argument > UINTPTR_MAX || request->stack > UINTPTR_MAX || request->stack_size > SIZE_MAX || request->guard_size > SIZE_MAX ||
@@ -589,9 +591,10 @@ void thread_cancel_wait(void)
     current_thread->wait.restarting = false;
 }
 
-int thread_wait_word(const NanosThreadWait *request)
+int thread_wait_word(const NanosFutexWait *request)
 {
-    if (request->version != NANOS_THREAD_VERSION || request->size != sizeof(*request) || (request->flags & ~NANOS_WAIT_CANCELLABLE) != 0 ||
+    /* Both wait and wake use a four-byte aligned uint32_t, even on 64-bit targets. */
+    if (request->version != NANOS_THREAD_VERSION || request->size != sizeof(*request) || (request->flags & ~NANOS_FUTEX_CANCELLABLE) != 0 ||
         request->address > UINTPTR_MAX || (request->address & 3) != 0)
     {
         return -EINVAL;
@@ -603,7 +606,7 @@ int thread_wait_word(const NanosThreadWait *request)
         return -EFAULT;
     }
 
-    bool cancellable = (request->flags & NANOS_WAIT_CANCELLABLE) != 0;
+    bool cancellable = (request->flags & NANOS_FUTEX_CANCELLABLE) != 0;
     if (cancellable && thread_cancelled())
     {
         return -ECANCELED;

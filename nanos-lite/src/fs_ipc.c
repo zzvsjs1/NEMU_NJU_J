@@ -5,6 +5,7 @@
 enum
 {
     FS_PIPE_CAPACITY = PGSIZE,
+    /* System-wide pools count each object once across fork() and dup(). */
     FS_MAX_PIPES = 64,
     FS_MAX_MEMORY_FILES = 64,
 };
@@ -138,6 +139,7 @@ size_t fs_pipe_write(FsPipe *pipe, const void *buffer, size_t length)
 /*
  * Backing pages never move when a memory file grows. Each directory occupies
  * exactly one physical page, avoiding a large fixed framebuffer-size limit.
+ * One pointer slot links the next directory, leaving the rest for data pages.
  */
 typedef struct FsMemoryChunk
 {

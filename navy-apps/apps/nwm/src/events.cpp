@@ -33,9 +33,8 @@ void WindowManager::handle_event(const char *evt)
 #if defined(__NAVY__) && !defined(__ISA_NATIVE__)
 static void reap_clients(WindowManager &manager)
 {
-    /* Nanos reparents a departed client's descendants to NWM. Drain every
-     * status even when no windows remain, retaining only launch statuses
-     * for the smoke test. The launch PID still names a surviving group. */
+    /* Reap adopted children too. Only a window's original child supplies
+     * the exit status checked by the smoke test. */
     for (;;)
     {
         int status;

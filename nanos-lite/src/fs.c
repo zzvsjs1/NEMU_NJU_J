@@ -300,8 +300,11 @@ static void fill_stat_from_metadata(NanosStat *buf, const FsMetadata *metadata)
         buf->mode &= ~0222u;
     }
 
+    /* Report a directory's own entry and "." without counting child ".." links. */
     buf->nlink = metadata->is_dir ? 2u : 1u;
     buf->size = (int64_t)metadata->size;
+    /* Both stat helpers estimate st_blocks in 512-byte units, rounding up
+     * the final partial block regardless of the backend's cluster size. */
     buf->blksize = 512;
     buf->blocks = (int64_t)(((uint64_t)metadata->size + 511u) / 512u);
 }
@@ -476,20 +479,6 @@ void fs_process_clone(FsProcess *destination, const FsProcess *source)
     }
 }
 
-void fs_process_drop_audio(FsProcess *process)
-{
-    /* A spawned group's stream belongs to that group alone. The manager
-     * keeps its reference, so dropping the clone cannot release its endpoint. */
-    for (int fd = 0; fd < FS_MAX_DESCRIPTORS; fd++)
-    {
-        OpenFile *open = process->entries[fd].open;
-        if (open && open->kind == OPEN_SPECIAL && open->special == FD_AUDIO)
-        {
-            close_descriptor(process, fd);
-        }
-    }
-}
-
 void fs_process_exec(FsProcess *process)
 {
     for (int fd = 0; fd < FS_MAX_DESCRIPTORS; fd++)
@@ -539,7 +528,7 @@ int fs_open(const char *pathname, int flags, int mode)
     {
         if ((flags & FS_O_DIRECTORY) != 0)
         {
-            return -20; /* ENOTDIR */
+            return -FS_ENOTDIR;
         }
 
         SpecialFile *device = &special_files[special];
@@ -583,7 +572,7 @@ int fs_open(const char *pathname, int flags, int mode)
 
         if (regular_fs_backend.opendir(path, &directory) != 0)
         {
-            return -20;
+            return -FS_ENOTDIR;
         }
 
         int fd = allocate_fd(OPEN_DIRECTORY, flags);
@@ -614,7 +603,7 @@ int fs_open(const char *pathname, int flags, int mode)
     if (exists && (flags & (FS_O_CREAT | FS_O_EXCL)) == (FS_O_CREAT | FS_O_EXCL))
     {
         regular_fs_backend.close(&file);
-        return -17; /* EEXIST */
+        return -FS_EEXIST;
     }
 
     if (!exists)
@@ -698,7 +687,7 @@ size_t fs_read(int fd, void *buffer, size_t length)
     }
     else
     {
-        return (size_t)-21; /* EISDIR */
+        return (size_t)-FS_EISDIR;
     }
 
     if ((intptr_t)result >= 0)
@@ -1046,7 +1035,7 @@ bool fs_would_block(int fd, bool writing, size_t length)
     return fs_pipe_blocked(open->pipe, writing, length);
 }
 
-int fs_poll_events(const FsProcess *process, int fd, int events, size_t length, int display, int group)
+int fs_poll_events(const FsProcess *process, int fd, int events, size_t length, int group)
 {
     if (fd < 0)
     {
@@ -1073,7 +1062,7 @@ int fs_poll_events(const FsProcess *process, int fd, int events, size_t length, 
         }
         else if (open->special == FD_KEYBOARD || open->special == FD_MOUSE)
         {
-            ready = device_input_pending(display, open->special == FD_MOUSE) ? POLLIN : 0;
+            ready = device_input_pending(group, open->special == FD_MOUSE) ? POLLIN : 0;
         }
         else if (open->special == FD_AUDIO)
         {
@@ -1205,20 +1194,21 @@ int fs_memfd_create(const char *name, unsigned flags)
         return -FS_EFAULT;
     }
 
+    /* Bit 0 (MFD_CLOEXEC) is the only supported memfd_create flag. */
     if ((flags & ~1u) != 0)
     {
         return -FS_EINVAL;
     }
 
-    /* Names are diagnostic labels, not paths or a shared-memory namespace. */
+    /* Labels need not be unique and never participate in path lookup. */
     size_t length = 0;
 
-    while (name[length] != '\0' && length <= 249)
+    while (length <= FS_MEMFD_NAME_MAX && name[length] != '\0')
     {
         length++;
     }
 
-    if (length > 249)
+    if (length > FS_MEMFD_NAME_MAX)
     {
         return -FS_EINVAL;
     }

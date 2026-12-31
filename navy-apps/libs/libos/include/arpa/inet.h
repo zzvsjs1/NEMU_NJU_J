@@ -13,7 +13,8 @@ extern "C"
     int inet_pton(int family, const char *text, void *address);
     const char *inet_ntop(int family, const void *address, char *text, socklen_t size);
 
-    /* Navy DNS extension. Returns 0 with a network-order address or -1 with errno. */
+    /* SYS_getaddrinfo currently returns a single IPv4 result. IPv6 is unsupported.
+     * Return 0 with a network-order address or -1 with errno set. */
     int resolve_ipv4(const char *name, struct in_addr *address);
 
 #ifdef __cplusplus

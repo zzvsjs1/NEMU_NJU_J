@@ -5,15 +5,19 @@
 #include <fs.h>
 #include <scheduler.h>
 
+/* Static kernel stack per thread slot, including a separate stack for idle.
+ * Each extra page here costs (SCHED_MAX_THREADS + 1) pages of kernel BSS. */
 #define STACK_SIZE (8 * PGSIZE)
 
 enum
 {
     MAX_NR_PROC = SCHED_MAX_GROUPS,
+    /* exec stages argv and envp separately. Each vector must fit its final NULL. */
     USTACK_VECTOR_SLOTS = 64,
-#if defined(NANOS_NWM_MODE) || defined(NANOS_SINGLE_APP)
-    NR_FOREGROUND_PROC = 3,
+#if defined(NANOS_SINGLE_APP) && !defined(NANOS_NET_TEST)
+    NR_FOREGROUND_PROC = 1,
 #else
+    /* One foreground slot per entry in the game launcher table in init_proc(). */
     NR_FOREGROUND_PROC = 5,
 #endif
 };
@@ -45,18 +49,10 @@ struct PCB
 extern PCB *current;
 extern Thread *current_thread;
 
-/* Display slots are the five games or the window manager. An NWM client can
- * own the foreground audio stream without owning the physical framebuffer. */
-int current_pcb_index(void);
-int foreground_pcb_index(void);
 int current_group_id(void);
 int foreground_group_id(void);
-int proc_display(int group);
 bool switch_fg_pcb(int index);
-int proc_focus_group(int pid);
-int proc_group_alive(int launch_pid);
-bool proc_is_foreground_owner(void);
-int proc_fork(Context *context, bool new_group);
+int proc_fork(Context *context);
 int proc_waitpid(int pid, int *status, int options);
 void proc_exit(int status);
 void proc_halt(void);

@@ -154,6 +154,59 @@ static void check_bad_thread_request(void)
     assert(nanos_trap(SYS_thread_create, (intptr_t)&request, sizeof(request), 0) == -EINVAL);
 }
 
+static void *futex_waiter(void *argument)
+{
+    const NanosFutexWait request = {
+        .version = NANOS_THREAD_VERSION,
+        .size = sizeof(request),
+        .address = (uintptr_t)argument,
+        .expected = 1,
+    };
+    assert(nanos_trap(SYS_futex, (intptr_t)&request, sizeof(request), NANOS_FUTEX_WAIT) == 0);
+    return NULL;
+}
+
+static void check_futex(void)
+{
+    uint32_t word = 1;
+    NanosFutexWait wait = {
+        .version = NANOS_THREAD_VERSION,
+        .size = sizeof(wait),
+        .address = (uintptr_t)&word,
+        .expected = 0,
+    };
+
+    /* A mismatched word must never block, even without a deadline. */
+    assert(nanos_trap(SYS_futex, (intptr_t)&wait, sizeof(wait), NANOS_FUTEX_WAIT) == -EAGAIN);
+    wait.expected = word;
+    wait.deadline_us = 1;
+    assert(nanos_trap(SYS_futex, (intptr_t)&wait, sizeof(wait), NANOS_FUTEX_WAIT) == -ETIMEDOUT);
+    assert(nanos_trap(SYS_futex, (intptr_t)&wait, sizeof(wait) - 1, NANOS_FUTEX_WAIT) == -EINVAL);
+    assert(nanos_trap(SYS_futex, -8, sizeof(wait), NANOS_FUTEX_WAIT) == -EFAULT);
+    assert(nanos_trap(SYS_futex, (intptr_t)&word, 1, -1) == -EINVAL);
+    assert(nanos_trap(SYS_futex, (intptr_t)&word, -1, NANOS_FUTEX_WAKE) == -EINVAL);
+    assert(nanos_trap(SYS_futex, (intptr_t)&word + 1, 1, NANOS_FUTEX_WAKE) == -EINVAL);
+    assert(nanos_trap(SYS_futex, (intptr_t)&word, 1, NANOS_FUTEX_WAKE) == 0);
+#if UINTPTR_MAX > UINT32_MAX
+    assert(nanos_trap(SYS_futex, (intptr_t)&word, INT64_C(1) << 32, NANOS_FUTEX_WAKE) == -EINVAL);
+#endif
+
+    /* A wake that reaches the kernel before the waiter queues returns zero.
+     * Use the returned count to observe registration without a timing guess. */
+    pthread_t worker;
+    assert(pthread_create(&worker, NULL, futex_waiter, &word) == 0);
+    intptr_t woken;
+    do
+    {
+        assert(sched_yield() == 0);
+        woken = nanos_trap(SYS_futex, (intptr_t)&word, 1, NANOS_FUTEX_WAKE);
+    } while (woken == 0);
+
+    assert(woken == 1 && word == 1);
+    assert(pthread_join(worker, NULL) == 0);
+    printf("WAIT-TEST futex tid=%u\n", (unsigned)worker);
+}
+
 static void check_unmapped_buffer(void)
 {
     int fds[2];
@@ -591,6 +644,7 @@ int main(int argc, char **argv)
     }
 
     check_bad_thread_request();
+    check_futex();
     check_public_clocks();
     check_calendar();
     check_unaligned_outputs();

@@ -26,10 +26,9 @@ A 64-byte buffer fits one newline-terminated event. A read returns zero bytes wh
 | `mw DX DY X Y BUTTONS` | Scroll by the given wheel deltas |
 
 `BUTTON` is `LEFT`, `MIDDLE` or `RIGHT`. Their mask values are 1, 2 and 4 respectively.
-Coordinates refer to the framebuffer or, for [NWM mouse clients](../navy-apps/apps/nwm/README.md#mouse-and-cursor),
-the client canvas. In games mode, Nanos-lite polls input on timer interrupts
+Coordinates refer to the framebuffer. In games mode, Nanos-lite polls input on timer interrupts
 and handles F1–F5 even when the current game never reads the keyboard.
-Only the focused game receives ordinary input. NWM routes events to its clients.
+Only the focused game receives ordinary input.
 
 Rebuild older NDL applications when changing device interfaces. Code that opened a combined
 event file should use the two queues or `NDL_PollEvent()`.
@@ -191,11 +190,11 @@ make -C nemu sdcard-image SDCARD_SRC="$HOME/nemu-card"
 ```
 
 Rebuild NEMU after changing menu settings. With the
-[RV64 desktop](../README.md#start-the-desktop) installed, the usual launch
+[RV64 player image](../README.md#start-navymusicplayer) installed, the usual launch
 command builds the emulator and starts the guest with the saved settings.
 
 ```bash
-make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm FS_MODE=fat32 NEMUFLAGS=-b run
+make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=NavyMusicPlayer FS_MODE=fat32 NEMUFLAGS=-b run
 ```
 
 ### Override settings for one run
@@ -214,11 +213,11 @@ image is sparse on supporting host filesystems. Omit `--size` for automatic
 sizing with at least 64 MiB free.
 
 To force read-only access, even on a writable build, set `NEMU_SDCARD_MODE=ro`.
-In the guest, `/bin/NavyMusicPlayer /sd/music` opens the music folder.
+Use the player’s file browser to open `/sd/music`.
 
 ```bash
 NEMU_SDCARD="$HOME/nemu-card.img" NEMU_SDCARD_MODE=ro \
-  make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm FS_MODE=fat32 NEMUFLAGS=-b run
+  make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=NavyMusicPlayer FS_MODE=fat32 NEMUFLAGS=-b run
 ```
 
 To save changes directly to the image, stop NEMU and start it with write access.
@@ -226,7 +225,7 @@ Reuse the same image on subsequent boots to keep the changes.
 
 ```bash
 NEMU_SDCARD="$HOME/nemu-card.img" NEMU_SDCARD_MODE=rw \
-  make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=nwm FS_MODE=fat32 NEMUFLAGS=-b run
+  make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=NavyMusicPlayer FS_MODE=fat32 NEMUFLAGS=-b run
 ```
 
 - `NEMU_SDCARD` overrides `CONFIG_SDCARD_IMG_PATH` for both `sdcard-image` and NEMU. Use an absolute path because

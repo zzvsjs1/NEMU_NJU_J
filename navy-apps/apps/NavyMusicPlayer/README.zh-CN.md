@@ -87,7 +87,6 @@ make -C nemu
 make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=NavyMusicPlayer FS_MODE=fat32 NEMUFLAGS=-b update run
 ```
 
-如需用 `NANOS_INIT=nwm` 启动，请按[桌面启动说明](../../../README.zh-CN.md#启动桌面)操作。
 从单一 MIDI 设备的版本升级时，需要重新编译 Nanos-lite，并替换镜像中的播放器。
 沿用已有匹配的镜像时可去掉 `update`。如果只改了曲库，可[重新打包镜像](../../../guide/devices.zh-CN.md#磁盘)，保留已安装的应用。
 
@@ -101,7 +100,7 @@ make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=NavyMusicPlayer FS_MODE=fat3
 - **WAV 和 FLAC** 支持 8–192 kHz 的单声道和立体声。WAV 支持未压缩的整数 PCM 和 32 位浮点采样，
   FLAC 支持原生 `.flac` 文件。
 
-在客户机终端中运行 `/bin/NavyMusicPlayer /share/music` 可打开目录，传入完整文件路径即可直接播放。
+播放器的第一个参数可以是目录或完整文件路径，传入文件路径即可直接播放。
 在 Nanos-lite 中浏览目录需要 FAT32。
 
 ## 测试与许可
