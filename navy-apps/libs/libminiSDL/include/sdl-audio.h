@@ -1,5 +1,4 @@
-#ifndef __SDL_AUDIO_H__
-#define __SDL_AUDIO_H__
+#pragma once
 
 typedef struct
 {
@@ -68,5 +67,3 @@ void SDL_MixAudio(uint8_t *dst, const uint8_t *src, uint32_t len, int volume);
 void SDL_PumpAudio(void);
 void SDL_LockAudio(void);
 void SDL_UnlockAudio(void);
-
-#endif

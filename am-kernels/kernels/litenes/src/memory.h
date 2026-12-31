@@ -1,5 +1,4 @@
-#ifndef MEM_H
-#define MEM_H
+#pragma once
 
 #include "common.h"
 #include "mmc.h"
@@ -11,5 +10,3 @@ void memory_writeb(word address, byte data);
 // Two bytes (word), LSB first
 word memory_readw(word address);
 void memory_writew(word address, word data);
-
-#endif

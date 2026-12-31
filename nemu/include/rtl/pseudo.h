@@ -1,7 +1,6 @@
-#ifndef __RTL_PSEUDO_H__
-#define __RTL_PSEUDO_H__
+#pragma once
 
-#ifndef __RTL_RTL_H__
+#ifndef def_rtl
 #error "Should be only included by <rtl/rtl.h>"
 #endif
 
@@ -87,5 +86,3 @@ static inline def_rtl(msb, rtlreg_t *dest, const rtlreg_t *src1, int width)
 
     *dest = (*src1 >> (width * 8 - 1)) & 1;
 }
-
-#endif

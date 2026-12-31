@@ -1,5 +1,4 @@
-#ifndef __CPU_CPU_H__
-#define __CPU_CPU_H__
+#pragma once
 
 #include <common.h>
 
@@ -10,5 +9,3 @@ void invalid_inst(vaddr_t thispc);
 
 #define NEMUTRAP(thispc, code) set_nemu_state(NEMU_END, thispc, code)
 #define INV(thispc) invalid_inst(thispc)
-
-#endif

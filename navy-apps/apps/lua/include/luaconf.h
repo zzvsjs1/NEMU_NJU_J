@@ -4,8 +4,7 @@
 ** See Copyright Notice in lua.h
 */
 
-#ifndef luaconf_h
-#define luaconf_h
+#pragma once
 
 #include <limits.h>
 #include <stddef.h>
@@ -750,5 +749,3 @@
 ** Local configuration. You can use this space to add your redefinitions
 ** without modifying the main part of the file.
 */
-
-#endif

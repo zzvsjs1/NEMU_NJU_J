@@ -1,5 +1,4 @@
-#ifndef NAVY_SYS_AUDIO_H
-#define NAVY_SYS_AUDIO_H
+#pragma once
 
 #include <stdint.h>
 #include "ioctl_request.h"
@@ -27,5 +26,3 @@ static inline int audio_config_valid(const AudioConfig *cfg)
            cfg->channels > 0 && cfg->channels <= 8 &&
            cfg->samples > 0 && cfg->samples <= UINT16_MAX;
 }
-
-#endif

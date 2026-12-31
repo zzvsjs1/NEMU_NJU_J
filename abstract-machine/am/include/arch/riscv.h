@@ -1,5 +1,4 @@
-#ifndef ARCH_H__
-#define ARCH_H__
+#pragma once
 
 #ifdef __riscv_e
 #define NR_REGS 16
@@ -39,5 +38,3 @@ struct Context
 #define GPR4 gpr[12] // a2
 #define GPRx gpr[10] // a0
 #define GPRSP gpr[2] // sp
-
-#endif

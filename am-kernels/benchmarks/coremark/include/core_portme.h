@@ -2,8 +2,7 @@
     This file contains configuration constants required to execute on different platforms
 */
 
-#ifndef CORE_PORTME_H
-#define CORE_PORTME_H
+#pragma once
 
 #include <am.h>
 #include <klib.h>
@@ -183,5 +182,3 @@ void portable_fini(core_portable *p);
 #define VALIDATION_RUN 1
 #endif
 #endif
-
-#endif /* CORE_PORTME_H */

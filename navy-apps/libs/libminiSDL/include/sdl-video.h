@@ -1,5 +1,4 @@
-#ifndef __SDL_VIDEO_H__
-#define __SDL_VIDEO_H__
+#pragma once
 
 #define SDL_HWSURFACE 0x1
 #define SDL_PHYSPAL 0x2
@@ -78,5 +77,3 @@ uint32_t SDL_MapRGBA(SDL_PixelFormat *fmt, uint8_t r, uint8_t g, uint8_t b, uint
 int SDL_LockSurface(SDL_Surface *s);
 void SDL_UnlockSurface(SDL_Surface *s);
 int SDL_SaveBMP_RW(SDL_Surface *surface, struct SDL_RWops *rw, int freerw);
-
-#endif

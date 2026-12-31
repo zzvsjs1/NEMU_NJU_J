@@ -1,5 +1,4 @@
-#ifndef QLZ_HEADER
-#define QLZ_HEADER
+#pragma once
 
 #include <am.h>
 #include <klib.h>
@@ -161,6 +160,4 @@ extern "C"
 
 #if defined(__cplusplus)
 }
-#endif
-
 #endif

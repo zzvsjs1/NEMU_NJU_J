@@ -1,5 +1,4 @@
-#ifndef NAVY_ARPA_INET_H
-#define NAVY_ARPA_INET_H
+#pragma once
 
 #if !defined(__NAVY__) || defined(__ISA_NATIVE__)
 #include_next <arpa/inet.h>
@@ -20,6 +19,4 @@ extern "C"
 #ifdef __cplusplus
 }
 #endif
-#endif
-
 #endif

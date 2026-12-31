@@ -1,5 +1,4 @@
-#ifndef NAVY_MUSIC_PLAYER_H
-#define NAVY_MUSIC_PLAYER_H
+#pragma once
 
 #include "pcm.h"
 #include <navy_score.h>
@@ -84,6 +83,4 @@ extern "C"
 
 #ifdef __cplusplus
 }
-#endif
-
 #endif

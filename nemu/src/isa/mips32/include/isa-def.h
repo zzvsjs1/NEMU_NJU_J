@@ -13,8 +13,7 @@
  * See the Mulan PSL v2 for more details.
  ***************************************************************************************/
 
-#ifndef __ISA_MIPS32_H__
-#define __ISA_MIPS32_H__
+#pragma once
 
 #include <common.h>
 
@@ -101,5 +100,3 @@ typedef struct
 } mips32_ISADecodeInfo;
 
 int isa_mmu_check(vaddr_t vaddr, int len, int type);
-
-#endif

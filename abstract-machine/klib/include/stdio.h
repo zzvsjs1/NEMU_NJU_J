@@ -1,5 +1,4 @@
-#ifndef KLIB_STDIO_H__
-#define KLIB_STDIO_H__
+#pragma once
 
 #if defined(__ISA_NATIVE__) && !defined(__NATIVE_USE_KLIB__)
 #include_next <stdio.h>
@@ -7,7 +6,5 @@
 #include <klib.h>
 
 #define EOF (-1)
-
-#endif
 
 #endif

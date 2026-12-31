@@ -1,5 +1,4 @@
-#ifndef NAVY_APP_H
-#define NAVY_APP_H
+#pragma once
 
 #include <sys/types.h>
 
@@ -18,6 +17,4 @@ extern "C"
 
 #ifdef __cplusplus
 }
-#endif
-
 #endif

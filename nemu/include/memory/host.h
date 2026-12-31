@@ -1,5 +1,4 @@
-#ifndef __MEMORY_HOST_H__
-#define __MEMORY_HOST_H__
+#pragma once
 
 #include <common.h>
 
@@ -36,5 +35,3 @@ static inline void host_write(void *addr, int len, word_t data)
         IFDEF(CONFIG_RT_CHECK, default : assert(0));
     }
 }
-
-#endif

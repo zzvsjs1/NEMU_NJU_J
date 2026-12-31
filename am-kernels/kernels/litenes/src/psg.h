@@ -1,5 +1,4 @@
-#ifndef PSG_H
-#define PSG_H
+#pragma once
 
 #include "common.h"
 
@@ -16,5 +15,3 @@ byte psgio_read(word address);
 void psgio_write(word address, byte data);
 void psg_init();
 void psg_detect_key();
-
-#endif

@@ -1,5 +1,4 @@
-#ifndef __PROC_H__
-#define __PROC_H__
+#pragma once
 
 #include <common.h>
 #include <memory.h>
@@ -66,5 +65,3 @@ bool proc_child_pending(const PCB *parent, int pid);
 
 Context *schedule(Context *prev);
 int context_uload(PCB *process, const char *filename, char *const argv[], char *const envp[]);
-
-#endif

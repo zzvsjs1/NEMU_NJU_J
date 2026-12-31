@@ -1,5 +1,4 @@
-#ifndef _VALUEARRAY_H_
-#define _VALUEARRAY_H_
+#pragma once
 
 template <typename T, int N>
 struct ValueArray
@@ -20,5 +19,3 @@ struct ValueArray
         return true;
     }
 };
-
-#endif

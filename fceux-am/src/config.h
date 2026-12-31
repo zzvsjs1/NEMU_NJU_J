@@ -1,5 +1,4 @@
-#ifndef __CONFIG_H__
-#define __CONFIG_H__
+#pragma once
 
 #define HAS_GUI
 #define SIZE_OPT
@@ -12,14 +11,8 @@
 #define PERF_MIDDLE 1
 #define PERF_HIGH 2
 
-// The AM/Navy port selects a conservative feature profile at compile time.
-// Native and QEMU builds can keep full audio and no frame skipping, while
-// NEMU uses a lighter profile so the emulator remains responsive there.  This
-// mirrors the Navy performance work for PAL/ONScripter: keep the app contract
-// unchanged, but reduce emulator-side CPU/audio work on the slowest backend.
-#if defined(__ARCH_NATIVE) || defined(__PLATFORM_QEMU)
-#define PERF_CONFIG PERF_HIGH
-#elif defined(__PLATFORM_NEMU) || defined(__NAVY__)
+// Use full audio and no frame skipping on native, QEMU, NEMU and Navy.
+#if defined(__ARCH_NATIVE) || defined(__PLATFORM_QEMU) || defined(__PLATFORM_NEMU) || defined(__NAVY__)
 #define PERF_CONFIG PERF_HIGH
 #else
 #define PERF_CONFIG PERF_LOW
@@ -45,5 +38,3 @@ enum
     NES_BASE_HEIGHT = 240,
     NES_MAX_SCALE = 2,
 };
-
-#endif

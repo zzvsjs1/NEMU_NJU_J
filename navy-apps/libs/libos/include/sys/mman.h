@@ -1,5 +1,4 @@
-#ifndef NAVY_SYS_MMAN_H
-#define NAVY_SYS_MMAN_H
+#pragma once
 
 /* Native applications retain their host libc's declarations and flag values. */
 #ifdef __ISA_NATIVE__
@@ -34,6 +33,4 @@ int memfd_create(const char *name, unsigned int flags);
 #ifdef __cplusplus
 }
 #endif
-#endif
-
 #endif

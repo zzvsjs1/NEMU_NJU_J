@@ -1,5 +1,4 @@
-#ifndef __RISCV_REG_H__
-#define __RISCV_REG_H__
+#pragma once
 
 #include <isa.h>
 
@@ -41,5 +40,3 @@ static inline const char *reg_name(int idx, int width)
     extern const char *regs[];
     return regs[check_reg_idx(idx)];
 }
-
-#endif

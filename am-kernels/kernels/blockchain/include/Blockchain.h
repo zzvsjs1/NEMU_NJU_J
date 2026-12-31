@@ -1,5 +1,4 @@
-#ifndef BLOCKCHAIN_H
-#define BLOCKCHAIN_H
+#pragma once
 
 #include "Block.h"
 
@@ -16,4 +15,3 @@ class Blockchain
     Block _vChain[MAXBLOCK]; //保存区块的变量
     int _nrBlock;
 };
-#endif

@@ -1,5 +1,4 @@
-#ifndef NAVY_PTHREAD_CONFIG_H
-#define NAVY_PTHREAD_CONFIG_H
+#pragma once
 
 #include "../../src/nanos_thread_limits.h"
 
@@ -31,6 +30,4 @@
 #define _GLIBCXX_USE_CLOCK_REALTIME 1
 #define _GLIBCXX_USE_NANOSLEEP 1
 #define _GLIBCXX_USE_SCHED_YIELD 1
-#endif
-
 #endif

@@ -1,5 +1,4 @@
-#ifndef __RISCV_ISA_MMU_H__
-#define __RISCV_ISA_MMU_H__
+#pragma once
 
 #include <memory/paddr.h>
 #include <memory/vaddr.h>
@@ -105,5 +104,3 @@ static inline RiscvAccess riscv_resolve_ifetch(vaddr_t pc)
 
     return access;
 }
-
-#endif

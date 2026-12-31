@@ -1,5 +1,4 @@
-#ifndef NANOS_PROCESS_TIME_H
-#define NANOS_PROCESS_TIME_H
+#pragma once
 
 #include <stdint.h>
 
@@ -20,5 +19,3 @@ static inline NanosClockTick process_ticks(uint64_t us, uintptr_t us_per_tick)
 {
     return (NanosClockTick)(us / us_per_tick);
 }
-
-#endif

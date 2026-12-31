@@ -1,5 +1,4 @@
-#ifndef NANOS_THREAD_H
-#define NANOS_THREAD_H
+#pragma once
 
 #include <proc.h>
 #include <nanos_thread_abi.h>
@@ -106,5 +105,3 @@ bool wait_io_valid(int fd);
 void wait_for_io(int fd, int events, size_t length, uint64_t deadline_us);
 int wait_poll(uintptr_t records, size_t count, int timeout_ms);
 int wait_sleep(const NanosTimespec *duration);
-
-#endif

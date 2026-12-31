@@ -1,5 +1,4 @@
-#ifndef NEMU_STORAGE_H
-#define NEMU_STORAGE_H
+#pragma once
 
 /* Shared by the AM driver and both NEMU storage devices. All register
  * indices address 32-bit words. Keep the original disk registers in order. */
@@ -31,5 +30,3 @@ enum
     SDRSP3 = 0x1c / 4,
     SDDATA = 0x40 / 4,
 };
-
-#endif

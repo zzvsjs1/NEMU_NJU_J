@@ -1,5 +1,4 @@
-#ifndef ARCH_H__
-#define ARCH_H__
+#pragma once
 
 #ifndef __USE_GNU
 #define __USE_GNU
@@ -42,5 +41,3 @@ struct Context
 #endif
 
 #undef __USE_GNU
-
-#endif

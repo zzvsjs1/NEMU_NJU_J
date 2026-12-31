@@ -1,5 +1,4 @@
-#ifndef __MEMORY_ATOMIC_H__
-#define __MEMORY_ATOMIC_H__
+#pragma once
 
 #include <common.h>
 
@@ -41,5 +40,3 @@ bool pmem_has_reservation(void);
 void pmem_invalidate_reservation(paddr_t addr, size_t len);
 void pmem_clear_reservation(void);
 void pmem_atomic_stats(void);
-
-#endif

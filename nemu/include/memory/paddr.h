@@ -1,5 +1,4 @@
-#ifndef __MEMORY_PADDR_H__
-#define __MEMORY_PADDR_H__
+#pragma once
 
 #include <common.h>
 
@@ -45,5 +44,3 @@ uint64_t pmem_read64(paddr_t addr);
 void paddr_written(paddr_t addr, size_t len);
 void paddr_write(paddr_t addr, int len, word_t data);
 void paddr_write_no_jit_invalidate(paddr_t addr, int len, word_t data);
-
-#endif

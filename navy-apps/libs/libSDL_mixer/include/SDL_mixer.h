@@ -1,5 +1,4 @@
-#ifndef __SDL_MIXER_H__
-#define __SDL_MIXER_H__
+#pragma once
 
 #include <SDL.h>
 
@@ -75,6 +74,4 @@ extern "C"
 
 #ifdef __cplusplus
 }
-#endif
-
 #endif

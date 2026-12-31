@@ -1,5 +1,4 @@
-#ifndef __C_OP_H__
-#define __C_OP_H__
+#pragma once
 
 #include <common.h>
 
@@ -145,5 +144,3 @@ static inline bool compareIRegister(const RELOP_TYPE relop, const rtlreg_t i, co
     /* Immediate-on-left comparison for ISAs whose condition encodes that order. */
     return interpret_relop(relop, i, *rs);
 }
-
-#endif

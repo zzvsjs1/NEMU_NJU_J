@@ -1,5 +1,4 @@
-#ifndef NANOS_LITE_FS_FAT32_H
-#define NANOS_LITE_FS_FAT32_H
+#pragma once
 
 #include <stddef.h>
 #include <stdint.h>
@@ -303,6 +302,4 @@ int fat32_backend_close(Fat32File *file);
 void fat32_test_fill_lfn_entry(Fat32LfnEntry *entry, const uint16_t chars[13]);
 void fat32_test_reset_backend(void);
 const Fat32Volume *fat32_backend_volume(void);
-#endif
-
 #endif

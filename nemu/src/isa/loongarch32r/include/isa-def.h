@@ -13,8 +13,7 @@
  * See the Mulan PSL v2 for more details.
  ***************************************************************************************/
 
-#ifndef __ISA_LOONGARCH32R_H__
-#define __ISA_LOONGARCH32R_H__
+#pragma once
 
 #include <common.h>
 
@@ -31,5 +30,3 @@ typedef struct
 } loongarch32r_ISADecodeInfo;
 
 #define isa_mmu_check(vaddr, len, type) (MMU_DIRECT)
-
-#endif

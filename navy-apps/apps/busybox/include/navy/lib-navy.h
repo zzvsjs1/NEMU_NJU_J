@@ -1,5 +1,4 @@
-#ifndef LIB_NAVY_H
-#define LIB_NAVY_H 1
+#pragma once
 
 #include <stdint.h>
 #include <unistd.h>
@@ -20,5 +19,3 @@ struct winsize
 
 // signal.h
 #define SA_RESTART 0x10000000
-
-#endif

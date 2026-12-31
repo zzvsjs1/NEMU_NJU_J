@@ -1,5 +1,4 @@
-#ifndef __SDB_H__
-#define __SDB_H__
+#pragma once
 
 #include <common.h>
 
@@ -16,5 +15,3 @@ void printWpByInfoCommand();
 
 // Eval expr
 word_t expr(char *e, bool *success);
-
-#endif

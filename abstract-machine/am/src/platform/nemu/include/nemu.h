@@ -1,5 +1,4 @@
-#ifndef NEMU_H__
-#define NEMU_H__
+#pragma once
 
 #ifndef NEMU_PLATFORM_CONSTANTS_ONLY
 #include <klib-macros.h>
@@ -208,5 +207,3 @@ extern char _pmem_start;
 typedef uintptr_t PTE;
 
 #define PGSIZE 4096
-
-#endif

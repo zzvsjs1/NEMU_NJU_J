@@ -1,5 +1,4 @@
-#ifndef __X86_ISA_JIT_H__
-#define __X86_ISA_JIT_H__
+#pragma once
 
 #include <common.h>
 #include <memory/paddr.h>
@@ -17,5 +16,3 @@ void isa_jit_flush_data_tlb(void);
 bool isa_jit_may_invalidate_paddr(paddr_t addr, int len);
 void isa_jit_invalidate_paddr(paddr_t addr, int len);
 void isa_jit_dump_stats(void);
-
-#endif

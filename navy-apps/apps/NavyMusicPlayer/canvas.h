@@ -1,5 +1,4 @@
-#ifndef NAVY_MUSIC_PLAYER_CANVAS_H
-#define NAVY_MUSIC_PLAYER_CANVAS_H
+#pragma once
 
 #include <SDL.h>
 
@@ -73,5 +72,3 @@ class Canvas
         return reinterpret_cast<uint32_t *>(screen->pixels + y * screen->pitch);
     }
 };
-
-#endif

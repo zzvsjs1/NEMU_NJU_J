@@ -1,5 +1,4 @@
-#ifndef _SYSLOG_H_
-#define _SYSLOG_H_
+#pragma once
 
 #include <stdarg.h>
 
@@ -87,6 +86,4 @@ static inline void syslog(int priority, const char *format, ...)
 
 #ifdef __cplusplus
 }
-#endif
-
 #endif

@@ -1,5 +1,4 @@
-#ifndef _FCEU_FILE_H_
-#define _FCEU_FILE_H_
+#pragma once
 
 #define MAX_MOVIEFILENAME_LEN 80
 
@@ -107,4 +106,3 @@ void GetFileBase(const char *f);
 #define FCEUMKF_AVI 21
 #define FCEUMKF_TASEDITOR 22
 #define FCEUMKF_RESUMESTATE 23
-#endif

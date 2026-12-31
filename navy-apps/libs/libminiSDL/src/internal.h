@@ -1,5 +1,4 @@
-#ifndef MINISDL_INTERNAL_H
-#define MINISDL_INTERNAL_H
+#pragma once
 
 /* Only the GUI thread may consume input, run timers or publish a canvas.
  * Worker threads post events through the synchronised queue. */
@@ -17,5 +16,3 @@ int SDL_RequireGuiThread(void);
 
 void SDL_CheckTimers(void);
 int SDL_NextWaitMs(void);
-
-#endif

@@ -1,5 +1,4 @@
-#ifndef NAVY_SYS_DIRENT_H
-#define NAVY_SYS_DIRENT_H
+#pragma once
 
 #include <sys/types.h>
 
@@ -28,5 +27,3 @@ struct dirent
 #define DT_SOCK 12
 #define DT_WHT 14
 #define _DIRENT_HAVE_D_TYPE 1
-
-#endif

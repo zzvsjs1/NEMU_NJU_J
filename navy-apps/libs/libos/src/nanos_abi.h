@@ -1,5 +1,4 @@
-#ifndef NAVY_LIBOS_NANOS_ABI_H
-#define NAVY_LIBOS_NANOS_ABI_H
+#pragma once
 
 #include <sys/dirent.h>
 #include <sys/stat.h>
@@ -24,5 +23,3 @@ void nanos_stat_to_newlib(struct stat *dst, const NanosStat *src);
  * BSD dirent records consumed by libos's directory adapter.
  */
 int nanos_dirents_to_newlib(void *dst, int dst_len, const NanosDirent *src, int src_len);
-
-#endif

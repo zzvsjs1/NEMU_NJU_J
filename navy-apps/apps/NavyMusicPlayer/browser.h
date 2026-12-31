@@ -1,5 +1,4 @@
-#ifndef NAVY_MUSIC_PLAYER_BROWSER_H
-#define NAVY_MUSIC_PLAYER_BROWSER_H
+#pragma once
 
 #include <stdbool.h>
 
@@ -43,6 +42,4 @@ extern "C"
 
 #ifdef __cplusplus
 }
-#endif
-
 #endif

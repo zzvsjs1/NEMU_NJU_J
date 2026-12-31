@@ -19,8 +19,7 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
-#ifndef __FCEU_TYPES
-#define __FCEU_TYPES
+#pragma once
 
 //enables a hack designed for debugging dragon warrior 3 which treats BRK as a 3-byte opcode
 //#define BRK_3BYTE_HACK
@@ -145,5 +144,3 @@ typedef int64 s64;
 #define FCEU_printf printf
 #define FCEU_PrintError printf
 #define FCEU_DispMessage(msg) printf(msg "\n")
-
-#endif

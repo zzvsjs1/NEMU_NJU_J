@@ -1,5 +1,4 @@
-#ifndef _VIDEO_H_
-#define _VIDEO_H_
+#pragma once
 int FCEU_InitVirtualVideo(void);
 void FCEU_KillVirtualVideo(void);
 int SaveSnapshot(void);
@@ -23,4 +22,3 @@ void FCEUI_SetShowFPS(bool showFPS);
 void FCEUI_ToggleShowFPS();
 void ShowFPS();
 void snapAVI();
-#endif

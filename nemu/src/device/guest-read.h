@@ -1,5 +1,4 @@
-#ifndef NEMU_DEVICE_GUEST_READ_H
-#define NEMU_DEVICE_GUEST_READ_H
+#pragma once
 
 #include <isa.h>
 #include <memory/paddr.h>
@@ -52,5 +51,3 @@ static inline bool device_guest_read_chunk(vaddr_t addr, size_t wanted, uint8_t 
     *len = chunk;
     return chunk > 0;
 }
-
-#endif

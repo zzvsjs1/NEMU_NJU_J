@@ -1,5 +1,4 @@
-#ifndef __FS_H__
-#define __FS_H__
+#pragma once
 
 #include <common.h>
 #include <nanos_syscall_abi.h>
@@ -134,5 +133,3 @@ int fs_rmdir(const char *pathname);
 
 /* Rename a file or supported directory entry. */
 int fs_rename(const char *old_path, const char *new_path);
-
-#endif

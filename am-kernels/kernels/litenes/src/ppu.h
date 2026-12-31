@@ -1,5 +1,4 @@
-#ifndef PPU_H
-#define PPU_H
+#pragma once
 
 #include "common.h"
 
@@ -38,5 +37,3 @@ void ppu_set_mirroring(byte mirroring);
 void ppu_cycle();
 void ppu_copy(word address, byte *source, int length);
 void ppu_sprram_write(byte data);
-
-#endif

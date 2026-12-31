@@ -1,5 +1,4 @@
-#ifndef __AMDEV_H__
-#define __AMDEV_H__
+#pragma once
 
 // **MAY SUBJECT TO CHANGE IN THE FUTURE**
 
@@ -52,6 +51,32 @@ AM_DEVREG(26, INPUT_MOUSE, RD, int type; int x, y; int button; int buttons; int 
 // Local wall-clock extension. NEMU and native implement it; other platforms
 // should use the standard TIMER_UPTIME path.
 AM_DEVREG(27, TIMER_REALTIME, RD, uint64_t us);
+
+enum
+{
+    AM_MOUSE_NONE = 0,
+    AM_MOUSE_MOVE = 1,
+    AM_MOUSE_BUTTON_DOWN = 2,
+    AM_MOUSE_BUTTON_UP = 3,
+    AM_MOUSE_WHEEL = 4,
+};
+
+enum
+{
+    AM_MOUSE_BUTTON_NONE = 0,
+    AM_MOUSE_BUTTON_LEFT = 1,
+    AM_MOUSE_BUTTON_MIDDLE = 2,
+    AM_MOUSE_BUTTON_RIGHT = 3,
+    AM_MOUSE_BUTTON_WHEELUP = 4,
+    AM_MOUSE_BUTTON_WHEELDOWN = 5,
+};
+
+enum
+{
+    AM_MOUSE_BUTTON_LEFT_MASK = 1 << 0,
+    AM_MOUSE_BUTTON_MIDDLE_MASK = 1 << 1,
+    AM_MOUSE_BUTTON_RIGHT_MASK = 1 << 2,
+};
 #endif
 
 #if defined(__PLATFORM_NEMU)
@@ -175,34 +200,6 @@ enum
     AM_KEYS(AM_KEY_NAMES)
 };
 
-#if defined(__PLATFORM_NEMU) || defined(__NAVY__) || defined(__ISA_NATIVE__)
-enum
-{
-    AM_MOUSE_NONE = 0,
-    AM_MOUSE_MOVE = 1,
-    AM_MOUSE_BUTTON_DOWN = 2,
-    AM_MOUSE_BUTTON_UP = 3,
-    AM_MOUSE_WHEEL = 4,
-};
-
-enum
-{
-    AM_MOUSE_BUTTON_NONE = 0,
-    AM_MOUSE_BUTTON_LEFT = 1,
-    AM_MOUSE_BUTTON_MIDDLE = 2,
-    AM_MOUSE_BUTTON_RIGHT = 3,
-    AM_MOUSE_BUTTON_WHEELUP = 4,
-    AM_MOUSE_BUTTON_WHEELDOWN = 5,
-};
-
-enum
-{
-    AM_MOUSE_BUTTON_LEFT_MASK = 1 << 0,
-    AM_MOUSE_BUTTON_MIDDLE_MASK = 1 << 1,
-    AM_MOUSE_BUTTON_RIGHT_MASK = 1 << 2,
-};
-#endif
-
 // GPU
 
 #define AM_GPU_TEXTURE 1
@@ -228,5 +225,3 @@ struct gpu_canvas
         struct gpu_texturedesc texture;
     };
 } __attribute__((packed));
-
-#endif

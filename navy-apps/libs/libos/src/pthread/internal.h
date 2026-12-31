@@ -1,5 +1,4 @@
-#ifndef NAVY_PTHREAD_INTERNAL_H
-#define NAVY_PTHREAD_INTERNAL_H
+#pragma once
 
 #include <errno.h>
 #include <limits.h>
@@ -28,6 +27,4 @@ void navy_sync_after_fork(void);
 void navy_init_stdio(void);
 #ifdef __NAVY_CXX_RUNTIME__
 void navy_cxx_thread_exit(void);
-#endif
-
 #endif

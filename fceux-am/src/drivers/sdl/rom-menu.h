@@ -1,7 +1,4 @@
-#ifndef FCEUX_ROM_MENU_H
-#define FCEUX_ROM_MENU_H
+#pragma once
 
 // Returns a catalogue entry, or NULL when the user exits the chooser.
 const char *SelectRom();
-
-#endif

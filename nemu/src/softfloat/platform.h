@@ -1,5 +1,4 @@
-#ifndef NEMU_SOFTFLOAT_PLATFORM_H
-#define NEMU_SOFTFLOAT_PLATFORM_H
+#pragma once
 
 #include "config.h"
 
@@ -26,6 +25,4 @@
  */
 #if defined(__GNUC__)
 #pragma GCC diagnostic ignored "-Wunused-variable"
-#endif
-
 #endif

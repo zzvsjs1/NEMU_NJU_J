@@ -1,5 +1,4 @@
-#ifndef __RISCV32_JIT_INTERNAL_H__
-#define __RISCV32_JIT_INTERNAL_H__
+#pragma once
 
 #include <generated/autoconf.h>
 
@@ -394,5 +393,3 @@ rv32_jit_block_t *rv32_jit_compile_block(vaddr_t pc, uint32_t max_insns);
 void rv32_jit_dump_stats_report(void);
 
 #endif /* !CONFIG_RV64 */
-
-#endif /* __RISCV32_JIT_INTERNAL_H__ */

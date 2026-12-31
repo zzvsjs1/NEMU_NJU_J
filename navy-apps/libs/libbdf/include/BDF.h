@@ -1,5 +1,4 @@
-#ifndef __BDF_H__
-#define __BDF_H__
+#pragma once
 
 #include <stdint.h>
 
@@ -17,5 +16,3 @@ class BDF_Font
     BDF_Font(const char *filename);
     ~BDF_Font();
 };
-
-#endif

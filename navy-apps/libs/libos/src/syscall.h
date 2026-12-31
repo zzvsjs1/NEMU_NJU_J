@@ -1,5 +1,4 @@
-#ifndef __SYSCALL_H__
-#define __SYSCALL_H__
+#pragma once
 
 enum
 {
@@ -65,5 +64,3 @@ enum
     SYS_listen,
     SYS_accept
 };
-
-#endif

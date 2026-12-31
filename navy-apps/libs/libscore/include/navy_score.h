@@ -1,5 +1,4 @@
-#ifndef NAVY_SCORE_H
-#define NAVY_SCORE_H
+#pragma once
 
 #include <stddef.h>
 #include <stdint.h>
@@ -75,6 +74,4 @@ extern "C"
 
 #ifdef __cplusplus
 }
-#endif
-
 #endif

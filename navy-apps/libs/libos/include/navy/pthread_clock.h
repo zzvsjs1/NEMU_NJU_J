@@ -1,5 +1,4 @@
-#ifndef NAVY_PTHREAD_CLOCK_H
-#define NAVY_PTHREAD_CLOCK_H
+#pragma once
 
 #include <pthread.h>
 
@@ -19,6 +18,4 @@ extern "C"
 #ifdef __cplusplus
 }
 #endif
-#endif
-
 #endif

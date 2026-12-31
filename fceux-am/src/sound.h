@@ -18,8 +18,7 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
-#ifndef _SOUND_H_
-#define _SOUND_H_
+#pragma once
 
 typedef struct
 {
@@ -80,5 +79,3 @@ typedef struct
     uint8 decvolume;
     int reloaddec;
 } ENVUNIT;
-
-#endif

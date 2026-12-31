@@ -1,5 +1,4 @@
-#ifndef _EMU2413_H_
-#define _EMU2413_H_
+#pragma once
 
 #include "../types.h"
 
@@ -128,6 +127,4 @@ extern "C"
 
 #ifdef __cplusplus
 }
-#endif
-
 #endif

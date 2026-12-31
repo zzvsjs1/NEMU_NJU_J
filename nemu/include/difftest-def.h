@@ -13,8 +13,7 @@
  * See the Mulan PSL v2 for more details.
  ***************************************************************************************/
 
-#ifndef __DIFFTEST_DEF_H__
-#define __DIFFTEST_DEF_H__
+#pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -105,6 +104,4 @@ typedef struct
 #define DIFFTEST_REG_SIZE (sizeof(uint32_t) * 33) // GPRs + pc
 #else
 #error Unsupport ISA
-#endif
-
 #endif

@@ -1,5 +1,4 @@
-#ifndef ARCH_H__
-#define ARCH_H__
+#pragma once
 
 struct Context
 {
@@ -12,5 +11,3 @@ struct Context
 #define GPR3 rdx
 #define GPR4 rcx
 #define GPRx rax
-
-#endif

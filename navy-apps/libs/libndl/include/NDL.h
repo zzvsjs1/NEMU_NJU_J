@@ -1,5 +1,4 @@
-#ifndef __NDL_H__
-#define __NDL_H__
+#pragma once
 
 #include <stdint.h>
 
@@ -42,6 +41,4 @@ extern "C"
 
 #ifdef __cplusplus
 }
-#endif
-
 #endif

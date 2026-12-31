@@ -1,5 +1,4 @@
-#ifndef __SDL_H__
-#define __SDL_H__
+#pragma once
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -87,5 +86,3 @@ typedef uint64_t Uint64;
         SDL_PrintErr("TODO: " fmt, ##__VA_ARGS__); \
         assert(0); \
     } while (0)
-
-#endif

@@ -1,5 +1,4 @@
-#ifndef AM_H__
-#define AM_H__
+#pragma once
 
 #include <stdint.h>
 #include <stddef.h>
@@ -106,6 +105,4 @@ extern "C"
 
 #ifdef __cplusplus
 }
-#endif
-
 #endif

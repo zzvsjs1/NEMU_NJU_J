@@ -1,5 +1,4 @@
-#ifndef NAVY_NET_THREAD_TEST_H
-#define NAVY_NET_THREAD_TEST_H
+#pragma once
 
 #include <errno.h>
 #include <netinet/in.h>
@@ -31,6 +30,4 @@ extern "C"
 
 #ifdef __cplusplus
 }
-#endif
-
 #endif

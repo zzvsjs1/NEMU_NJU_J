@@ -1,5 +1,4 @@
-#ifndef __AMUNIT_H__
-#define __AMUNIT_H__
+#pragma once
 
 #include <am.h>
 #include <klib.h>
@@ -30,5 +29,3 @@ extern void (*entry)();
         entry_(); \
         break; \
     }
-
-#endif

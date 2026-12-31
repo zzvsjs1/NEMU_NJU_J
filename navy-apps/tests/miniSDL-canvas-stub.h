@@ -1,5 +1,4 @@
-#ifndef MINISDL_CANVAS_STUB_H
-#define MINISDL_CANVAS_STUB_H
+#pragma once
 
 #include <NDL.h>
 
@@ -16,5 +15,3 @@ void NDL_OpenCanvas(int *w, int *h)
     (void)w;
     (void)h;
 }
-
-#endif

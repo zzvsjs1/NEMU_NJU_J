@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <common.h>
 
 /*
  * Compile the ELF32 loader with each architecture's page walker. Link
@@ -11,7 +12,7 @@
  * Assertions still call halt(), but logging is silent so the intentional
  * oversized-stack assertion does not look like a suite failure.
  */
-#define __DEBUG_H__
+#undef Log
 #define Log(...) ((void)0)
 #ifdef assert
 #undef assert

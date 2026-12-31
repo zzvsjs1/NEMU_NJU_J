@@ -1,5 +1,4 @@
-#ifndef __CPU_DIFFTEST_H__
-#define __CPU_DIFFTEST_H__
+#pragma once
 
 #include <common.h>
 #include <difftest-def.h>
@@ -52,5 +51,3 @@ static inline bool difftest_check_reg(const char *name, vaddr_t pc, rtlreg_t ref
 
     return true;
 }
-
-#endif

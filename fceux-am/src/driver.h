@@ -1,5 +1,4 @@
-#ifndef __DRIVER_H_
-#define __DRIVER_H_
+#pragma once
 
 #include "types.h"
 #include "git.h"
@@ -351,5 +350,3 @@ enum EFCEUI
 
 //checks whether an EFCEUI is valid right now
 bool FCEU_IsValidUI(EFCEUI ui);
-
-#endif //__DRIVER_H_

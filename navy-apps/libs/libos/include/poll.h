@@ -1,5 +1,4 @@
-#ifndef NAVY_POLL_H
-#define NAVY_POLL_H
+#pragma once
 
 #if defined(__ISA_NATIVE__) || (defined(__linux__) && !defined(__NAVY__) && !defined(__PLATFORM_NEMU))
 #include_next <poll.h>
@@ -33,5 +32,4 @@ extern "C"
 }
 #endif
 
-#endif
 #endif

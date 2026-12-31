@@ -17,8 +17,7 @@
  * along with this program; if not, write to the Free Software
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
-#ifndef __FCEU_SDL_MAIN_H
-#define __FCEU_SDL_MAIN_H
+#pragma once
 
 #include "../../driver.h"
 
@@ -94,5 +93,3 @@ extern const int DefaultFTrainer[FTRAINER_NUM_BUTTONS];
 extern const char *FamilyKeyBoardNames[FAMILYKEYBOARD_NUM_BUTTONS];
 extern const char *DefaultFamilyKeyBoardDevice;
 extern const int DefaultFamilyKeyBoard[FAMILYKEYBOARD_NUM_BUTTONS];
-
-#endif

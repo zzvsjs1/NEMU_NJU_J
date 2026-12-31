@@ -1,5 +1,4 @@
-#ifndef RISCV_H__
-#define RISCV_H__
+#pragma once
 
 #include <stdint.h>
 
@@ -57,6 +56,4 @@ enum
 #else
 #define MSTATUS_SXL 0
 #define MSTATUS_UXL 0
-#endif
-
 #endif

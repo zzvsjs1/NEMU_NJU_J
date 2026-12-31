@@ -1,4 +1,4 @@
-#ifndef __DRAW_H__
+#pragma once
 
 #define HAS_GUI
 
@@ -119,5 +119,3 @@ static inline void usleep(int us)
     while (io_read(AM_TIMER_UPTIME).us < next)
         ;
 }
-
-#endif

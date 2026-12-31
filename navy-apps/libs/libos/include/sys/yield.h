@@ -1,5 +1,4 @@
-#ifndef NAVY_SYS_YIELD_H
-#define NAVY_SYS_YIELD_H
+#pragma once
 
 #if !defined(__NAVY__) || defined(__ISA_NATIVE__)
 #include <sched.h>
@@ -16,6 +15,4 @@ extern "C"
 #ifdef __cplusplus
 }
 #endif
-#endif
-
 #endif

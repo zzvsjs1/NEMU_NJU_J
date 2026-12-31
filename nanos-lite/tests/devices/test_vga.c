@@ -8,11 +8,6 @@
 /* Run the production MMIO handler with a deliberately small address space.
  * One translated page aliases the first physical page. The following two
  * virtual pages deny reads and writes respectively. */
-#define __COMMON_H__
-#define __DEVICE_MAP_H__
-#define __ISA_H__
-#define __MEMORY_PADDR_H__
-#define __UTILS_H__
 #define CONFIG_TARGET_AM 1
 #define CONFIG_HAS_PORT_IO 1
 #define CONFIG_MBASE 0x1000u

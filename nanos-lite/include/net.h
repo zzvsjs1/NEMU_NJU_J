@@ -1,5 +1,4 @@
-#ifndef NANOS_NET_H
-#define NANOS_NET_H
+#pragma once
 
 #include <common.h>
 #include <nanos_socket_limits.h>
@@ -44,5 +43,3 @@ void net_close(NetSocket *socket);
  */
 int net_resolve_ipv4(NetLookup **pending, const char *name, size_t length, uint32_t *address);
 void net_lookup_release(NetLookup *lookup);
-
-#endif

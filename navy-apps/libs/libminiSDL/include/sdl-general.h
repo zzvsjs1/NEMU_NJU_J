@@ -1,5 +1,4 @@
-#ifndef __SDL_GENERAL_H__
-#define __SDL_GENERAL_H__
+#pragma once
 
 #include <stdint.h>
 #include <stdio.h>
@@ -54,5 +53,3 @@ int SDL_mutexV(SDL_mutex *mutex);
 
 #define SDL_LockMutex SDL_mutexP
 #define SDL_UnlockMutex SDL_mutexV
-
-#endif

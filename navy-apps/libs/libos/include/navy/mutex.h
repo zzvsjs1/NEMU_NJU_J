@@ -1,5 +1,4 @@
-#ifndef NAVY_MUTEX_H
-#define NAVY_MUTEX_H
+#pragma once
 
 #include <pthread.h>
 #include <stdint.h>
@@ -36,6 +35,4 @@ extern "C"
 
 #ifdef __cplusplus
 }
-#endif
-
 #endif

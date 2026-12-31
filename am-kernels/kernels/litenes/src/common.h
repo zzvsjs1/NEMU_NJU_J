@@ -1,5 +1,4 @@
-#ifndef COMMON_H
-#define COMMON_H
+#pragma once
 
 #include <am.h>
 #include <klib.h>
@@ -29,5 +28,3 @@ void common_set_bitd(dword *variable, byte position);
 void common_unset_bitd(dword *variable, byte position);
 void common_toggle_bitd(dword *variable, byte position);
 void common_modify_bitd(dword *variable, byte position, bool set);
-
-#endif

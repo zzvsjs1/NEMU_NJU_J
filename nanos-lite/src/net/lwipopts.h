@@ -1,5 +1,4 @@
-#ifndef NANOS_LWIPOPTS_H
-#define NANOS_LWIPOPTS_H
+#pragma once
 
 #include <nanos_socket_limits.h>
 
@@ -55,6 +54,4 @@
 
 #ifdef NANOS_NET_TEST
 #define MEMP_NUM_SYS_TIMEOUT (LWIP_NUM_SYS_TIMEOUT_INTERNAL + 1)
-#endif
-
 #endif

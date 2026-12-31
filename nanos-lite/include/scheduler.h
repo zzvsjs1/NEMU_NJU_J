@@ -1,5 +1,4 @@
-#ifndef NANOS_SCHEDULER_H
-#define NANOS_SCHEDULER_H
+#pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -51,5 +50,3 @@ void scheduler_remove(Scheduler *scheduler, int group, int thread);
 void scheduler_charge(Scheduler *scheduler, int group, uint64_t elapsed_us);
 void scheduler_foreground(Scheduler *scheduler, int group);
 int scheduler_choose(Scheduler *scheduler, int *selected_group);
-
-#endif

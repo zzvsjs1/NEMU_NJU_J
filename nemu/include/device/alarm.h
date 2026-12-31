@@ -13,8 +13,7 @@
  * See the Mulan PSL v2 for more details.
  ***************************************************************************************/
 
-#ifndef __DEVICE_ALARM_H__
-#define __DEVICE_ALARM_H__
+#pragma once
 
 /* Host presentation and input polling stay independent of guest IRQ rate. */
 #define DEVICE_HZ 60
@@ -27,5 +26,3 @@ void alarm_dispatch(void);
 
 typedef void (*alarm_handler_t)();
 void add_alarm_handle(alarm_handler_t h);
-
-#endif

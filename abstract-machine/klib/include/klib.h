@@ -1,5 +1,4 @@
-#ifndef KLIB_H__
-#define KLIB_H__
+#pragma once
 
 #include <am.h>
 #include <stddef.h>
@@ -93,6 +92,4 @@ extern "C"
 
 #ifdef __cplusplus
 }
-#endif
-
 #endif

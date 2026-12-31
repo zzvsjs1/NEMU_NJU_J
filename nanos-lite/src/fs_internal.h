@@ -1,5 +1,4 @@
-#ifndef NANOS_FS_INTERNAL_H
-#define NANOS_FS_INTERNAL_H
+#pragma once
 
 #include <fs.h>
 #include <memory.h>
@@ -89,5 +88,3 @@ size_t fs_memory_size(const FsMemoryFile *file);
 int fs_memory_resize(FsMemoryFile *file, size_t length);
 size_t fs_memory_read(FsMemoryFile *file, size_t offset, void *buffer, size_t length);
 size_t fs_memory_write(FsMemoryFile *file, size_t offset, const void *buffer, size_t length);
-
-#endif

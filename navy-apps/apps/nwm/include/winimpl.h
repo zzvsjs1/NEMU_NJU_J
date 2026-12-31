@@ -1,5 +1,4 @@
-#ifndef __WINIMPL_H__
-#define __WINIMPL_H__
+#pragma once
 
 #include <nwm.h>
 #include <string.h>
@@ -395,5 +394,3 @@ class AppFinder : public Window
         return n > 0 ? default_apps[available_indices[cur]].argv : nullptr;
     }
 };
-
-#endif

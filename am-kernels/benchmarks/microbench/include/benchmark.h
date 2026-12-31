@@ -1,5 +1,4 @@
-#ifndef __BENCHMARK_H__
-#define __BENCHMARK_H__
+#pragma once
 
 #include <am.h>
 #include <klib.h>
@@ -240,6 +239,4 @@ extern "C"
 
 #ifdef __cplusplus
 }
-#endif
-
 #endif

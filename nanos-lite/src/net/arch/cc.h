@@ -1,5 +1,4 @@
-#ifndef NANOS_LWIP_CC_H
-#define NANOS_LWIP_CC_H
+#pragma once
 
 #include <klib.h>
 
@@ -18,5 +17,3 @@
 uint32_t net_random(void);
 
 #define LWIP_RAND() net_random()
-
-#endif

@@ -1,5 +1,4 @@
-#ifndef _aosdfjk02fmasf
-#define _aosdfjk02fmasf
+#pragma once
 
 #define MAXBUTTCONFIG 4
 
@@ -49,4 +48,3 @@ void FCEUD_UpdateInput(void);
 void UpdateInput();
 
 const char *ButtonName(const ButtConfig *bc, int which);
-#endif

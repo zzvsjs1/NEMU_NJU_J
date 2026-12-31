@@ -1,5 +1,4 @@
-#ifndef __SDL_EVENT_H__
-#define __SDL_EVENT_H__
+#pragma once
 
 #define _KEYS(_) \
     _(ESCAPE) \
@@ -179,5 +178,3 @@ int SDL_WaitEvent(SDL_Event *ev);
 int SDL_PeepEvents(SDL_Event *ev, int numevents, int action, uint32_t mask);
 uint8_t *SDL_GetKeyState(int *numkeys);
 uint8_t SDL_GetMouseState(int *x, int *y);
-
-#endif

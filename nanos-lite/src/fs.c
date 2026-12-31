@@ -11,10 +11,6 @@
 #include <net.h>
 #endif
 
-#if defined(__PLATFORM_NEMU)
-#include <sys/synth.h>
-#endif
-
 /* Special devices receive the current byte offset. Stream devices ignore it. */
 typedef size_t (*ReadFn)(void *buf, size_t offset, size_t len);
 typedef size_t (*WriteFn)(const void *buf, size_t offset, size_t len);
@@ -30,7 +26,10 @@ size_t framebuffer_write(const void *buf, size_t offset, size_t len);
 size_t audio_write(const void *buf, size_t offset, size_t len);
 size_t audio_read(void *buf, size_t offset, size_t len);
 int audio_ioctl(unsigned long request, void *argument);
+
 #if defined(__PLATFORM_NEMU)
+#include <sys/synth.h>
+
 int synth_acquire(uint32_t model, int flags);
 void synth_release(uint32_t model);
 int synth_ioctl(uint32_t model, unsigned long request, void *argument);

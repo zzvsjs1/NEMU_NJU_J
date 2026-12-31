@@ -1,5 +1,4 @@
-#ifndef __FCEU_GIT
-#define __FCEU_GIT
+#pragma once
 
 enum EGIT
 {
@@ -135,5 +134,3 @@ struct FCEUGI
 
     int archiveCount;
 };
-
-#endif

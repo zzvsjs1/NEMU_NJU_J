@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -std=gnu17 -Wall -Wextra -Werror -O2 -g
 AM = ../../../abstract-machine
 LIBOS = ../../../navy-apps/libs/libos
-CPPFLAGS += -I../../include -I../../src -I$(LIBOS)/src -I$(LIBOS)/include \
+CPPFLAGS += -I../stubs -I../../include -I../../src -I$(LIBOS)/src -I$(LIBOS)/include \
 	-I$(AM)/am/include -idirafter $(AM)/klib/include -I$(AM)/am/src/platform/nemu/include
 
 .PHONY: test clean
@@ -21,7 +21,7 @@ test_devices: test_devices.c ../../src/device.c ../../include/device.h \
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fno-pie -no-pie -o $@ $<
 
 test_vga: test_vga.c ../../../nemu/src/device/vga.c ../../../nemu/src/device/guest-read.h $(AM)/am/src/platform/nemu/include/nemu.h
-	$(CC) $(CFLAGS) -I../../../nemu/include -o $@ $<
+	$(CC) $(CFLAGS) -I../stubs -I../../../nemu/include -o $@ $<
 
 clean:
 	rm -f test_devices test_vga

@@ -1,5 +1,4 @@
-#ifndef KLIB_LIMITS_H__
-#define KLIB_LIMITS_H__
+#pragma once
 
 /*
  * Freestanding AM programs should not include the host C library headers from
@@ -28,5 +27,3 @@
 #define LLONG_MIN (-__LONG_LONG_MAX__ - 1LL)
 #define LLONG_MAX __LONG_LONG_MAX__
 #define ULLONG_MAX (__LONG_LONG_MAX__ * 2ULL + 1ULL)
-
-#endif

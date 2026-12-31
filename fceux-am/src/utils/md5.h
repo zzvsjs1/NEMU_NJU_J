@@ -1,5 +1,4 @@
-#ifndef _MD5_H
-#define _MD5_H
+#pragma once
 
 #include "../types.h"
 #include "valuearray.h"
@@ -19,5 +18,3 @@ void md5_finish(struct md5_context *ctx, uint8 digest[16]);
 
 /* Uses a static buffer, so beware of how it's used. */
 char *md5_asciistr(MD5DATA &md5);
-
-#endif /* md5.h */

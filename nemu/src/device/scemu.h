@@ -1,5 +1,4 @@
-#ifndef NEMU_DEVICE_SCEMU_H
-#define NEMU_DEVICE_SCEMU_H
+#pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -18,5 +17,4 @@ extern "C"
     bool nemu_scemu_render(ScemuModel model, int16_t *stereo, size_t frames);
 #ifdef __cplusplus
 }
-#endif
 #endif

@@ -1,5 +1,4 @@
-#ifndef NAVY_SYS_SYNTH_H
-#define NAVY_SYS_SYNTH_H
+#pragma once
 
 #include <stddef.h>
 #include <stdint.h>
@@ -58,5 +57,3 @@ static inline uint32_t synth_model_rate(uint32_t model)
 /* Total MIDI bytes queued on this device across both inputs. Only rendering
  * PCM advances the device. Querying the queue consumes nothing. */
 #define SYNTH_GET_PENDING NAVY_IOCTL_READ(5, uint32_t)
-
-#endif

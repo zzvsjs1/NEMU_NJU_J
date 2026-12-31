@@ -1,5 +1,4 @@
-#ifndef __PLATFORM_H__
-#define __PLATFORM_H__
+#pragma once
 
 #include <am.h>
 #include <unistd.h>
@@ -42,5 +41,3 @@ typedef struct
 
 extern __am_cpu_t *__am_cpu_struct;
 #define thiscpu __am_cpu_struct
-
-#endif

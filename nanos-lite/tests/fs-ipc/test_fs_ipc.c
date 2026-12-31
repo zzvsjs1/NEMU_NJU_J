@@ -7,8 +7,6 @@
 #include <string.h>
 
 /* Exercise the real descriptor/IPC implementation without AM hardware or libc. */
-#define __COMMON_H__
-#define __MEMORY_H__
 #define PGSIZE 4096
 
 static size_t live_pages;

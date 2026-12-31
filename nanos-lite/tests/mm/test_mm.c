@@ -6,9 +6,6 @@
 #include <string.h>
 
 /* Exercise the real allocator without AM hardware or the full process layer. */
-#define __COMMON_H__
-#define __MEMORY_H__
-#define __PROC_H__
 #define PGSIZE 4096u
 #define NANOS_MAX_MAPPINGS 64
 #define NANOS_STACK_RESERVED (9u * PGSIZE)

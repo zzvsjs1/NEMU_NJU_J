@@ -1,5 +1,4 @@
-#ifndef NAVY_SYS_IOCTL_H
-#define NAVY_SYS_IOCTL_H
+#pragma once
 
 #ifdef __ISA_NATIVE__
 #include_next <sys/ioctl.h>
@@ -13,6 +12,4 @@ int ioctl(int fd, unsigned long request, ...);
 #ifdef __cplusplus
 }
 #endif
-#endif
-
 #endif

@@ -1,6 +1,6 @@
 CC ?= cc
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -g
-CPPFLAGS += -I../../include -I../../src
+CPPFLAGS += -I../stubs -I../../include -I../../src
 
 .PHONY: test clean
 

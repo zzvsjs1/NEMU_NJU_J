@@ -1,5 +1,4 @@
-#ifndef mymath_h
-#define mymath_h
+#pragma once
 
 #ifndef LUA_INTONLY_NUMBERS
 #include <math.h>
@@ -24,6 +23,4 @@ LUA_NUMBER ceil(LUA_NUMBER x);
 LUA_NUMBER fabs(LUA_NUMBER x);
 LUA_NUMBER ldexp(LUA_NUMBER x, int exp);
 LUA_NUMBER nan(const char *tagp);
-#endif
-
 #endif

@@ -1,5 +1,4 @@
-#ifndef NEMU_TEST_ATOMICS_H
-#define NEMU_TEST_ATOMICS_H
+#pragma once
 
 #include <am.h>
 #include <klib-macros.h>
@@ -12,5 +11,3 @@ void handle_fault(Event event, Context *context);
 void check_reservations(void);
 uintptr_t load_reserved(volatile unsigned *ptr);
 bool store_conditional(volatile unsigned *ptr, unsigned value);
-
-#endif

@@ -1,5 +1,4 @@
-#ifndef NANOS_SYSCALL_TRAP_H
-#define NANOS_SYSCALL_TRAP_H
+#pragma once
 
 #include <stdint.h>
 
@@ -79,5 +78,3 @@ static inline intptr_t nanos_cancellable_trap(intptr_t type, intptr_t a0, intptr
 
     return result;
 }
-
-#endif

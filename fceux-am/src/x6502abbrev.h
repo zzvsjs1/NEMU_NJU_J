@@ -1,5 +1,4 @@
-#ifndef _X6502ABBREV_H_
-#define _X6502ABBREV_H_
+#pragma once
 
 //include this file LAST, or else the #defines will overwrite CRT and STL symbols
 
@@ -15,5 +14,3 @@
 #define _tcount X.tcount
 #define _IRQlow X.IRQlow
 #define _jammed X.jammed
-
-#endif

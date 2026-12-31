@@ -1,5 +1,4 @@
-#ifndef NAVY_SOCKET_H
-#define NAVY_SOCKET_H
+#pragma once
 
 #include <cerrno>
 #include <netinet/in.h>
@@ -136,5 +135,3 @@ class Socket
     int fd_ = -1;
 };
 } // namespace navy
-
-#endif

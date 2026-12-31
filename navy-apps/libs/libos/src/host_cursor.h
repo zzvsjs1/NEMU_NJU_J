@@ -1,5 +1,4 @@
-#ifndef NAVY_HOST_CURSOR_H
-#define NAVY_HOST_CURSOR_H
+#pragma once
 
 #include "../include/sys/framebuffer.h"
 #include <SDL2/SDL.h>
@@ -197,5 +196,3 @@ static void host_set_cursor(uint32_t shape)
 
     SDL_SetCursor(host_cursors[shape] ? host_cursors[shape] : SDL_GetDefaultCursor());
 }
-
-#endif

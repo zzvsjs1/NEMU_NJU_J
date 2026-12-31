@@ -13,8 +13,7 @@
  * See the Mulan PSL v2 for more details.
  ***************************************************************************************/
 
-#ifndef __LOONGARCH32R_REG_H__
-#define __LOONGARCH32R_REG_H__
+#pragma once
 
 #include <common.h>
 
@@ -31,5 +30,3 @@ static inline const char *reg_name(int idx)
     extern const char *regs[];
     return regs[check_reg_idx(idx)];
 }
-
-#endif

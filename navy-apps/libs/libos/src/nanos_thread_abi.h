@@ -1,5 +1,4 @@
-#ifndef NANOS_THREAD_ABI_H
-#define NANOS_THREAD_ABI_H
+#pragma once
 
 #include <stdint.h>
 #include "nanos_thread_limits.h"
@@ -67,5 +66,3 @@ typedef struct
     uint32_t expected;
     uint32_t flags;
 } NanosThreadWait;
-
-#endif

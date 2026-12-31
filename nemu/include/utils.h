@@ -13,8 +13,7 @@
  * See the Mulan PSL v2 for more details.
  ***************************************************************************************/
 
-#ifndef __UTILS_H__
-#define __UTILS_H__
+#pragma once
 
 #include <common.h>
 
@@ -107,5 +106,3 @@ void etrace_eret(vaddr_t epc, word_t status);
 
 #define PRI_ERR(fmt, ...) printf(ANSI_FMT(fmt, ANSI_FG_RED), __VA_ARGS__)
 #define PRI_ERR_E(str) PRI_ERR("%s", str)
-
-#endif

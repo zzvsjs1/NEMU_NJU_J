@@ -1,5 +1,4 @@
-#ifndef NAVY_SYS_FRAMEBUFFER_H
-#define NAVY_SYS_FRAMEBUFFER_H
+#pragma once
 
 #include <stdint.h>
 #include "ioctl_request.h"
@@ -27,5 +26,3 @@ enum
     FRAMEBUFFER_CURSOR_GRABBING,
     FRAMEBUFFER_CURSOR_COUNT
 };
-
-#endif

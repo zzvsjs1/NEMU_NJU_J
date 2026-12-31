@@ -1,5 +1,4 @@
-#ifndef NANOS_SYSCALL_ABI_H
-#define NANOS_SYSCALL_ABI_H
+#pragma once
 
 #include <stdint.h>
 
@@ -132,5 +131,3 @@ typedef struct
     int32_t fd;
     int32_t reserved;
 } NanosMmapRequest;
-
-#endif

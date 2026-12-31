@@ -1,7 +1,6 @@
-#include "common.h"
+#pragma once
 
-#ifndef CPU_H
-#define CPU_H
+#include "common.h"
 
 byte cpu_ram_read(word address);
 void cpu_ram_write(word address, byte data);
@@ -13,5 +12,3 @@ void cpu_run(long cycles);
 
 // CPU cycles that passed since power up
 unsigned long long cpu_clock();
-
-#endif

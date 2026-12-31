@@ -13,8 +13,7 @@
  * See the Mulan PSL v2 for more details.
  ***************************************************************************************/
 
-#ifndef __ISA_X86_H__
-#define __ISA_X86_H__
+#pragma once
 
 #include <common.h>
 
@@ -116,5 +115,3 @@ enum
     X86_SREG_SS,
     X86_SREG_DS
 };
-
-#endif

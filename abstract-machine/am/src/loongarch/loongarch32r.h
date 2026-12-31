@@ -1,5 +1,4 @@
-#ifndef LOONGARCH32R_H__
-#define LOONGARCH32R_H__
+#pragma once
 
 #include <stdint.h>
 
@@ -42,5 +41,3 @@ static inline void outl(uintptr_t addr, uint32_t data)
 
 #define PDX(va) (((uint32_t)(va) >> PDXSHFT) & 0x3ff)
 #define PTX(va) (((uint32_t)(va) >> PTXSHFT) & 0x3ff)
-
-#endif

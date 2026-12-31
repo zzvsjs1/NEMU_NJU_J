@@ -1,5 +1,4 @@
-#ifndef __RISCV_FPU_H__
-#define __RISCV_FPU_H__
+#pragma once
 
 #include <cpu/decode.h>
 
@@ -55,6 +54,4 @@ typedef uint32_t (*riscv_fpu_jit_helper_t)(uint32_t instr, vaddr_t pc);
 /* Select at translation time. NULL leaves the instruction on the shared fallback. */
 riscv_fpu_jit_helper_t riscv_fpu_jit_select_helper(uint32_t instr);
 #endif
-#endif
-
 #endif

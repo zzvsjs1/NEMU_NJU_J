@@ -1,5 +1,4 @@
-#ifndef __SDL_IMAGE_H__
-#define __SDL_IMAGE_H__
+#pragma once
 
 #include <SDL.h>
 
@@ -16,6 +15,4 @@ extern "C"
 
 #ifdef __cplusplus
 }
-#endif
-
 #endif

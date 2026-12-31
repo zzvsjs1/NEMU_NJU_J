@@ -21,8 +21,7 @@
 
 //#define PUBLIC_RELEASE		// uncomment this when making a public release, but comment back before committing
 
-#ifndef __FCEU_VERSION
-#define __FCEU_VERSION
+#pragma once
 
 //todo - everyone will want to support this eventually, i suppose
 #ifdef SVN_REV
@@ -50,5 +49,3 @@
 #define FCEU_VERSION_NUMERIC 22020
 #define FCEU_VERSION_STRING "2.2.3" FCEU_SUBVERSION_STRING FCEU_FEATURE_STRING FCEU_COMPILER
 #define FCEU_NAME_AND_VERSION FCEU_NAME " " FCEU_VERSION_STRING
-
-#endif

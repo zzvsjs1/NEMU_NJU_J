@@ -1,5 +1,4 @@
-#ifndef NAVY_MUSIC_PLAYER_SESSION_H
-#define NAVY_MUSIC_PLAYER_SESSION_H
+#pragma once
 
 #include "browser.h"
 #include "player.h"
@@ -48,5 +47,3 @@ struct Session
     void open_selected();
     void play_file(const char *directory, const char *name);
 };
-
-#endif

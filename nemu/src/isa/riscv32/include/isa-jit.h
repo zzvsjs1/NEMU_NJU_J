@@ -1,5 +1,4 @@
-#ifndef __RISCV_ISA_JIT_H__
-#define __RISCV_ISA_JIT_H__
+#pragma once
 
 #include <common.h>
 #include <memory/paddr.h>
@@ -39,5 +38,3 @@ void isa_jit_flush_data_tlb(void);
 void isa_jit_invalidate_paddr(paddr_t addr, int len);
 /* Print optional runtime statistics when the binary and env flag enable them. */
 void isa_jit_dump_stats(void);
-
-#endif

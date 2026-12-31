@@ -1,5 +1,4 @@
-#ifndef __CPU_DECODE_H__
-#define __CPU_DECODE_H__
+#pragma once
 
 #include <isa.h>
 
@@ -219,5 +218,3 @@ finish:
 #define INSTPAT_END() \
     __instpat_end_ :; \
     }
-
-#endif

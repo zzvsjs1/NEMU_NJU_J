@@ -1,5 +1,4 @@
-#ifndef __NTERM_H__
-#define __NTERM_H__
+#pragma once
 
 #include <stdint.h>
 #include <stdio.h>
@@ -87,5 +86,3 @@ extern Terminal *term;
 
 void refresh_terminal();
 int nterm_selftest(bool to_terminal);
-
-#endif

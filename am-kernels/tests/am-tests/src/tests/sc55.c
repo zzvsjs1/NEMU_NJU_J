@@ -1,40 +1,44 @@
 #include <amtest.h>
 
 #ifdef __PLATFORM_NEMU
+#define NEMU_PLATFORM_CONSTANTS_ONLY
+#include <nemu.h>
+#undef NEMU_PLATFORM_CONSTANTS_ONLY
+
 /* Two DMA blocks of signed 16-bit stereo. The second run divides the same
  * note at a different frame, so a lost or repeated boundary sample shows up. */
-static uint8_t whole[8192], split[sizeof(whole)];
+static uint8_t whole[2 * NEMU_SYNTH_BLOCK_BYTES], split[sizeof(whole)];
 
 static void start_note(void)
 {
-    AM_SC55_CTRL_T ctrl = {.sample_rate = 44100};
-    ioe_write(AM_SC55_CTRL, &ctrl);
+    AM_SYNTH_CTRL_T ctrl = {.model = NEMU_SYNTH_SC55, .sample_rate = 44100};
+    ioe_write(AM_SYNTH_CTRL, &ctrl);
     panic_on(!ctrl.ok, "SC-55 test requires prepared synth sources and ROMs");
 
     const uint8_t note[] = {0x90, 60, 110};
-    AM_SC55_MIDI_T midi = {.data = note, .bytes = sizeof(note)};
-    ioe_write(AM_SC55_MIDI, &midi);
+    AM_SYNTH_MIDI_T midi = {.model = NEMU_SYNTH_SC55, .data = note, .bytes = sizeof(note), .port_b = false};
+    ioe_write(AM_SYNTH_MIDI, &midi);
     assert(midi.bytes == sizeof(note));
 }
 
 static void render(uint8_t *dest, size_t bytes)
 {
-    AM_SC55_RENDER_T pcm = {.data = dest, .bytes = bytes};
-    ioe_write(AM_SC55_RENDER, &pcm);
+    AM_SYNTH_RENDER_T pcm = {.model = NEMU_SYNTH_SC55, .data = dest, .bytes = bytes};
+    ioe_write(AM_SYNTH_RENDER, &pcm);
     assert(pcm.bytes == bytes);
 }
 
 static void close_synth(void)
 {
-    AM_SC55_CTRL_T ctrl = {.sample_rate = 0};
-    ioe_write(AM_SC55_CTRL, &ctrl);
+    AM_SYNTH_CTRL_T ctrl = {.model = NEMU_SYNTH_SC55, .sample_rate = 0};
+    ioe_write(AM_SYNTH_CTRL, &ctrl);
     assert(ctrl.ok);
 }
 
 void sc55_test(void)
 {
-    AM_SC55_CTRL_T invalid_rate = {.sample_rate = 1};
-    ioe_write(AM_SC55_CTRL, &invalid_rate);
+    AM_SYNTH_CTRL_T invalid_rate = {.model = NEMU_SYNTH_SC55, .sample_rate = 1};
+    ioe_write(AM_SYNTH_CTRL, &invalid_rate);
     assert(!invalid_rate.ok);
 
     start_note();
@@ -42,10 +46,10 @@ void sc55_test(void)
     /* A writer can fill the UART without consuming any audio. The device
      * must reject the excess and allow the next session to start cleanly. */
     memset(split, 0xf8, sizeof(split)); /* MIDI timing clock */
-    AM_SC55_MIDI_T burst = {.data = split, .bytes = sizeof(split)};
+    AM_SYNTH_MIDI_T burst = {.model = NEMU_SYNTH_SC55, .data = split, .bytes = sizeof(split), .port_b = false};
     for (int i = 0; i < 32; ++i)
     {
-        ioe_write(AM_SC55_MIDI, &burst);
+        ioe_write(AM_SYNTH_MIDI, &burst);
         if (burst.bytes < sizeof(split))
             break;
     }
@@ -53,7 +57,7 @@ void sc55_test(void)
     close_synth();
 
     start_note();
-    const size_t first_bytes = 801 * sizeof(int16_t[2]);
+    const size_t first_bytes = 801 * NEMU_SYNTH_FRAME_BYTES;
     render(split, first_bytes);
     render(split + first_bytes, sizeof(split) - first_bytes);
     close_synth();

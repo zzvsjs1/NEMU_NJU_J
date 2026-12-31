@@ -1,5 +1,4 @@
-#ifndef NAVY_MUSIC_PLAYER_VIEW_H
-#define NAVY_MUSIC_PLAYER_VIEW_H
+#pragma once
 
 #include "canvas.h"
 #include "session.h"
@@ -160,5 +159,3 @@ class View : private Canvas
     bool animate(uint32_t elapsed_ms);
     uint32_t cursor() const;
 };
-
-#endif

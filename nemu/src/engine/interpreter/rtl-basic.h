@@ -1,5 +1,4 @@
-#ifndef __RTL_BASIC_H__
-#define __RTL_BASIC_H__
+#pragma once
 
 #include "c_op.h"
 #include <memory/vaddr.h>
@@ -202,4 +201,3 @@ static inline def_rtl(jrelop, const RELOP_TYPE relop, const rtlreg_t *src1, cons
     bool is_jmp = interpret_relop(relop, *src1, *src2);
     rtl_j(s, (is_jmp ? target : s->snpc));
 }
-#endif

@@ -13,8 +13,7 @@
  * See the Mulan PSL v2 for more details.
  ***************************************************************************************/
 
-#ifndef __COMMON_H__
-#define __COMMON_H__
+#pragma once
 
 #include <stdint.h>
 #include <inttypes.h>
@@ -63,5 +62,3 @@ typedef uint32_t paddr_t;
 typedef uint16_t ioaddr_t;
 
 #include <debug.h>
-
-#endif

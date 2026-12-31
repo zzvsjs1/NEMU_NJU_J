@@ -1,5 +1,4 @@
-#ifndef __DEBUG_H__
-#define __DEBUG_H__
+#pragma once
 
 #include <common.h>
 
@@ -27,5 +26,3 @@
     } while (0)
 
 #define TODO() panic("please implement me")
-
-#endif

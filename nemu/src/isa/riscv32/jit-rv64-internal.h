@@ -1,5 +1,4 @@
-#ifndef __RISCV64_JIT_INTERNAL_H__
-#define __RISCV64_JIT_INTERNAL_H__
+#pragma once
 
 #include <generated/autoconf.h>
 
@@ -1346,5 +1345,3 @@ bool rv64_jit_emit_instr(rv64_jit_writer_t *w, rv64_jit_reg_cache_t *regs, uint3
 rv64_jit_block_t *rv64_jit_compile_block(vaddr_t pc, uint32_t max_insns);
 
 #endif /* CONFIG_RV64 */
-
-#endif /* __RISCV64_JIT_INTERNAL_H__ */

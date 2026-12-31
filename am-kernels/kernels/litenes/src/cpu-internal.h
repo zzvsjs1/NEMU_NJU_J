@@ -1,5 +1,4 @@
-#ifndef CPU_INTERNAL_H
-#define CPU_INTERNAL_H
+#pragma once
 
 #include "common.h"
 
@@ -62,5 +61,3 @@ void cpu_address_relative();
 void cpu_address_indirect();
 void cpu_address_indirect_x();
 void cpu_address_indirect_y();
-
-#endif

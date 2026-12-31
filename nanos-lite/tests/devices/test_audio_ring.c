@@ -7,12 +7,6 @@
 /* Drive the real producer and callback synchronously. This makes it possible
  * to place a host callback exactly between two page fragments, without a
  * scheduler, sound card or wall-clock assumption. */
-#define __COMMON_H__
-#define __DEBUG_H__
-#define __DEVICE_MAP_H__
-#define __ISA_H__
-#define __MEMORY_PADDR_H__
-#define __UTILS_H__
 #define CONFIG_SB_SIZE 16u
 #define CONFIG_MBASE 0u
 #define CONFIG_MSIZE 8192u

@@ -1,5 +1,4 @@
-#ifndef __ISA_RISCV_H__
-#define __ISA_RISCV_H__
+#pragma once
 
 #include <common.h>
 
@@ -631,5 +630,3 @@ typedef struct
 
 typedef riscv_ISADecodeInfo riscv32_ISADecodeInfo;
 typedef riscv_ISADecodeInfo riscv64_ISADecodeInfo;
-
-#endif

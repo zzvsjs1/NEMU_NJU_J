@@ -1,5 +1,4 @@
-#ifndef BLOCK_H
-#define BLOCK_H
+#pragma once
 
 #include <stdint.h>
 #include "sha256.h"
@@ -25,4 +24,3 @@ class Block
     uint32_t _tTime;                          //区块生成时间
     void _CalculateHash(char *buf);           //计算Hash值
 };
-#endif

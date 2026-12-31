@@ -1,5 +1,4 @@
-#ifndef __MEMORY_VADDR_H__
-#define __MEMORY_VADDR_H__
+#pragma once
 
 #include <common.h>
 
@@ -41,5 +40,3 @@ static inline paddr_t mem_ret_pgaddr(paddr_t ret)
 {
     return (paddr_t)(ret & ~(paddr_t)PAGE_MASK);
 }
-
-#endif

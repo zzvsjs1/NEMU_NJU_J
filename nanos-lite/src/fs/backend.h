@@ -1,5 +1,4 @@
-#ifndef NANOS_LITE_FS_BACKEND_H
-#define NANOS_LITE_FS_BACKEND_H
+#pragma once
 
 #include <common.h>
 
@@ -195,5 +194,3 @@ typedef struct
 } FsBackend;
 
 extern const FsBackend regular_fs_backend;
-
-#endif

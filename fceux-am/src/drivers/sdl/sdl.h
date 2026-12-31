@@ -1,5 +1,4 @@
-#ifndef __FCEU_SDL_H
-#define __FCEU_SDL_H
+#pragma once
 
 #include "main.h"
 #include "dface.h"
@@ -22,5 +21,3 @@ int LoadGame(const char *path);
 int CloseGame(void);
 void FCEUD_Update(uint8 *XBuf, int32 *Buffer, int Count);
 uint64 FCEUD_GetTime();
-
-#endif

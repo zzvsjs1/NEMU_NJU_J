@@ -1,5 +1,4 @@
-#ifndef KLIB_MACROS_H__
-#define KLIB_MACROS_H__
+#pragma once
 
 #define ROUNDUP(a, sz) ((((uintptr_t)a) + (sz) - 1) & ~((sz) - 1))
 #define ROUNDDOWN(a, sz) ((((uintptr_t)a)) & ~((sz) - 1))
@@ -54,5 +53,3 @@
     })
 
 #define panic(s) panic_on(1, s)
-
-#endif

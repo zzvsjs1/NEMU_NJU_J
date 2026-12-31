@@ -1,5 +1,4 @@
-#ifndef __CPU_EXEC_H__
-#define __CPU_EXEC_H__
+#pragma once
 
 #include <cpu/decode.h>
 
@@ -9,5 +8,3 @@
  * memory, and s->dnpc according to that ISA's semantics.
  */
 #define def_EHelper(name) static inline void concat(exec_, name)(Decode * s)
-
-#endif

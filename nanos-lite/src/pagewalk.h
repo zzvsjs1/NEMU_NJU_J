@@ -1,5 +1,4 @@
-#ifndef NANOS_PAGEWALK_H__
-#define NANOS_PAGEWALK_H__
+#pragma once
 
 #include <stdint.h>
 
@@ -41,5 +40,3 @@ void nanos_pagewalk_release_range(void *root, uintptr_t start, uintptr_t end, vo
  * handles shared data-page references; clearing a PTE alone does not own them.
  */
 void nanos_pagewalk_destroy(void *root, uintptr_t start, uintptr_t end, void (*release)(void *));
-
-#endif

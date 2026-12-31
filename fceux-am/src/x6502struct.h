@@ -1,5 +1,4 @@
-#ifndef _X6502STRUCTH
-#define _X6502STRUCTH
+#pragma once
 
 typedef struct __X6502
 {
@@ -17,5 +16,3 @@ typedef struct __X6502
 
     int preexec; /* Pre-exec'ing for debug breakpoints. */
 } X6502;
-
-#endif

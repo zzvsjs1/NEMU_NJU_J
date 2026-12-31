@@ -1,5 +1,4 @@
-#ifndef NANOS_LOADER_CHECKS_H__
-#define NANOS_LOADER_CHECKS_H__
+#pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -88,5 +87,3 @@ static inline bool nanos_loader_stack_layout_fits(uintptr_t stack_base, uintptr_
 
     return true;
 }
-
-#endif

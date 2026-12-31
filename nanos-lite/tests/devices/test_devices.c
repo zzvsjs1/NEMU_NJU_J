@@ -6,10 +6,6 @@
 
 /* Use the real device callbacks and AM register layouts with a deterministic
  * clock, display and input source. No host SDL device is needed. */
-#define __COMMON_H__
-#define __MEMORY_H__
-#define __DEBUG_H__
-#define __PROC_H__
 #define __PLATFORM_NEMU
 #define __ARCH_RISCV32_NEMU
 #define ARCH_H "stdint.h"

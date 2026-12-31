@@ -18,7 +18,7 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
-#ifndef _X6502H
+#pragma once
 
 #include "x6502struct.h"
 
@@ -87,6 +87,3 @@ void X6502_DMW(uint32 A, uint8 V);
 
 void X6502_IRQBegin(int w);
 void X6502_IRQEnd(int w);
-
-#define _X6502H
-#endif

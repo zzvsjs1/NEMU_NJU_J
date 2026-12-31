@@ -1,5 +1,4 @@
-#ifndef NAVY_THREAD_TEST_H
-#define NAVY_THREAD_TEST_H
+#pragma once
 
 #include <errno.h>
 #include <pthread.h>
@@ -30,5 +29,3 @@ void test_cancellation(void);
 void test_fork(const char *program);
 void test_libc(void);
 void test_handoff(void);
-
-#endif

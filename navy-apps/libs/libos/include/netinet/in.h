@@ -1,5 +1,4 @@
-#ifndef NAVY_NETINET_IN_H
-#define NAVY_NETINET_IN_H
+#pragma once
 
 #if !defined(__NAVY__) || defined(__ISA_NATIVE__)
 #include_next <netinet/in.h>
@@ -49,6 +48,4 @@ extern "C"
 #ifdef __cplusplus
 }
 #endif
-#endif
-
 #endif

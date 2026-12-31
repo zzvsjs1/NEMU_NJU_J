@@ -22,8 +22,7 @@ THE SOFTWARE.
 
 //don't use emufile for files bigger than 2GB! you have been warned! some day this will be fixed.
 
-#ifndef EMUFILE_H
-#define EMUFILE_H
+#pragma once
 
 #include <stdarg.h>
 #include "types.h"
@@ -263,7 +262,5 @@ class EMUFILE_FILE : public EMUFILE
         ::fflush(fp);
     }
 };
-
-#endif
 
 #endif

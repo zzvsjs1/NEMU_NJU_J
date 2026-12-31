@@ -1,5 +1,4 @@
-#ifndef CART_H
-#define CART_H
+#pragma once
 
 typedef struct
 {
@@ -103,5 +102,3 @@ void FCEU_GeniePower(void);
 bool FCEU_OpenGenie(void);
 void FCEU_CloseGenie(void);
 void FCEU_KillGenie(void);
-
-#endif

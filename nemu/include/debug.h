@@ -13,8 +13,7 @@
  * See the Mulan PSL v2 for more details.
  ***************************************************************************************/
 
-#ifndef __DEBUG_H__
-#define __DEBUG_H__
+#pragma once
 
 #include <common.h>
 #include <stdio.h>
@@ -42,5 +41,3 @@
 #define panic(format, ...) Assert(0, format, ##__VA_ARGS__)
 
 #define TODO() panic("please implement me")
-
-#endif

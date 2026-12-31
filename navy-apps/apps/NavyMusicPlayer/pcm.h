@@ -1,5 +1,4 @@
-#ifndef NAVY_MUSIC_PLAYER_PCM_H
-#define NAVY_MUSIC_PLAYER_PCM_H
+#pragma once
 
 #include "browser.h"
 #include <stdint.h>
@@ -57,6 +56,4 @@ extern "C"
 
 #ifdef __cplusplus
 }
-#endif
-
 #endif

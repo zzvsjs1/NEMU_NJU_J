@@ -1,5 +1,4 @@
-#ifndef SHA256_H
-#define SHA256_H
+#pragma once
 
 class SHA256
 {
@@ -47,4 +46,3 @@ void sha256(char *output, const char *input);
     { \
         *(x) = ((uint32) * ((str) + 3)) | ((uint32) * ((str) + 2) << 8) | ((uint32) * ((str) + 1) << 16) | ((uint32) * ((str) + 0) << 24); \
     }
-#endif

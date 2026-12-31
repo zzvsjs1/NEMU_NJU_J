@@ -19,8 +19,7 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
-#ifndef _INES_H_
-#define _INES_H_
+#pragma once
 
 #include "types.h"
 
@@ -270,4 +269,3 @@ typedef struct
     int32 number;
     void (*init)(CartInfo *);
 } BMAPPINGLocal;
-#endif

@@ -1,5 +1,4 @@
-#ifndef __MEMORY_H__
-#define __MEMORY_H__
+#pragma once
 
 #include <common.h>
 
@@ -78,5 +77,3 @@ void mm_destroy_image(PCB *process);
 void mm_retire(PCB *process);
 void mm_reap_retired(Context *context);
 void mm_flush_translations(void);
-
-#endif

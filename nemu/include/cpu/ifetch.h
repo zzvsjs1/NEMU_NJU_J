@@ -1,4 +1,4 @@
-#ifndef __CPU_IFETCH_H__
+#pragma once
 
 #include <memory/vaddr.h>
 
@@ -23,5 +23,3 @@ static inline uint32_t inst_fetch(vaddr_t *pc, int len)
 {
     return instr_fetch(pc, len);
 }
-
-#endif

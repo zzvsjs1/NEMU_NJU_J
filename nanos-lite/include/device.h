@@ -1,5 +1,4 @@
-#ifndef NANOS_DEVICE_H
-#define NANOS_DEVICE_H
+#pragma once
 
 #include <stdbool.h>
 
@@ -20,5 +19,3 @@ void device_release_group(int group, int display);
 /* One acquire/release pair per open description. dup and fork share it. */
 int audio_acquire(int flags);
 void audio_release(void);
-
-#endif

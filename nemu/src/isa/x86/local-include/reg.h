@@ -13,8 +13,7 @@
  * See the Mulan PSL v2 for more details.
  ***************************************************************************************/
 
-#ifndef __X86_REG_H__
-#define __X86_REG_H__
+#pragma once
 
 #include <isa.h>
 
@@ -59,5 +58,3 @@ static inline const char *sreg_name(int index)
     IFDEF(CONFIG_RT_CHECK, assert(index >= 0 && index < ARRLEN(name)));
     return name[index];
 }
-
-#endif

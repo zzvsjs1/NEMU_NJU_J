@@ -1,5 +1,4 @@
-#ifndef NAVY_SC55_H
-#define NAVY_SC55_H
+#pragma once
 
 #ifdef __cplusplus
 extern "C"
@@ -19,5 +18,4 @@ extern "C"
 
 #ifdef __cplusplus
 }
-#endif
 #endif

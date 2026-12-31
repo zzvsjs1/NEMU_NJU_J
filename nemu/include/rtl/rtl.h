@@ -1,5 +1,4 @@
-#ifndef __RTL_RTL_H__
-#define __RTL_RTL_H__
+#pragma once
 
 #include <cpu/decode.h>
 
@@ -59,5 +58,3 @@ def_rtl(hostcall, uint32_t id, rtlreg_t *dest, const rtlreg_t *src1, const rtlre
 
 #include <rtl-basic.h>
 #include <rtl/pseudo.h>
-
-#endif

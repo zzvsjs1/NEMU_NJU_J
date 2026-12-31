@@ -1,5 +1,4 @@
-#ifndef __ISA_H__
-#define __ISA_H__
+#pragma once
 
 #if defined(CONFIG_ISA_mips32)
 #define ISA_QEMU_BIN "qemu-system-mipsel"
@@ -43,5 +42,3 @@ union isa_gdb_regs
         uint32_t array[77];
     };
 };
-
-#endif

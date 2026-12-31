@@ -1,5 +1,4 @@
-#ifndef __NWM_H__
-#define __NWM_H__
+#pragma once
 
 #include <stdint.h>
 #include <stdio.h>
@@ -141,5 +140,3 @@ class WindowManager
 };
 
 #include <winimpl.h>
-
-#endif

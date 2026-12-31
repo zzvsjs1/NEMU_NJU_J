@@ -1,5 +1,4 @@
-#ifndef __TRAP_H__
-#define __TRAP_H__
+#pragma once
 
 #include <am.h>
 #include <klib.h>
@@ -10,5 +9,3 @@ __attribute__((noinline)) void check(bool cond)
     if (!cond)
         halt(1);
 }
-
-#endif

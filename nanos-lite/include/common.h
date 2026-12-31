@@ -1,5 +1,4 @@
-#ifndef __COMMON_H__
-#define __COMMON_H__
+#pragma once
 
 /* Every user programme enters an AM context in its own address space. */
 #define HAS_CTE
@@ -42,5 +41,3 @@ struct timespec
 
 #define CLOCK_REALTIME ((clockid_t)1)
 #define CLOCK_MONOTONIC ((clockid_t)4)
-
-#endif

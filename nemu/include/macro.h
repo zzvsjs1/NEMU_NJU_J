@@ -13,8 +13,7 @@
  * See the Mulan PSL v2 for more details.
  ***************************************************************************************/
 
-#ifndef __MACRO_H__
-#define __MACRO_H__
+#pragma once
 
 #include <string.h>
 
@@ -117,5 +116,3 @@
         reg##_T __io_param = (reg##_T){__VA_ARGS__}; \
         ioe_write(reg, &__io_param); \
     })
-
-#endif

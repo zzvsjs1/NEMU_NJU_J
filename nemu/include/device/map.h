@@ -1,5 +1,4 @@
-#ifndef __DEVICE_MAP_H__
-#define __DEVICE_MAP_H__
+#pragma once
 
 #include <cpu/difftest.h>
 
@@ -153,5 +152,3 @@ void mmio_freeze_direct_routes(void);
 
 word_t map_read(paddr_t addr, int len, IOMap *map);
 void map_write(paddr_t addr, int len, word_t data, IOMap *map);
-
-#endif

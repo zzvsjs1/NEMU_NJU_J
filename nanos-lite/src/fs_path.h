@@ -1,5 +1,4 @@
-#ifndef NANOS_LITE_FS_PATH_H
-#define NANOS_LITE_FS_PATH_H
+#pragma once
 
 #include <stddef.h>
 
@@ -27,5 +26,3 @@ enum
  *   NULL.  Syscall handlers translate that into a normal open/stat failure.
  */
 const char *fs_normalise_path(const char *pathname, char *buf, size_t buf_size);
-
-#endif

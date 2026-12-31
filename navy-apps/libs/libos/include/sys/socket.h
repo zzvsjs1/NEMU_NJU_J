@@ -1,5 +1,4 @@
-#ifndef NAVY_SYS_SOCKET_H
-#define NAVY_SYS_SOCKET_H
+#pragma once
 
 #if !defined(__NAVY__) || defined(__ISA_NATIVE__)
 #include_next <sys/socket.h>
@@ -41,6 +40,4 @@ extern "C"
 #ifdef __cplusplus
 }
 #endif
-#endif
-
 #endif
