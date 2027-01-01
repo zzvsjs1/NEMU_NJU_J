@@ -6,7 +6,7 @@ threads on a single emulated CPU. Every runnable application can make progress
 while another has focus.
 
 - [Scheduling and threads](THREADS.md) covers the 4∶1 policy, pthread and
-  RV64 C++ support, timers, test coverage and how to measure performance.
+  C++ support on all three RISC-V targets, timers, testing and performance.
 - [Processes and IPC](IPC.md) covers process creation, pipes, shared memory
   and descriptor inheritance.
 - [Navy images](../navy-apps/README.md#file-system-image) describes the files

@@ -25,6 +25,8 @@
 int cleanup_order;
 void unwind_across_functions();
 void unwind_through_c_library();
+void check_cxx23();
+void check_termination();
 
 static int owned_objects;
 static int exit_callbacks;
@@ -311,6 +313,8 @@ int main()
     check_containers();
     check_exceptions();
     check_services();
+    check_cxx23();
+    check_termination();
 
     for (int i = 0; i < 96; ++i)
     {

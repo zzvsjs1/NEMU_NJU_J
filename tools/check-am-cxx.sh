@@ -26,8 +26,9 @@ for isa in "$@"; do
     printf 'Building NEMU for %s\n' "$isa"
     make -s -C "$NEMU_HOME" "$preset" > "$log" 2>&1
     make -s -C "$NEMU_HOME" -j"${JOBS:-4}" SC55_PREPARED=0 SCEMU_PREPARED=0 app >> "$log" 2>&1
+    make -s -C "$guest" ARCH="$isa-nemu" check-headers >> "$log" 2>&1
 
-    for mode in return exit halt recursive oom uncaught; do
+    for mode in return exit quick immediate exit-throw quick-throw destructor-throw halt recursive oom uncaught; do
         log="$test_dir/$isa-$mode.log"
         make -s -C "$guest" -j"${JOBS:-4}" ARCH="$isa-nemu" insert-arg mainargs="$mode" > "$log" 2>&1
         if [[ $mode == return ]]; then
@@ -38,7 +39,7 @@ for isa in "$@"; do
             for symbol in .eh_frame .gcc_except_table __register_frame_info __dynamic_cast _Unwind_RaiseException; do
                 grep -qF "$symbol" "$metadata"
             done
-            if grep -E ' TLS | (pthread_|__atomic_[[:alnum:]_]+_8$)' "$metadata" >&2; then
+            if grep -E ' TLS | (pthread_|__atomic_[[:alnum:]_]+_(8|16)$)' "$metadata" >&2; then
                 printf 'Unexpected hosted or wide atomic dependency in %s\n' "$elf" >&2
                 exit 1
             fi
@@ -50,6 +51,9 @@ for isa in "$@"; do
         # The normal exit marker is printed only by the last fini_array callback.
         case "$mode" in
             return|exit) marker='AM C++23 PASS' ;;
+            quick) marker='AM quick exit PASS' ;;
+            immediate) marker='AM immediate exit' ;;
+            exit-throw|quick-throw|destructor-throw) marker='AM exit terminate PASS' ;;
             halt) marker='AM immediate halt' ;;
             recursive) marker='AM Panic: recursive local static initialisation' ;;
             oom) marker='AM bad_alloc PASS' ;;
@@ -62,10 +66,14 @@ for isa in "$@"; do
         else
             [[ $status == 0 ]]
             grep -qF 'HIT GOOD TRAP' "$log"
-            if [[ $mode != halt ]]; then
+            if [[ $mode == return || $mode == exit || $mode == oom ]]; then
+                grep -qF 'AM C++23 features PASS' "$log"
                 grep -qF 'AM RTTI PASS' "$log"
                 grep -qF 'AM exceptions PASS' "$log"
                 grep -qF 'AM C++23 PASS' "$log"
+            elif grep -qF 'AM C++23 PASS' "$log"; then
+                printf 'Unexpected normal finalisation during %s\n' "$mode" >&2
+                exit 1
             fi
         fi
 

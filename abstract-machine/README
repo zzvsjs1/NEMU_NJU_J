@@ -23,11 +23,22 @@ frame registration before guest initialisers and deregistration after the
 last finaliser. The runtime uses the compiler's freestanding C++ headers
 and klib, with no hosted standard library, threads or TLS.
 
-AM runs global constructors before main. Returning from main or calling
-exit() runs registered destructors in reverse order, then the finalisation
-array. halt() stops immediately, including on a panic. The single-threaded
-runtime guards local static initialisation and has 256 destructor slots
-independent of the heap. Exhausting these slots triggers a panic.
+AM runs global constructors before main and guards local static initialisation.
+The single-threaded C++ runtime keeps both exit registries outside the heap.
+
+* Returning from main or calling std::exit runs std::atexit callbacks and
+  C++ destructors in reverse registration order, then the finalisation array.
+  They share 256 slots. A full table makes std::atexit return a non-zero
+  value. A failed compiler-generated destructor registration triggers a panic.
+* std::quick_exit runs only its own std::at_quick_exit callbacks in reverse
+  order, then calls std::_Exit. The separate table holds 32 registrations.
+* std::_Exit and halt stop immediately. An exception escaping a registered
+  normal or quick exit callback invokes std::terminate.
+
+AM and Navy currently omit libatomic to keep the per-ABI build and runtime
+simple. Integer atomic tests cover 8, 16 and 32 bits on all three targets,
+plus 64 bits on RV64. RV32 and RV32E have no 64-bit atomic fallback.
+No target provides 16-byte atomic loads or generic libatomic helpers.
 
 Scalar, array and over-aligned new/delete use the klib heap. After any
 new_handler retries, ordinary allocation failure throws std::bad_alloc
@@ -37,7 +48,10 @@ index can use malloc too. A kernel that manages its own heap must provide
 compatible malloc/free before using these features.
 
 Run `bash tools/check-am-cxx.sh` from the repository root to test all three
-targets, or pass an ISA such as riscv32e to test one.
+targets, or pass an ISA such as riscv32e to test one. The runner checks the
+26 C++23 freestanding headers individually, exercises selected language,
+library and atomic operations and boots each termination scenario separately.
+These focused checks do not establish full freestanding conformance.
 
 CONTACTS
 

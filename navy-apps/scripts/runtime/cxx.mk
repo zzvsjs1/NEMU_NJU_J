@@ -12,6 +12,9 @@ NAVY_CXX_HEADERS := $(NAVY_SYSROOT)/include/c++/$(NAVY_VERSION)
 CXXFLAGS := -nostdinc++ -frtti -fexceptions \
             -isystem $(NAVY_CXX_HEADERS) -isystem $(NAVY_CXX_HEADERS)/$(NAVY_TARGET) \
             -isystem $(NAVY_CXX_HEADERS)/backward $(CXXFLAGS)
+# Newlib supplies both C11 functions. The bare-metal libstdc++ configure
+# checks cannot link a guest executable to expose them in <cstdlib>.
+CXXFLAGS += -D_GLIBCXX_HAVE_AT_QUICK_EXIT=1 -D_GLIBCXX_HAVE_QUICK_EXIT=1
 
 # The CRT reference is weak. Explicit extraction makes the unwinder registry
 # available before even priority constructors. Drain C++ TLS before callbacks.

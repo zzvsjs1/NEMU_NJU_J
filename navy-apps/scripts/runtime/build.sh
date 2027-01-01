@@ -141,6 +141,22 @@ mkdir -p "$build_root/newlib"
 # owns this interface, and libstdc++ must see it during configuration as well as
 # when compiling applications.
 cp -R "$libos/sysroot/include/." "$sysroot/include/"
+if [[ $mode == cxx-pthread ]]; then
+    # <cstdlib> imports these C declarations with using. Newlib 4.6 omits
+    # noexcept, which changes the C++ function pointer types. Adjust only
+    # the installed copy and retain the original declarations for C.
+    sed -i '
+        /^int[[:space:]]*at_quick_exit(/i\
+#if defined(__cplusplus) && __cplusplus >= 201103L\
+int at_quick_exit(void (*)(void)) noexcept;\
+[[noreturn]] void quick_exit(int) noexcept;\
+#else
+        /^[[:space:]]*quick_exit(int);/a\
+#endif
+    ' "$sysroot/include/stdlib.h"
+    grep -q 'quick_exit(int) noexcept;' "$sysroot/include/stdlib.h" ||
+        fail "missing Newlib quick exit declarations"
+fi
 # Retain Navy's existing System V terminal and login record layouts.
 cp "$newlib_source/newlib/libc/sys/sysvi386/sys/"{termios,utmp}.h "$sysroot/include/sys/"
 write_drivers yes

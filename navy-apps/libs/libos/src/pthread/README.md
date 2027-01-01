@@ -23,8 +23,11 @@ to its process. A joinable thread retains its result and one kernel slot
 until a successful join or detach. The result must outlive the worker's
 stack and TLS.
 
-Returning from a worker is equivalent to calling `pthread_exit`. When the
-initial thread calls `pthread_exit`, workers can keep running. The last
+After a worker returns, the runtime calls `pthread_exit` with its result.
+Returning normally lets C++ destroy automatic objects first. An explicit
+`pthread_exit` or deferred cancellation runs cleanup handlers, C++ TLS
+destructors and key destructors without unwinding C++ stack objects.
+When the initial thread calls `pthread_exit`, workers can keep running. The last
 live thread on this path calls `exit(0)`. Returning from `main` or calling
 `exit` ends the whole process without waiting for sibling threads to run
 their cleanup handlers and destructors.

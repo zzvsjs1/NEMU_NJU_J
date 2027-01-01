@@ -10,9 +10,9 @@ cd "$repo_root"
 workload=${GUEST_TOOLCHAIN_WORKLOAD:-toolchain-test}
 
 case "$workload" in
-    toolchain-test) marker='TOOLCHAIN_TEST: PASS' ;;
-    cpp-runtime-test) marker='CPP_RUNTIME_TEST: PASS' ;;
-    cpp-thread-test) marker='CPP-THREAD-TEST PASS' ;;
+    toolchain-test) markers=('TOOLCHAIN_TEST: PASS') ;;
+    cpp-runtime-test) markers=('CPP_CXX23: PASS' 'CPP_TERMINATION: PASS' 'CPP_RUNTIME_TEST: PASS') ;;
+    cpp-thread-test) markers=('CPP-THREAD-TEST PASS') ;;
     *) printf 'Unsupported workload: %s\n' "$workload" >&2; exit 2 ;;
 esac
 
@@ -66,16 +66,19 @@ for guest_isa in "$@"; do
     trap - ERR
     if ! timeout "${TOOLCHAIN_TEST_TIMEOUT:-180}s" "$NEMU_HOME/build/$emulator_isa-nemu-interpreter" -b \
         "$test_dir/nanos-lite/build/nanos-lite-$guest_isa-nemu.bin" > "$run_log" 2>&1; then
-        tail -n 45 "$run_log" >&2
+        tail -n 100 "$run_log" >&2
         exit 1
     fi
 
     # Require both the program's assertions and the kernel's successful exit.
     # A printed marker alone must not hide a later guest crash or bad trap.
-    if ! rg -qF "$marker" "$run_log" || ! rg -qF 'HIT GOOD TRAP' "$run_log"; then
-        tail -n 45 "$run_log" >&2
-        exit 1
-    fi
+    for marker in "${markers[@]}" 'HIT GOOD TRAP'; do
+        if ! rg -qF "$marker" "$run_log"; then
+            printf 'Missing %s on %s\n' "$marker" "$guest_isa" >&2
+            tail -n 100 "$run_log" >&2
+            exit 1
+        fi
+    done
 
     if [[ $guest_isa == riscv32 && $workload == toolchain-test ]]; then
         bash tools/check-libc-soft-math.sh "$NAVY_HOME/tests/$workload/build/$workload-riscv32"

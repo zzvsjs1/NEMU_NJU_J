@@ -18,7 +18,9 @@ MARKERS = {
         "THREAD-TEST PASS",
     ],
     "cpp-thread-test": [
+        "CPP-THREAD-TEST pthread exit cancellation cleanup TLS keys PASS",
         "CPP-THREAD-TEST atomics TLS exceptions guards PASS",
+        "CPP-THREAD-TEST stop barrier atomic wait future PASS",
         "CPP-THREAD-TEST timed waits mutex lifetime once PASS",
         "CPP-THREAD-TEST PASS",
     ],

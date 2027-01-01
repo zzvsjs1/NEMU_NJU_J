@@ -104,6 +104,8 @@ export AM_CXX_RUNTIME
 ifeq ($(AM_CXX_RUNTIME),1)
 CFLAGS   += -funwind-tables -mno-relax
 CXXFLAGS += -frtti -fexceptions
+# The installed freestanding <cstdlib> cannot detect klib's exit functions.
+CXXFLAGS += -D_GLIBCXX_HAVE_AT_QUICK_EXIT=1 -D_GLIBCXX_HAVE_QUICK_EXIT=1
 endif
 else
 CXXFLAGS += -fno-rtti -fno-exceptions

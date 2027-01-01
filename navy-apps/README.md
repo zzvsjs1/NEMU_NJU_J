@@ -33,8 +33,8 @@ The build fetches Newlib 4.6.0 and the GNU sources for libgcc automatically.
 Nanos programs on RV32, RV32E+A and RV64 use the
 [pthread runtime](libs/libos/src/pthread/README.md) by default. A program
 starts with one thread. Existing `NAVY_RUNTIME=legacy` and `pthread` builds
-use the same C libraries. On RV64, `cxx` and `cxx-pthread` select the same
-[C++ sysroot](runtime/cxx/README.md). All use the
+use the same C libraries. On each target, `cxx` and `cxx-pthread` select the
+same [C++ sysroot](runtime/cxx/README.md). All use the
 [Nanos-lite scheduler](../nanos-lite/THREADS.md). The x86 and MIPS32 guest
 ports are future work.
 
@@ -72,7 +72,7 @@ The [device guide](../guide/devices.md) covers event records, pixel offsets and 
 | `/dev/sc55` | MIDI synthesis on NEMU with the optional backend and ROMs |
 
 For application development, see the [system calls](libs/libos/src/syscall.c)
-and the [RV64 C++ runtime](runtime/cxx/README.md).
+and the [RISC-V C++ runtime](runtime/cxx/README.md).
 [libscore](libs/libscore) reads MUS and MIDI for Doom and NavyMusicPlayer.
 [libFLAC](libs/libflac/Makefile) downloads the Xiph 1.5.0 decoder on first use.
 
@@ -110,8 +110,12 @@ RV32 和 RV64 都使用 [`riscv64-unknown-elf-` 工具链](tests/toolchain-test/
 
 RV32、RV32E+A 和 RV64 的 Nanos 程序默认使用[线程运行库](libs/libos/src/pthread/README.md)。
 程序启动时只有主线程。`NAVY_RUNTIME=legacy` 和 `pthread` 共用一套 C 库，
-RV64 的 `cxx` 和 `cxx-pthread` 共用一套 [C++ 运行库](runtime/cxx/README.md)。
+每个架构下的 `cxx` 和 `cxx-pthread` 共用一套 [C++ 运行库](runtime/cxx/README.md)。
 这些配置共用 [Nanos-lite 调度器](../nanos-lite/THREADS.md)。x86 和 MIPS32 客户机支持留待后续实现。
+
+为简化交叉编译和各 ABI 的维护，AM 和 Navy 暂不引入 `libatomic`。
+RV32 和 RV32E 不提供 64 位原子操作，三个目标均不提供 16 字节原子操作所需的运行库辅助函数。
+可运行 `bash tools/check-navy-cxx.sh all` 验证三个架构的 C++ 运行库和并发功能。
 
 在 Nanos 上，应用可以在 `SDL_Init()` 之前调用 `SDL_CreateMutex()`。
 每个对象内含一把[独立的递归锁](libs/libos/src/pthread/README.md#why-onscripter-creates-over-1280-mutexes)，
@@ -143,6 +147,6 @@ Nanos-lite 根据 `NANOS_INIT` 选择要安装和启动的程序。例如，指�
 | `/dev/audio` | 播放 16 位有符号 PCM 音频 |
 | `/dev/sc55` | 在 NEMU 上合成 MIDI，需要可选后端和 ROM |
 
-开发应用时可查阅[系统调用](libs/libos/src/syscall.c)和 [RV64 C++ 运行库](runtime/cxx/README.md)。
+开发应用时可查阅[系统调用](libs/libos/src/syscall.c)和 [RISC-V C++ 运行库](runtime/cxx/README.md)。
 [libscore](libs/libscore) 为 Doom 和 NavyMusicPlayer 解析 MUS 和 MIDI。
 [libFLAC](libs/libflac/Makefile) 在首次构建时下载 Xiph 1.5.0 解码器。

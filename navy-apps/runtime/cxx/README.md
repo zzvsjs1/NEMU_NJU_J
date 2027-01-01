@@ -24,12 +24,12 @@ also builds the runtime if needed.
 source scripts/setup-env.sh
 bash tools/build-navy-cxx-runtime.sh riscv32
 bash tools/build-navy-cxx-runtime.sh riscv32e
-bash tools/check-navy-cxx.sh riscv32
-bash tools/check-navy-cxx.sh riscv32e
+bash tools/check-navy-cxx.sh all
 ```
 
 Both commands accept one ISA, default to `riscv64` and accept a leading
-`--pthread` for older callers. The builder leaves the previous `build/sysroot/` intact.
+`--pthread` for older callers. The checker also accepts `all` to run the three
+ABIs in sequence. The builder leaves the previous `build/sysroot/` intact.
 
 The full check validates the library archives and boots both `cpp-runtime-test`
 and `cpp-thread-test` in Nanos-lite. Each run uses a private writable disk
@@ -102,11 +102,14 @@ The application build prepares its sysroot automatically. Set
 `NAVY_CXX_BUILD_DIR` to change the build location. To use a prepared sysroot
 read-only, set `NAVY_CXX_SYSROOT` to its `riscv64-unknown-elf` directory.
 The manifest must match the compiler, ISA, runtime profile and Newlib pin.
+Rebuild prebuilt sysroots made before quick exit support. The builder
+adds the C++ `noexcept` specifications to the installed Newlib declarations
+without changing the upstream source tree.
 
 ## Runtime ownership
 
 Navy retains process entry, argument/environment setup and its Nanos syscall
-convention. Newlib owns allocation, C streams and exit registration.
+convention. Newlib owns allocation, C streams and normal exit registration.
 The GCC C++ libraries own allocation, guards, RTTI and exception machinery.
 libgcc supplies arithmetic helpers and stack unwinding. The Navy OS and
 filesystem adapter archives are resolved before Newlib's optional fallbacks.
@@ -116,6 +119,13 @@ even priority global constructors. Navy registers Newlib's finalisation arrays
 and enters its normal `exit` path after `main`. Both Newlib exit-registration
 and exit-traversal objects enable dynamic callback blocks to avoid the default
 32-callback limit without disabling Newlib's allocator.
+
+In the C++ profile, the [quick exit adapter](src/quick_exit.cpp) shares one
+process-wide `at_quick_exit` registry between C and C++ callers. It pops
+handlers in reverse order, including handlers registered during shutdown.
+An exception escaping a handler invokes `std::terminate`. `std::quick_exit`
+ends with `std::_Exit`. Neither path runs normal exit handlers, destroys
+automatic, static or thread-local objects, or flushes C streams.
 
 All runtime C and C++ frames are built with unwind metadata. Keep that metadata
 when adding libraries, particularly C callbacks that may propagate C++
@@ -160,6 +170,11 @@ The program in `navy-apps/tests/cpp-runtime-test` covers the following cases.
 - File streams, directory creation/iteration, rename and removal, and ordinary
   error reporting for an unsupported permission operation.
 - Priority-constructor exceptions, 96 exit callbacks and global destruction.
+- C++23 `if consteval`, explicit object parameters, multidimensional
+  subscripts, `byteswap`, `expected::transform`, `move_only_function`, `mdspan`,
+  `flat_map`, `generator`, `views::zip`, `ranges::to`, `ospanstream` and `println`.
+- Quick and immediate exit in child processes, including callback order,
+  registration during shutdown, throwing callbacks and exit status.
 
 The threaded program in `navy-apps/tests/cpp-thread-test` additionally
 checks concurrent exceptions, shared static initialisation, 32-bit atomic
@@ -167,6 +182,29 @@ operations, packed byte and halfword updates, resource ownership across threads,
 timed waits, 768 simultaneously held locks, 1,200 pairs of short-lived locks,
 contended `call_once` retry, thread-exit notifications and TLS destruction
 when returning from main, calling `std::exit` and calling `pthread_exit`.
+It checks cleanup handlers, TLS and key destructors on deferred cancellation.
+It also exercises cooperative `jthread` shutdown with a stop token and
+callback, a latch, a binary semaphore, a reusable barrier, atomic wait and
+notification, `async` and `future::get`.
+
+### Atomic operations
+
+AM and Navy deliberately omit `libatomic` for now to avoid maintaining
+another cross-built runtime for each ABI. The supported integer widths in
+the regression tests are 8, 16 and 32 bits on all three targets and 64 bits
+on RV64. RV32 and RV32E have no 64-bit fallback such as `__atomic_fetch_add_8`.
+The current RV64 compiler emits `__atomic_load_16` for a 16-byte structure,
+and the 32-bit targets emit `__atomic_load`. These helpers are unavailable.
+Other sizes requiring generic helpers can also fail to link.
+
+The C++ profile tests libstdc++'s synchronised `atomic<shared_ptr<T>>` and
+`atomic<weak_ptr<T>>` specialisations separately. They can transfer ownership
+without a double-width atomic instruction.
+
+### Other limits
+
+These checks cover selected use cases. Full C++23 conformance is unverified.
+The build disables libstdc++ backtraces, so `std::stacktrace` is unavailable.
 
 Dynamic linking is unsupported. Threaded programs run on one emulated CPU.
 Explicit `pthread_exit` and deferred

@@ -11,18 +11,43 @@
 void *__dso_handle = &__dso_handle;
 #endif
 
-// One pending C++ destructor registration. The table stores pointers only.
+// Object destructors and atexit handlers share one registration order. A
+// null destroy pointer selects the plain function, without casting between
+// incompatible function pointers or using extra storage for each entry.
 typedef struct
 {
-    void (*destroy)(void *); // Callback supplied by the compiler or runtime.
-    void *object;            // Argument passed unchanged to the callback.
-    void *dso;               // Opaque module identity used for selective finalisation.
+    void (*destroy)(void *);
+    union
+    {
+        void *object;
+        void (*handler)(void);
+    };
+    void *dso;
 } Destructor;
 
 // Kernels can take ownership of the entire AM heap. Registration must work
 // before main and must never initialise the klib allocator behind their back.
 static Destructor destructors[256];
 static size_t count;
+
+#ifdef KLIB_CXX_RUNTIME
+// Neither a plain callback nor a throwing static destructor may escape
+// through the C finaliser and reach a catch block around exit().
+extern void klib_invoke_exit_handler(void (*handler)(void));
+extern void klib_invoke_destructor(void (*destroy)(void *), void *object);
+
+/** @brief Register a normal exit handler, reporting table exhaustion to the caller. */
+int atexit(void (*handler)(void))
+{
+    if (count == LENGTH(destructors))
+    {
+        return 1;
+    }
+
+    destructors[count++] = (Destructor){.handler = handler};
+    return 0;
+}
+#endif
 
 /**
  * @brief Register a destructor without allocating from the guest heap.
@@ -36,7 +61,7 @@ int __cxa_atexit(void (*destroy)(void *), void *object, void *dso)
     // GCC-generated constructors ignore the return value. Fail visibly rather
     // than silently losing a destructor when a guest outgrows the table.
     panic_on(count == LENGTH(destructors), "C++ destructor table full");
-    destructors[count++] = (Destructor){destroy, object, dso};
+    destructors[count++] = (Destructor){.destroy = destroy, .object = object, .dso = dso};
     return 0;
 }
 
@@ -68,7 +93,18 @@ void __cxa_finalize(void *dso)
         }
 
         --count;
+#ifdef KLIB_CXX_RUNTIME
+        if (entry.destroy)
+        {
+            klib_invoke_destructor(entry.destroy, entry.object);
+        }
+        else
+        {
+            klib_invoke_exit_handler(entry.handler);
+        }
+#else
         entry.destroy(entry.object);
+#endif
     }
 }
 

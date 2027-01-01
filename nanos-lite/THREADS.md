@@ -24,8 +24,8 @@ uses the host C library and pthread implementation.
 The C profile also builds C++ clients such as
 [net-api](../navy-apps/tests/net-api/socket.cpp) that only need language
 features and inline utilities from `<type_traits>` and `<utility>`. They
-keep Navy's C headers. Use the RV64 C++ profile for the complete library,
-including `<cstdlib>`, exceptions and `std::thread`.
+keep Navy's C headers. Use the C++ profile on any of the three targets for
+libstdc++, including `<cstdlib>`, exceptions and `std::thread`.
 
 A process starts with just its main thread. Creating a worker is optional.
 Before the first creation attempt, Newlib locks record ownership without
@@ -40,7 +40,7 @@ match the target ABI and leave the stack guard page free. Recursive
 library builds use `flock` from util-linux to serialise writers to the same
 archive. See the
 [pthread interface and limits](../navy-apps/libs/libos/src/pthread/README.md)
-and the [RV64 C++ sysroot instructions](../navy-apps/runtime/cxx/README.md).
+and the [C++ sysroot instructions](../navy-apps/runtime/cxx/README.md).
 
 Build a C program from the repository root with
 
@@ -245,6 +245,9 @@ future work.
 AM switches the thread pointer (`tp`), trap stack and guest page root.
 All three RISC-V targets use word LR/SC and AMOs from the A extension.
 RV64 also supports doubleword operations.
+Both AM and Navy currently omit `libatomic` to keep the runtime build simple.
+See the [supported atomic widths](../navy-apps/runtime/cxx/README.md#atomic-operations)
+before using wide atomics.
 
 The runtime uses local-exec TLS. The loader validates the
 `PT_TLS` template and initialises each thread before it becomes runnable.
@@ -337,8 +340,8 @@ No workload may fall back to software atomics on the test host.
 ```bash
 JOBS=2 bash tools/check-nemu-atomics.sh all
 JOBS=2 bash tools/check-nanos-threads.sh all
-JOBS=2 bash tools/build-navy-cxx-runtime.sh
-JOBS=2 bash tools/check-nanos-threads.sh --cxx riscv64
+JOBS=2 bash tools/check-navy-cxx.sh all
+JOBS=2 bash tools/check-nanos-threads.sh --cxx all
 JOBS=2 bash tools/check-nanos-threads.sh --cxx --after-2038 all
 ```
 

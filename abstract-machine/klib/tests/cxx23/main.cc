@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <exception>
 #include <new>
 #include <typeinfo>
@@ -11,13 +12,16 @@ extern "C" void __cxa_finalize(void *);
 extern "C" int __cxa_guard_acquire(uint64_t *);
 extern "C" void __cxa_guard_release(uint64_t *);
 extern "C" void __cxa_guard_abort(uint64_t *);
+void test_cxx23_features();
 
 namespace
 {
 // The counter must be usable before any dynamic initialiser runs. Phases
-// 0-3 cover startup, 4-5 cover first use in main, 6-9 cover object teardown
-// and 10-11 cover the finalisation array.
+// 0-3 cover startup, 4-5 cover first use in main, 6-10 cover object teardown
+// interleaved with atexit handlers and 11-12 cover the finalisation array.
 constinit int phase;
+unsigned registered;
+unsigned called;
 
 /** @brief Require the next lifecycle event to occur at its assigned phase. */
 void step(int expected)
@@ -50,9 +54,9 @@ struct Recorder
 };
 
 // Deliberately reverse the declaration order to test linker priority sorting.
-Recorder normal{3, 7};
-Recorder later __attribute__((init_priority(300))) {2, 8};
-Recorder early __attribute__((init_priority(200))) {1, 9};
+Recorder normal{3, 8};
+Recorder later __attribute__((init_priority(300))) {2, 9};
+Recorder early __attribute__((init_priority(200))) {1, 10};
 
 /** @brief Check that exceptions work between two priority-ordered global constructors. */
 __attribute__((constructor(250))) void test_early_unwind()
@@ -80,7 +84,7 @@ Recorder &local()
 /** @brief Report success only after object teardown and a final exception round trip. */
 __attribute__((destructor(101))) void finish()
 {
-    step(11);
+    step(12);
     // Even the last guest callback must still have registered unwind frames.
     try
     {
@@ -96,12 +100,15 @@ __attribute__((destructor(101))) void finish()
 /** @brief Check that registered C++ destructors run before this finalisation callback. */
 __attribute__((destructor(200))) void after_objects()
 {
-    step(10);
+    step(11);
 }
 
 /** @brief Verify one-time construction and both transitions out of an acquired guard. */
 void test_guards()
 {
+    // This handler belongs between the local static and the globals. The
+    // handlers registered after local() must all have run before its destructor.
+    assert(std::atexit([] { step(7); }) == 0);
     Recorder &first = local();
     assert(&local() == &first);
     step(5);
@@ -113,6 +120,79 @@ void test_guards()
     assert(__cxa_guard_acquire(&guard) == 1);
     __cxa_guard_release(&guard);
     assert(__cxa_guard_acquire(&guard) == 0);
+}
+
+/** @brief Exhaust the fixed registration table and check every accepted callback at shutdown. */
+void test_normal_exit()
+{
+    assert(std::at_quick_exit([] { panic("quick handler on normal exit"); }) == 0);
+    assert(std::atexit([] { assert(phase == 6 && called == registered); }) == 0);
+    while (std::atexit([] { ++called; }) == 0)
+    {
+        ++registered;
+    }
+
+    // Including the two distinct handlers registered around local().
+    assert(registered + 2 >= 32);
+}
+
+/** @brief Verify quick exit ignores the normal stack and runs its own callbacks in reverse. */
+[[noreturn]] void test_quick_exit()
+{
+    assert(std::atexit([] { panic("normal handler on quick exit"); }) == 0);
+    assert(std::at_quick_exit([] {
+        assert(phase == 4 && called == registered);
+        putstr("AM quick exit PASS\n");
+    }) == 0);
+    while (std::at_quick_exit([] { ++called; }) == 0)
+    {
+        ++registered;
+    }
+
+    assert(registered + 1 >= 32);
+    std::quick_exit(0);
+}
+
+/** @brief An escaping exception must call the installed terminate handler and stop the drain. */
+[[noreturn]] void test_throwing_handler(const char *mode)
+{
+    std::set_terminate([] {
+        putstr("AM exit terminate PASS\n");
+        std::_Exit(0);
+    });
+    auto fail = [] { panic("exit continued after an exception"); };
+    auto raise = [] { throw Retry{}; };
+    const bool quick = strcmp(mode, "quick-throw") == 0;
+    if (quick)
+    {
+        assert(std::at_quick_exit(fail) == 0 && std::at_quick_exit(raise) == 0);
+    }
+    else if (strcmp(mode, "destructor-throw") == 0)
+    {
+        struct Throwing
+        {
+            ~Throwing() noexcept(false) { throw Retry{}; }
+        };
+        static Throwing instance;
+    }
+    else
+    {
+        assert(std::atexit(fail) == 0 && std::atexit(raise) == 0);
+    }
+
+    // A direct call can be optimised as non-throwing. Keep a real catch
+    // site so an exception escaping the runtime would fail this test.
+    void (*volatile finish)(int) = quick ? std::quick_exit : std::exit;
+    try
+    {
+        finish(0);
+    }
+    catch (...)
+    {
+        panic("exception escaped termination");
+    }
+
+    panic("termination returned");
 }
 
 int attempts;
@@ -296,7 +376,7 @@ void test_allocations()
 
 /**
  * @brief Run one guest lifecycle scenario per launch.
- * @param args Select return, exit, oom, halt, recursive or uncaught.
+ * @param args Select a normal, quick, immediate or exceptional termination scenario.
  * @return Zero for normal return and the recovered out-of-memory case.
  *         The other modes terminate the guest directly or through the runtime.
  */
@@ -307,6 +387,24 @@ extern "C" int main(const char *args)
     {
         putstr("AM immediate halt\n");
         halt(0);
+    }
+
+    if (strcmp(args, "immediate") == 0)
+    {
+        auto fail = [] { panic("handler on immediate exit"); };
+        assert(std::atexit(fail) == 0 && std::at_quick_exit(fail) == 0);
+        putstr("AM immediate exit\n");
+        std::_Exit(0);
+    }
+
+    if (strcmp(args, "quick") == 0)
+    {
+        test_quick_exit();
+    }
+
+    if (strcmp(args, "exit-throw") == 0 || strcmp(args, "quick-throw") == 0 || strcmp(args, "destructor-throw") == 0)
+    {
+        test_throwing_handler(args);
     }
 
     if (strcmp(args, "recursive") == 0)
@@ -322,10 +420,12 @@ extern "C" int main(const char *args)
         throw Retry{};
     }
 
+    test_cxx23_features();
     test_guards();
     test_finalize();
     test_allocations();
     test_exceptions();
+    test_normal_exit();
 
     if (strcmp(args, "oom") == 0)
     {
@@ -335,7 +435,7 @@ extern "C" int main(const char *args)
 
     if (strcmp(args, "exit") == 0)
     {
-        exit(0);
+        std::exit(0);
     }
 
     assert(strcmp(args, "return") == 0);
