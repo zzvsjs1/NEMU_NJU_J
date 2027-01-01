@@ -32,6 +32,10 @@ make -C navy-apps/apps/NavyMusicPlayer ISA=native run
 
 ## 在 NEMU 上播放
 
+只播放 WAV 和 FLAC 时，可以直接跳到[启动播放器](#启动播放器)。
+
+### 配置 MIDI 音源（可选）
+
 **只有播放 MIDI 才需要准备音源。** 两种后端均可选，也可以同时安装。ROM 只保存在主机上。
 
 | 按键 | 音源 | 客户机设备 | 采样率 | MIDI 输入 |
@@ -79,9 +83,13 @@ make -C nemu
 首次离线安装 Sound Carcass 时，可将 `SCEMU_ARCHIVE_DIR` 指向存有指定版本源码包 `sound-carcass.tar.gz` 和 `sljit.tar.gz` 的目录。
 脚本会校验 SHA-256 摘要。设置此变量且已安装源码时，会沿用本地版本。
 
+### 启动播放器
+
 按[快速开始](../../../README.zh-CN.md#快速开始)配置 RV64，安装[交叉编译工具链](../../tests/toolchain-test/README.md)。
-将音乐放到 `navy-apps/fsimg/share/music/` 并[备份原有数据](../../README.md#文件系统镜像)后，
-用以下命令重建 FAT32 镜像并直接启动播放器。
+运行时需要能显示 SDL 窗口的图形环境，`python` 和 `python3` 都应指向 Python 3。部分应用依赖通过 SSH 拉取。
+
+**请先备份客户机数据。** `update` 会[替换磁盘镜像并重建部分目录](../../README.md#文件系统镜像)。
+将音乐放到 `navy-apps/fsimg/share/music/` 后，在同一个 Bash 终端中从仓库根目录运行以下命令，重建 FAT32 镜像并启动播放器。
 
 ```bash
 make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=NavyMusicPlayer FS_MODE=fat32 NEMUFLAGS=-b update run
@@ -89,6 +97,10 @@ make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=NavyMusicPlayer FS_MODE=fat3
 
 从单一 MIDI 设备的版本升级时，需要重新编译 Nanos-lite，并替换镜像中的播放器。
 沿用已有匹配的镜像时可去掉 `update`。如果只改了曲库，可[重新打包镜像](../../../guide/devices.zh-CN.md#磁盘)，保留已安装的应用。
+
+要保存这些[内核设置](../../../nanos-lite/README.md#kernel-configuration)，运行 `make -C nanos-lite menuconfig`。
+选择 **RV64**、**Single Navy application or test** 和 **FAT32**，将程序名设为 `NavyMusicPlayer`。
+用 `make -C nanos-lite showconfig` 查看保存的设置。
 
 ## 支持的文件
 

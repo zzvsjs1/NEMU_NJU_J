@@ -190,7 +190,7 @@ make -C nemu sdcard-image SDCARD_SRC="$HOME/nemu-card"
 ```
 
 Rebuild NEMU after changing menu settings. With the
-[RV64 player image](../README.md#start-navymusicplayer) installed, the usual launch
+[RV64 player image](../navy-apps/apps/NavyMusicPlayer/README.md#boot-the-player) installed, the usual launch
 command builds the emulator and starts the guest with the saved settings.
 
 ```bash

@@ -1,45 +1,49 @@
 # NEMU
 
-NEMU(NJU Emulator) is a simple but complete full-system emulator designed for teaching purpose.
-Currently it supports x86, mips32, riscv32 and riscv64.
-To build programs run above NEMU, refer to the [AM project](https://github.com/NJU-ProjectN/abstract-machine).
-See the [repository README](../README.md) for the current local RISC-V
-configurations, floating-point standards boundaries, and verification commands.
+NEMU executes guest programs and emulates the CPU, memory, interrupts and
+devices they use. The [repository overview](../README.md) describes how
+AbstractMachine, Nanos-lite and Navy run on the emulator.
 
-The main features of NEMU include
-* a small monitor with a simple debugger
-  * single step
-  * register/memory examination
-  * expression evaluation without the support of symbols
-  * watch point
-  * differential testing with reference design (e.g. QEMU)
-  * snapshot
-* CPU core with support of most common used instructions
-  * x86
-    * real mode is not supported
-    * x87 floating point instructions are not supported
-  * mips32
-    * CP1 floating point instructions are not supported
-  * riscv32
-    * RV32IM, RV32IMF, or RV32IMFD according to configuration
-    * scalar F/D Version 2.2 uses Berkeley SoftFloat; D is optional and
-      depends on F
-    * the JIT calls the shared SoftFloat executor for all seven configured F/D
-      major opcodes instead of using host floating-point arithmetic
-  * riscv64
-    * RV64IM or RV64IMFD according to configuration
-    * successful non-memory F/D helper calls can continue in the current JIT
-      block; floating-point loads and stores complete through architectural
-      memory helpers and then end the block for fault, MMIO, page-table, and
-      source-invalidation safety
-* memory
-* paging
-  * TLB is optional (but necessary for mips32)
-  * protection is not supported
-* interrupt and exception
-  * protection is not supported
-* 5 devices
-  * serial, timer, keyboard, VGA, audio
-  * most of them are simplified and unprogrammable
-* 2 types of I/O
-  * port-mapped I/O and memory-mapped I/O
+## Execution and debugging
+
+Use the interpreter for single-stepping, register and memory inspection,
+watchpoints and instruction tracing. The monitor also supports snapshots,
+expression evaluation without symbols and differential testing against a
+reference implementation such as QEMU.
+
+On x86-64 hosts the JIT translates blocks of RV32, RV64 or IA-32 instructions
+into native code. See [CPU execution and JIT settings](../guide/execution.md)
+for build presets, runtime options and instruction coverage.
+
+| Guest | Execution and architectural limits |
+| --- | --- |
+| RV32 | RV32IMA with Sv32 paging. Optional scalar F and D extensions. D requires F. |
+| RV32E | RV32EMA with 16 integer registers. The AM and Nanos-lite targets use the interpreter. |
+| RV64 | RV64IMA with Sv39 paging. The optional floating-point configuration enables F and D together. |
+| IA-32 | The interpreter handles instructions outside the [JIT subset](../guide/execution.md#ia-32-execution). Real mode and x87 are unsupported. |
+| MIPS32 | Address translation requires a TLB. CP1 floating-point instructions are unsupported. |
+
+## RISC-V implementation
+
+The interpreter and JIT share the [Berkeley SoftFloat implementation](src/softfloat/README.nemu.md)
+for scalar F/D version 2.2. All seven configured floating-point opcode groups
+use the shared executor. On RV64, a successful arithmetic operation can continue
+in the same JIT block. Floating-point loads and stores use the memory helpers
+and end the block so the emulator can handle faults, device access, page table
+changes and code invalidation.
+
+The [memory management unit](../guide/execution.md#translation-and-invalidation)
+checks address translations and page permissions. The
+[trap handling guide](../guide/execution.md#risc-v-instructions-and-exceptions)
+describes exception delivery, interrupts and the remaining privilege limitations.
+
+## Devices and verification
+
+NEMU supports port-mapped and memory-mapped I/O. The [device guide](../guide/devices.md)
+covers serial I/O, timers, keyboard and mouse input, graphics, audio, disks,
+SD cards and Ethernet.
+
+- [Build and run the RV64 self-test](../README.md#quick-start)
+- [Run the CPU and JIT checks](../guide/execution.md#checks-and-cleanup)
+- [Reproduce the JIT benchmarks](../guide/benchmarks.md)
+- [Run the device checks](../guide/devices.md#checks)

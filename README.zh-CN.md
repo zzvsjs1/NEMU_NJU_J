@@ -2,18 +2,32 @@
 
 [English](README.md) · 简体中文
 
-本项目基于[南京大学的 NEMU](https://github.com/NJU-ProjectN/nemu)。
-仓库包含模拟器、内核和 Navy 应用，从单步调试指令到运行图形应用都可以在这里完成。
-[Nanos-lite 调度器和线程运行库](nanos-lite/THREADS.md)目前面向 RV32、RV32E+A 和 RV64，x86（IA-32）和 MIPS32 客户机移植留待后续完成。
+本项目基于[南京大学的 NEMU](https://github.com/NJU-ProjectN/nemu)，提供全系统模拟环境，用于运行和调试 RISC-V 软件并分析其性能。
+本仓库集成了模拟器、AbstractMachine（AM）、Nanos-lite 内核以及 Navy 运行库、应用和测试套件。
 
-- 在 x86-64 主机上运行 RV32 和 RV64 程序时，可启用即时编译（JIT）加速。
-- 可以单步执行指令、查看寄存器和内存，或用 DiffTest 对比执行结果。
-- 用键盘和鼠标操作图形应用，播放音频，读写 FAT32 磁盘。
+裸机程序直接使用 AM 提供的接口。
+Navy 应用在用户态运行，通过系统调用请求 Nanos-lite 提供服务，内核再通过 AM 访问同一套模拟硬件。
+调试文件读写、画面更新或网络收发时，可以从应用的系统调用一路跟踪到内核对设备寄存器的访问。
+
+## 文档
+
+| 组件 | 职责 | 相关文档 |
+| --- | --- | --- |
+| [NEMU](nemu/README.md) | 模拟 CPU、内存和外设。解释器支持监视点和 DiffTest。 | [CPU 与 JIT](guide/execution.zh-CN.md) · [设备](guide/devices.zh-CN.md) · [运行检查](guide/execution.zh-CN.md#检查与清理) |
+| [AbstractMachine](abstract-machine/) | 为客户机程序提供启动、异常处理、虚拟内存管理和设备访问接口。 | [构建目标与 ABI](guide/execution.zh-CN.md#选择构建配置) |
+| [AM 内核与测试](am-kernels/) | 提供独立的裸机测试和基准程序，验证 CPU 执行和内存分配。 | [klib 分配器测试](am-kernels/tests/cpu-tests/README.md) · [MallocBench](am-kernels/benchmarks/mallocbench/README.md) · [JIT 基准测试](guide/benchmarks.md) |
+| [Nanos-lite](nanos-lite/) | 加载 ELF 程序，管理地址空间，调度线程，提供文件和套接字操作。 | [内核配置](nanos-lite/README.md#kernel-configuration) · [进程与进程间通信](nanos-lite/IPC.md) · [调度与线程](nanos-lite/THREADS.md) |
+| [Navy](navy-apps/) | 提供用户态运行库、应用和测试程序。应用也可以直接在 Linux 上运行。 | [应用与镜像](navy-apps/README.md#中文) · [C++23 运行库](navy-apps/runtime/cxx/README.md) · [POSIX 线程](navy-apps/libs/libos/src/pthread/README.md) |
+
+RISC-V 客户机支持 **RV32、RV32E 和 RV64**。Nanos-lite 在一个模拟 CPU 上调度线程。
+在 x86-64 主机上运行 RV32 和 RV64 程序时可以启用 JIT。NEMU 也支持 [IA-32 指令执行](guide/execution.zh-CN.md#ia-32-执行)。
+Navy 的线程运行库目前面向 RISC-V。
 
 ## 快速开始
 
+内置的 RV64 自测可以验证模拟器是否正常工作，无需准备客户机镜像或交叉编译器。
 在 Linux 或 WSL 下安装 Git、GNU Make、GCC、G++、Flex、Bison，以及 SDL2、readline 和 ncurses 的开发包。
-在仓库根目录打开 Bash，运行以下命令。加载预设会覆盖 `nemu/.config`，首次编译会下载 Berkeley SoftFloat。
+在仓库根目录打开 Bash，运行以下命令。加载预设会覆盖 `nemu/.config`，首次编译会下载 [Berkeley SoftFloat](nemu/tools/softfloat/README.md)。
 
 ```bash
 source scripts/setup-env.sh
@@ -21,42 +35,15 @@ make -C nemu riscv64-am-sdl_defconfig
 SDL_VIDEODRIVER=dummy make -C nemu -j4 run
 ```
 
-看到 **HIT GOOD TRAP** 就说明自测通过了。内置的 RV64 程序会向内存写入一个值，读回后退出。
-这一步无需准备系统镜像或交叉编译器。
+自测程序向内存写入一个值，读回后退出。看到 **HIT GOOD TRAP** 就说明自测通过了。
 
-## 启动 NavyMusicPlayer
+## 下一步
 
-接下来需要能显示 SDL 窗口的图形环境、Python 3（`python` 和 `python3` 都应可用）
-和 [RISC-V 交叉编译工具链](navy-apps/tests/toolchain-test/README.md)，默认前缀为 `riscv64-unknown-elf-`。
-请使用 GCC 16.1.0。首次构建会从 GNU 下载 GCC 发布包，从 GitHub 拉取 Newlib 4.6.0。
-部分应用依赖通过 SSH 拉取。
-
-**请先备份客户机中的数据。** `update` 会替换磁盘镜像，并[重建 `navy-apps/fsimg/` 下的部分目录](navy-apps/README.md#文件系统镜像)。
-构建镜像前，将音乐放到 `navy-apps/fsimg/share/music/`，然后在刚才的终端中运行以下命令。
-
-```bash
-make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=NavyMusicPlayer FS_MODE=fat32 NEMUFLAGS=-b update run
-```
-
-Nanos-lite 会直接启动 [NavyMusicPlayer](navy-apps/apps/NavyMusicPlayer/README.zh-CN.md)。
-下次沿用已有镜像时，去掉命令中的 `update` 即可。
-
-要保存常用选项，运行 `make -C nanos-lite menuconfig`。选择 **RV64**、**Single Navy application or test** 和 **FAT32**，将程序名设为 `NavyMusicPlayer`。
-用 `make -C nanos-lite showconfig` 查看生效的设置。[Nanos-lite 内核配置](nanos-lite/README.md#kernel-configuration)与 NEMU 独立，内核的 lwIP 和模拟器的网卡后端分别启用。
-
-## 文档
-
-| 指南 | 内容 |
-| --- | --- |
-| [CPU 和 JIT](guide/execution.zh-CN.md) | 指令集、浮点运算、异常处理与 JIT 配置 |
-| [调度与线程](nanos-lite/THREADS.md) | 前后台 CPU 份额、pthread、线程局部存储与单进程检查 |
-| [设备](guide/devices.zh-CN.md) | 显示、输入、时钟、音频、磁盘和以太网 |
-| [Navy 应用](navy-apps/README.md#中文) | 编译应用、在 Linux 上运行、安装到客户机 |
-| [基准测试](guide/benchmarks.md) | 如何复测和解读已有的性能数据 |
-
-[NWM](navy-apps/apps/nwm/README.md) 和 [NTerm](navy-apps/apps/nterm/README.md) 已停止维护，保留源码和协议说明供查阅。
+- **运行自己的客户机程序。** 安装 [RISC-V 交叉编译工具链](navy-apps/tests/toolchain-test/README.md)，选择[与客户机架构匹配的 NEMU 预设](guide/execution.zh-CN.md#选择构建配置)。
+- **启动应用。** 在[内核配置](nanos-lite/README.md#kernel-configuration)中选择启动程序和文件系统。执行 `update` 前请先备份客户机数据，该操作会[替换磁盘镜像并重建部分目录](navy-apps/README.md#文件系统镜像)。
+- **配置客户机网络。** 分别配置 [NEMU 以太网设备](guide/devices.zh-CN.md#nemu-以太网)和 [Nanos-lite 的 IPv4 网络与套接字](nanos-lite/README.md#ipv4-networking)。
 
 ## 许可
 
-NEMU 采用[木兰宽松许可证第 2 版](LICENSE)。第三方组件各自保留原有许可，
-包括播放器的[点阵字体](navy-apps/apps/NavyMusicPlayer/assets/OFL.txt)和 [FLAC 解码器](navy-apps/apps/NavyMusicPlayer/assets/COPYING.Xiph)。
+本项目采用[木兰宽松许可证第 2 版](LICENSE)。第三方组件各自保留原有许可，
+包括[点阵字体](navy-apps/apps/NavyMusicPlayer/assets/OFL.txt)和 [FLAC 解码器](navy-apps/apps/NavyMusicPlayer/assets/COPYING.Xiph)。

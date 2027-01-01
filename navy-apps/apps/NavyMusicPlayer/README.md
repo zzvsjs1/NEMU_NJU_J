@@ -32,6 +32,10 @@ you browse elsewhere. Drag the timeline to seek or press **H** for all shortcuts
 
 ## Run on NEMU
 
+For WAV and FLAC playback, skip to [Boot the player](#boot-the-player).
+
+### Optional MIDI setup
+
 For **MIDI only**, prepare the desired synthesiser before building NEMU.
 Both backends are optional and can be installed together. The ROMs stay on the host.
 
@@ -90,10 +94,17 @@ For a fresh offline installation of Sound Carcass, set `SCEMU_ARCHIVE_DIR` to a 
 `sound-carcass.tar.gz` and `sljit.tar.gz` archives. Setup checks their SHA-256 digests.
 With this option, an existing installation is reused.
 
+### Boot the player
+
 Follow the [RV64 setup](../../../README.md#quick-start) and install the
-[guest toolchain](../../tests/toolchain-test/README.md). Copy your music into
-`navy-apps/fsimg/share/music/` and [back up your data](../../README.md#file-system-image).
-This command rebuilds the FAT32 image and boots straight into the player.
+[guest toolchain](../../tests/toolchain-test/README.md). Use a working SDL display
+and make Python 3 available as both `python` and `python3`. Some application
+dependencies use SSH. Run the following command in the same Bash session
+from the repository root.
+
+**Back up guest data first.** The `update` target [replaces the disk image and
+recreates selected directories](../../README.md#file-system-image). Copy your music
+into `navy-apps/fsimg/share/music/` before building the FAT32 image.
 
 ```bash
 make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=NavyMusicPlayer FS_MODE=fat32 NEMUFLAGS=-b update run
@@ -102,6 +113,11 @@ make -j1 -C nanos-lite ARCH=riscv64-nemu NANOS_INIT=NavyMusicPlayer FS_MODE=fat3
 When upgrading from a single MIDI device, rebuild Nanos-lite and replace the player in the guest image.
 Omit `update` to reuse a matching image. If only the music has changed,
 [repack the image](../../../guide/devices.md#disk) to keep the installed applications.
+
+To save these [kernel settings](../../../nanos-lite/README.md#kernel-configuration),
+run `make -C nanos-lite menuconfig`. Choose **RV64**, **Single Navy application or test**
+and **FAT32**. Enter `NavyMusicPlayer` as the program name. Check the saved settings
+with `make -C nanos-lite showconfig`.
 
 ## Supported files
 

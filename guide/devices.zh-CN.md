@@ -164,7 +164,7 @@ mkdir -p "$HOME/nemu-card"/{music,roms,documents}
 make -C nemu sdcard-image SDCARD_SRC="$HOME/nemu-card"
 ```
 
-修改菜单配置后需要重新编译 NEMU。安装好 [RV64 播放器镜像](../README.zh-CN.md#启动-navymusicplayer)后，
+修改菜单配置后需要重新编译 NEMU。安装好 [RV64 播放器镜像](../navy-apps/apps/NavyMusicPlayer/README.zh-CN.md#启动播放器)后，
 用以下命令即可编译模拟器并按保存的配置启动客户机。
 
 ```bash

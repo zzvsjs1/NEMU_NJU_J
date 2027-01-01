@@ -46,7 +46,7 @@ every recursive level and make sure no other thread can use the mutex.
 ## File system image
 
 Nanos-lite uses `NANOS_INIT` to select what to install and launch. For example,
-`NANOS_INIT=NavyMusicPlayer` [starts the player directly](../README.md#start-navymusicplayer).
+`NANOS_INIT=NavyMusicPlayer` [starts the player directly](apps/NavyMusicPlayer/README.md#boot-the-player).
 
 **Back up files before running `update`.** Navy recreates `bin/`, `share/games/`,
 `share/slides/` and `tmp/` under `navy-apps/fsimg/` and replaces `navy-apps/build/ramdisk.img`.
@@ -123,7 +123,7 @@ RV32 和 RV32E 不提供 64 位原子操作，三个目标均不提供 16 字节
 
 ### 文件系统镜像
 
-Nanos-lite 根据 `NANOS_INIT` 选择要安装和启动的程序。例如，指定 `NANOS_INIT=NavyMusicPlayer` 可[直接打开播放器](../README.zh-CN.md#启动-navymusicplayer)。
+Nanos-lite 根据 `NANOS_INIT` 选择要安装和启动的程序。例如，指定 `NANOS_INIT=NavyMusicPlayer` 可[直接打开播放器](apps/NavyMusicPlayer/README.zh-CN.md#启动播放器)。
 
 **运行 `update` 前请先备份。** Navy 会重建 `navy-apps/fsimg/` 下的 `bin/`、`share/games/`、
 `share/slides/` 和 `tmp/`，并替换 `navy-apps/build/ramdisk.img`。
