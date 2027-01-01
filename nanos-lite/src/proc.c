@@ -21,6 +21,7 @@ int current_group_id(void)
     return current == NULL ? -1 : current->group;
 }
 
+/** @brief Check for a surviving process in the group, including forked children. */
 static bool group_alive(int group)
 {
     for (int i = 0; i < MAX_NR_PROC; i++)
@@ -34,6 +35,10 @@ static bool group_alive(int group)
     return false;
 }
 
+/**
+ * @brief Capture the old display before switching device ownership and scheduling weight.
+ * @return True if the selected live group differs from the previous foreground group.
+ */
 static bool set_focus(int group)
 {
     if (group == foreground_group_id() || !group_alive(group))
@@ -58,6 +63,10 @@ bool switch_fg_pcb(int index)
     return index >= 0 && index < NR_FOREGROUND_PROC && set_focus(index);
 }
 
+/**
+ * @brief Release group devices only after the last process has exited.
+ * @note When the foreground disappears, try the remaining launcher groups in cyclic order.
+ */
 static void retire_group(int group)
 {
     if (group_alive(group))
@@ -79,6 +88,7 @@ static void retire_group(int group)
     device_release_group(group);
 }
 
+/** @brief Reserve a fresh group, descriptor table and initial thread for a boot process. */
 static void initialise_slot(PCB *process, int index)
 {
     process->used = true;
@@ -91,6 +101,7 @@ static void initialise_slot(PCB *process, int index)
     assert(process->leader != NULL);
 }
 
+/** @brief Load a boot image using its own descriptor table and publish its leader. */
 static void start_process(int index, char *const arguments[])
 {
     static char *const environment[] = {NULL};
@@ -101,6 +112,7 @@ static void start_process(int index, char *const arguments[])
     thread_start(process->leader);
 }
 
+/** @brief Start the configured applications and prepare the shared idle context. */
 void init_proc(void)
 {
     Log("Initialising processes...");
@@ -129,6 +141,7 @@ void init_proc(void)
 }
 
 #ifdef NANOS_NET_TEST
+/** @brief Prepare two kernel test threads in distinct process and scheduling groups. */
 void init_net_test(void)
 {
     for (int i = 0; i < 2; ++i)
@@ -145,7 +158,6 @@ void init_net_test(void)
 }
 #endif
 
-/* Fork resumes the already-advanced syscall PC on a new kernel stack. */
 int proc_fork(Context *context)
 {
     if (current == NULL || current->as.ptr == NULL || next_pid == INT32_MAX)
@@ -155,7 +167,7 @@ int proc_fork(Context *context)
 
     PCB *child = NULL;
 
-    /* Reserve slot zero for init, which adopts orphaned children. */
+    // Reserve slot zero for init, which adopts orphaned children.
     for (int index = 1; index < MAX_NR_PROC; index++)
     {
         if (!pcb[index].used || (pcb[index].zombie && pcb[index].parent_pid == 0))
@@ -193,12 +205,14 @@ int proc_fork(Context *context)
     child->leader = thread;
     child->next_tid = current->next_tid;
 
-    /* The caller's TLS has the same virtual address in the child, backed
-     * by private pages. An unbound caller still has its initial flag. */
+    // The caller's TLS has the same virtual address in the child, backed
+    // by private pages. An unbound caller still has its initial flag.
     thread->memory = current_thread->memory;
     thread->initial_cancel_state = current_thread->initial_cancel_state;
     Area stack = thread->kernel_stack;
     thread->cp = ucontext(&child->as, stack, NULL);
+    // Copy the user register state, then restore the child's own page root
+    // and trap stack. Returning through the parent's kernel stack would alias it.
     *thread->cp = *context;
     thread->cp->GPRx = 0;
 
@@ -292,8 +306,8 @@ void proc_exit(int status)
     thread_end_process(current);
     mm_retire(current);
     current->zombie = true;
-    /* waitpid reports a normal exit with the low byte clear and the
-     * low eight bits of the exit code in bits 8 to 15 for WEXITSTATUS. */
+    // waitpid reports a normal exit with the low byte clear and the
+    // low eight bits of the exit code in bits 8 to 15 for WEXITSTATUS.
     current->exit_status = (status & 0xff) << 8;
 
     retire_group(current->group);
@@ -307,7 +321,7 @@ void proc_exit(int status)
     {
         if (pcb[index].used && pcb[index].parent_pid == current->pid)
         {
-            /* The initial process may reap orphans while it remains alive. */
+            // The initial process may reap orphans while it remains alive.
             pcb[index].parent_pid = pcb[0].used && !pcb[0].zombie ? pcb[0].pid : 0;
         }
     }
@@ -315,8 +329,8 @@ void proc_exit(int status)
 
 int proc_exec(const char *filename, char *const argv[], char *const envp[])
 {
-    /* Stage the new context on its own kernel stack. Neither the old syscall
-     * frame nor its argument strings may be clobbered by a failed exec. */
+    // Stage the new context on its own kernel stack. Neither the old syscall
+    // frame nor its argument strings may be clobbered by a failed exec.
     static PCB image;
     memset(&image, 0, sizeof(image));
     Thread *thread = thread_reserve(&image, NANOS_INITIAL_TID);
@@ -334,6 +348,8 @@ int proc_exec(const char *filename, char *const argv[], char *const envp[])
         return result;
     }
 
+    // Loading has succeeded. Keep the existing PID, group and surviving
+    // descriptors while transferring ownership of the new image to this PCB.
     thread_account();
     thread_end_process(current);
     mm_retire(current);

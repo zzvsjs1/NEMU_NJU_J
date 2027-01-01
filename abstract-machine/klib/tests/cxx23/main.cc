@@ -14,8 +14,12 @@ extern "C" void __cxa_guard_abort(uint64_t *);
 
 namespace
 {
+// The counter must be usable before any dynamic initialiser runs. Phases
+// 0-3 cover startup, 4-5 cover first use in main, 6-9 cover object teardown
+// and 10-11 cover the finalisation array.
 constinit int phase;
 
+/** @brief Require the next lifecycle event to occur at its assigned phase. */
 void step(int expected)
 {
     assert(phase == expected);
@@ -29,6 +33,7 @@ void preinit()
 
 __attribute__((used, section(".preinit_array"))) void (*const before_init)() = preinit;
 
+// One instance records a construction phase and its matching destruction phase.
 struct Recorder
 {
     int last_step;
@@ -49,6 +54,7 @@ Recorder normal{3, 7};
 Recorder later __attribute__((init_priority(300))) {2, 8};
 Recorder early __attribute__((init_priority(200))) {1, 9};
 
+/** @brief Check that exceptions work between two priority-ordered global constructors. */
 __attribute__((constructor(250))) void test_early_unwind()
 {
     // Frame and destructor registration must leave the heap untouched.
@@ -64,12 +70,14 @@ __attribute__((constructor(250))) void test_early_unwind()
     }
 }
 
+/** @brief Register a local static after the globals so that it must be destroyed first. */
 Recorder &local()
 {
     static Recorder instance{4, 6};
     return instance;
 }
 
+/** @brief Report success only after object teardown and a final exception round trip. */
 __attribute__((destructor(101))) void finish()
 {
     step(11);
@@ -85,11 +93,13 @@ __attribute__((destructor(101))) void finish()
     }
 }
 
+/** @brief Check that registered C++ destructors run before this finalisation callback. */
 __attribute__((destructor(200))) void after_objects()
 {
     step(10);
 }
 
+/** @brief Verify one-time construction and both transitions out of an acquired guard. */
 void test_guards()
 {
     Recorder &first = local();
@@ -108,12 +118,14 @@ void test_guards()
 int attempts;
 int cleanups;
 
+/** @brief Force the compiler to guard an initialiser that can fail across translation units. */
 int guarded_value()
 {
     static int value = initialise(attempts, cleanups);
     return value;
 }
 
+/** @brief Check guard rollback, exception lifetime and RTTI through a polymorphic catch. */
 void test_exceptions()
 {
     std::exception_ptr saved;
@@ -166,6 +178,7 @@ void test_exceptions()
     putstr("AM exceptions PASS\n");
 }
 
+/** @brief Exercise both allocation failure policies with no free heap payload remaining. */
 void test_bad_alloc()
 {
     // Consume every free span, including holes before the frame index.
@@ -201,6 +214,7 @@ void test_bad_alloc()
     assert(klib_heap_stats().free_bytes == before.free_bytes);
 }
 
+/** @brief Verify that selective finalisation is idempotent and leaves other modules intact. */
 void test_finalize()
 {
     int a = 0, b = 0;
@@ -216,6 +230,9 @@ void test_finalize()
 }
 
 int live;
+
+// The large alignment forces the saved-pointer path. Sequential IDs expose
+// out-of-order element destruction as well as missing destructors.
 struct alignas(128) Block
 {
     int id = ++live;
@@ -226,11 +243,13 @@ struct alignas(128) Block
     }
 };
 
+/** @brief Unregister the handler so the retry loop must fetch the current handler again. */
 void stop_retrying()
 {
     assert(std::set_new_handler(nullptr) == stop_retrying);
 }
 
+/** @brief Check alignment, zero-size identity, handler replacement and heap recovery. */
 void test_allocations()
 {
     // The unwinder's one-off allocations are already in the baseline.
@@ -275,6 +294,12 @@ void test_allocations()
 }
 }
 
+/**
+ * @brief Run one guest lifecycle scenario per launch.
+ * @param args Select return, exit, oom, halt, recursive or uncaught.
+ * @return Zero for normal return and the recovered out-of-memory case.
+ *         The other modes terminate the guest directly or through the runtime.
+ */
 extern "C" int main(const char *args)
 {
     assert(phase == 4);

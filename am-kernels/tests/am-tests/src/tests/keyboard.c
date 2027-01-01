@@ -5,6 +5,7 @@ static const char *names[] = {AM_KEYS(NAMEINIT)};
 
 static bool has_uart, has_kbd;
 
+/** @brief Drain available UART bytes and keyboard events using each device's own readiness convention. */
 static void drain_keys()
 {
     // All byte values are valid, including 0xff on unsigned-char targets.
@@ -27,6 +28,7 @@ static void drain_keys()
     }
 }
 
+/** @brief Display input from the available devices until the test is stopped. */
 void keyboard_test()
 {
     printf("Try to press any key (uart or keyboard)...\n");

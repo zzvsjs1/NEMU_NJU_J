@@ -1,3 +1,3 @@
 #pragma once
 
-/* The device tests provide in-memory replacements for the I/O map. */
+// The device tests provide in-memory replacements for the I/O map.

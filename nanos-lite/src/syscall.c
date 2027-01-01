@@ -1,3 +1,6 @@
+/// @file
+/// @brief Trap argument validation, syscall dispatch and restart handling.
+
 #include <common.h>
 #include "syscall.h"
 #include "fs.h"
@@ -12,8 +15,8 @@
 #include <net.h>
 #endif
 
-/* Network paths return Navy's Newlib errno numbers even when lwIP is
- * disabled. In particular ENETDOWN differs from the Linux host value. */
+// Network paths return Navy's Newlib errno numbers even when lwIP is
+// disabled. In particular ENETDOWN differs from the Linux host value.
 enum
 {
     NANOS_EAGAIN = 11,
@@ -22,18 +25,25 @@ enum
     NANOS_ENETDOWN = 115,
 };
 
+/** @brief Read wall time in microseconds since the Unix epoch. */
 static uint64_t realtime_us(void)
 {
     return io_read(AM_TIMER_REALTIME).us;
 }
 
+/** @brief Read AM uptime for elapsed time and absolute wait deadlines. */
 static uint64_t monotonic_us(void)
 {
     return io_read(AM_TIMER_UPTIME).us;
 }
 
-/* Write only the two defined fields. Raw callers may provide an unaligned
- * buffer with no room for the tail padding in the RV32 C structure. */
+/**
+ * @brief Write the two clock fields without requiring alignment or tail padding.
+ * @param destination Validated user address.
+ * @param layout Zero for native long seconds or NANOS_TIME64 for 64-bit seconds.
+ * @param us Clock sample in microseconds.
+ * @param units_per_us One for timeval or 1000 for the nanosecond fraction of timespec.
+ */
 static void copy_clock_result(uintptr_t destination, uintptr_t layout, uint64_t us, long units_per_us)
 {
     const int64_t seconds = us / 1000000;
@@ -50,6 +60,10 @@ static void copy_clock_result(uintptr_t destination, uintptr_t layout, uint64_t 
 }
 
 #ifdef NANOS_NET
+/**
+ * @brief Resolve one counted name and copy the IPv4 address only in the caller's address space.
+ * @return Zero on success, -EAGAIN while pending or another negative error.
+ */
 static int resolve_user_ipv4(uintptr_t name, size_t length, uintptr_t destination)
 {
     uint32_t address;
@@ -76,6 +90,7 @@ static int resolve_user_ipv4(uintptr_t name, size_t length, uintptr_t destinatio
     return result;
 }
 
+/** @brief Copy a possibly unaligned IPv4 address before binding or connecting a socket. */
 static int socket_address_call(uintptr_t operation, int fd, uintptr_t source, size_t length)
 {
     NanosSockAddr4 address;
@@ -95,6 +110,13 @@ static int socket_address_call(uintptr_t operation, int fd, uintptr_t source, si
     return operation == SYS_bind ? fs_bind(fd, &address, sizeof(address)) : fs_connect(fd, &address, sizeof(address));
 }
 
+/**
+ * @brief Accept one connection after validating the optional peer outputs.
+ * @param fd Listening socket.
+ * @param peer Guest destination or zero to omit peer information.
+ * @param length Guest address of the capacity, replaced with the full address size on success.
+ * @return Accepted descriptor or a negative error.
+ */
 static int accept_user_socket(int fd, uintptr_t peer, uintptr_t length)
 {
     NanosSockAddr4 address = {0};
@@ -105,9 +127,9 @@ static int accept_user_socket(int fd, uintptr_t peer, uintptr_t length)
         return fs_accept(fd, &address);
     }
 
-    /* Validate both outputs on every retry, before consuming the connection.
-     * Another thread can change the capacity or unmap either buffer while
-     * this thread waits. The length slot may be unaligned on a raw trap. */
+    // Validate both outputs on every retry, before consuming the connection.
+    // Another thread can change the capacity or unmap either buffer while
+    // this thread waits. The length slot may be unaligned on a raw trap.
     uint32_t capacity;
     if (!user_buffer_valid(length, sizeof(capacity), MMAP_READ | MMAP_WRITE))
     {
@@ -138,6 +160,10 @@ static int accept_user_socket(int fd, uintptr_t peer, uintptr_t length)
     return accepted;
 }
 
+/**
+ * @brief Make one network attempt within the original syscall deadline.
+ * @return A non-negative result or a negative error for network_should_retry() to classify.
+ */
 static intptr_t network_call(uintptr_t operation, uintptr_t arg1, uintptr_t arg2, uintptr_t arg3)
 {
     if (current != NULL && current_thread->net_deadline_us != 0 && monotonic_us() >= current_thread->net_deadline_us)
@@ -189,6 +215,10 @@ static intptr_t network_call(uintptr_t operation, uintptr_t arg1, uintptr_t arg2
     return sending ? fs_send(fd, (const void *)arg2, arg3) : fs_recv(fd, (void *)arg2, arg3);
 }
 
+/**
+ * @brief Decide whether a transient socket or DNS result should suspend the caller.
+ * @note A non-blocking descriptor must expose the transient result to userspace.
+ */
 static bool network_should_retry(uintptr_t operation, uintptr_t arg1, intptr_t result)
 {
     if (result != -NANOS_EAGAIN && result != -EINPROGRESS)
@@ -206,10 +236,16 @@ static bool network_should_retry(uintptr_t operation, uintptr_t arg1, intptr_t r
 }
 #endif
 
-/* Scan one validated page at a time. A valid terminator in the last byte of
- * a mapping must not require the next page to be present. */
+/**
+ * @brief Scan a guest string one validated page at a time.
+ * @param address Start of the user string.
+ * @param limit Maximum bytes to inspect, including the terminating NUL.
+ * @param too_long Positive errno to negate if the limit is exhausted.
+ * @return Byte count including NUL, -EFAULT on an unreadable page or the supplied length error.
+ */
 static int user_string_bytes(uintptr_t address, size_t limit, int too_long)
 {
+    // A terminator in the last byte of a mapping must not require the next page.
     size_t count = 0;
     while (count < limit)
     {
@@ -240,12 +276,15 @@ static int user_string_bytes(uintptr_t address, size_t limit, int too_long)
     return -too_long;
 }
 
-/* The trap dispatcher cannot fault in a missing user page. In a shared
- * address space even a previously valid buffer may disappear between
- * blocking and retrying. Validate before the first side effect, including
- * either end of a pipe allocation or a two-path operation. */
+/**
+ * @brief Validate common user buffers on each entry, including syscall retries.
+ * @return Zero to continue dispatch or a negative error before any side effect.
+ * @note Operations with versioned records or descriptor-specific layouts perform additional checks in their handlers.
+ */
 static int check_user_arguments(uintptr_t operation, uintptr_t arg1, uintptr_t arg2, uintptr_t arg3)
 {
+    // Another thread may unmap buffers while this caller sleeps. Check both
+    // paths of a rename or the whole descriptor pair before committing changes.
     switch (operation)
     {
     case SYS_open:
@@ -281,7 +320,7 @@ static int check_user_arguments(uintptr_t operation, uintptr_t arg1, uintptr_t a
 
     case SYS_memfd_create:
     {
-        /* The byte scan must include the terminating NUL after a full label. */
+        // The byte scan must include the terminating NUL after a full label.
         int result = user_string_bytes(arg1, FS_MEMFD_NAME_MAX + 1, EINVAL);
         return result < 0 ? result : 0;
     }
@@ -296,7 +335,7 @@ static int check_user_arguments(uintptr_t operation, uintptr_t arg1, uintptr_t a
     case SYS_pipe2:
         return user_buffer_valid(arg1, 2 * sizeof(int), MMAP_WRITE) ? 0 : -EFAULT;
     case SYS_mmap:
-        /* The VM layer reports an ABI size mismatch before examining data. */
+        // The VM layer reports an ABI size mismatch before examining data.
         if (arg2 == sizeof(NanosMmapRequest) && !user_buffer_valid(arg1, arg2, MMAP_READ))
         {
             return -EFAULT;
@@ -308,8 +347,8 @@ static int check_user_arguments(uintptr_t operation, uintptr_t arg1, uintptr_t a
     case SYS_time:
         return !arg1 || user_buffer_valid(arg1, sizeof(time_t), MMAP_WRITE) ? 0 : -EFAULT;
     case SYS_times:
-        /* Navy passes 1,000,000 / CLOCKS_PER_SEC. The tick size must
-         * divide one second exactly in AM's microsecond time base. */
+        // Navy passes 1,000,000 / CLOCKS_PER_SEC. The tick size must
+        // divide one second exactly in AM's microsecond time base.
         if (arg2 && (arg3 == 0 || arg3 > 1000000 || 1000000u % arg3))
         {
             return -EINVAL;
@@ -324,8 +363,8 @@ static int check_user_arguments(uintptr_t operation, uintptr_t arg1, uintptr_t a
     case SYS_gettimeofday:
     case SYS_clock_gettime:
     {
-        /* A public clock id must never select the larger paired sample.
-         * Its required byte count differs from both public layout tags. */
+        // A public clock id must never select the larger paired sample.
+        // Its required byte count differs from both public layout tags.
         if (operation == SYS_clock_gettime && arg1 == NANOS_CLOCK_PAIR)
         {
             if (arg3 != sizeof(NanosClockPair))
@@ -360,6 +399,13 @@ static int check_user_arguments(uintptr_t operation, uintptr_t arg1, uintptr_t a
     return 0;
 }
 
+/**
+ * @brief Snapshot a guest argument or environment vector and charge its stack footprint.
+ * @param address Guest vector address, or zero for an empty vector.
+ * @param[out] pointers Kernel array of borrowed string pointers, terminated with NULL on success.
+ * @param[in,out] remaining Shared byte budget after reserving argc and both vector terminators.
+ * @return Zero on success, -EFAULT for unreadable memory or -E2BIG for an exhausted budget or vector.
+ */
 static int exec_vector(uintptr_t address, char **pointers, size_t *remaining)
 {
     for (size_t i = 0; i < USTACK_VECTOR_SLOTS; ++i)
@@ -400,6 +446,10 @@ static int exec_vector(uintptr_t address, char **pointers, size_t *remaining)
     return -E2BIG;
 }
 
+/**
+ * @brief Validate the executable path and both vectors before replacing the caller's image.
+ * @return Zero after committing the image or a negative error with the current image intact.
+ */
 static int exec_from_user(uintptr_t filename, uintptr_t arguments, uintptr_t environment)
 {
     int result = user_string_bytes(filename, FS_NORMALISED_PATH_MAX, ENAMETOOLONG);
@@ -408,11 +458,11 @@ static int exec_from_user(uintptr_t filename, uintptr_t arguments, uintptr_t env
         return result;
     }
 
-    /* Snapshot possibly unaligned vector slots. The non-preemptible trap
-     * path keeps the strings stable until the new image has copied them.
-     * Keep the same usable stack as a minimum-sized user thread. Its
-     * 16-byte boundary survives both the loader's word alignment and
-     * crt0 rounding SP down. Charge argc and both vector terminators now. */
+    // Snapshot possibly unaligned vector slots. The non-preemptible trap
+    // path keeps the strings stable until the new image has copied them.
+    // Keep the same usable stack as a minimum-sized user thread. Its
+    // 16-byte boundary survives both the loader's word alignment and
+    // crt0 rounding SP down. Charge argc and both vector terminators now.
     _Static_assert(NANOS_THREAD_STACK_MIN % 16 == 0 && NANOS_THREAD_STACK_MIN + 3 * sizeof(uintptr_t) <= NANOS_STACK_PAGES * PGSIZE,
                    "the initial stack must fit startup frames and the empty argument table");
     char *argv[USTACK_VECTOR_SLOTS];
@@ -433,6 +483,10 @@ static int exec_from_user(uintptr_t filename, uintptr_t arguments, uintptr_t env
     return proc_exec((const char *)filename, argv, envp);
 }
 
+/**
+ * @brief Identify traps that always check deferred cancellation on entry.
+ * @note A futex wait opts in through its request flags. Waking a word never cancels the caller.
+ */
 static bool cancellation_point(uintptr_t operation)
 {
     switch (operation)
@@ -455,8 +509,13 @@ static bool cancellation_point(uintptr_t operation)
     }
 }
 
-/* A request may come from an unaligned buffer. Validate and copy once,
- * before inspecting fields or changing any thread state. */
+/**
+ * @brief Check the exact record size and copy a possibly unaligned request once.
+ * @param operation Thread creation, futex wait or nanosleep.
+ * @param address Guest address of the request.
+ * @param length Byte count supplied by the caller.
+ * @return The selected handler's result or a negative validation error.
+ */
 static int thread_request(uintptr_t operation, uintptr_t address, size_t length)
 {
     union
@@ -493,11 +552,13 @@ static int thread_request(uintptr_t operation, uintptr_t address, size_t length)
     return wait_sleep(&request.duration);
 }
 
-/* The three argument registers carry either a versioned wait record and
- * its size, or a word address and a wake limit. Decode the operation before
- * interpreting the pointer. Only WAIT may block, and its flags determine
- * whether cancellation is allowed. A wake completes the saved trap frame
- * directly, so retrying the comparison here would risk losing the wake. */
+/**
+ * @brief Decode the operation before interpreting the two overloaded argument registers.
+ * @param address Wait record for WAIT or aligned user word for WAKE.
+ * @param value Record size for WAIT or non-negative wake limit for WAKE.
+ * @param command NANOS_FUTEX_WAIT or NANOS_FUTEX_WAKE.
+ * @return Zero for a registered wait, a wake count or a negative error.
+ */
 static int futex_call(uintptr_t address, uintptr_t value, uintptr_t command)
 {
     switch (command)
@@ -505,7 +566,7 @@ static int futex_call(uintptr_t address, uintptr_t value, uintptr_t command)
     case NANOS_FUTEX_WAIT:
         return thread_request(SYS_futex, address, value);
     case NANOS_FUTEX_WAKE:
-        /* Reject negative and oversized counts before narrowing on RV64. */
+        // Reject negative and oversized counts before narrowing on RV64.
         if (value > INT32_MAX)
             return -EINVAL;
 
@@ -516,9 +577,9 @@ static int futex_call(uintptr_t address, uintptr_t value, uintptr_t command)
 }
 
 #ifdef STRACE
+/** @brief Return a printable trace label, including a fallback for unrecognised numbers. */
 static const char *syscall_name(uintptr_t num)
 {
-    /* Raw traps may use unassigned numbers. Keep them printable. */
     switch (num)
     {
     case SYS_exit:
@@ -588,9 +649,9 @@ static const char *syscall_name(uintptr_t num)
     }
 }
 
+/** @brief Log a completed call using its original arguments and raw return register. */
 static void strace_log(uintptr_t num, uintptr_t arg1, uintptr_t arg2, uintptr_t arg3, uintptr_t ret)
 {
-    /* Print one Linux-strace-like line after the syscall has produced GPRx. */
     switch (num)
     {
     case SYS_open:
@@ -657,12 +718,14 @@ static void strace_log(uintptr_t num, uintptr_t arg1, uintptr_t arg2, uintptr_t 
 }
 #endif
 
+/**
+ * @brief Dispatch one Navy trap, completing it or preparing its saved frame for resumption.
+ * @param[in,out] c Context with the number in GPR1, arguments in GPR2 through GPR4 and result in GPRx.
+ * @param restart_pc Address of the trap instruction for calls that must re-enter after a wake.
+ * @note The event handler schedules only after this function returns.
+ */
 void do_syscall(Context *c, uintptr_t restart_pc)
 {
-    /* Abstract-machine traps pass the syscall number and first three arguments in
-     * guest registers GPR1-GPR4.  Each case translates that minimal ABI into the
-     * small Nanos service layer and writes the user-visible return value to GPRx.
-     */
     const uintptr_t num = c->GPR1;
     const uintptr_t arg1 = c->GPR2;
     const uintptr_t arg2 = c->GPR3;
@@ -674,8 +737,8 @@ void do_syscall(Context *c, uintptr_t restart_pc)
     }
 #endif
 
-    /* Deliver a pending request before validating arguments or restarting
-     * I/O. This also covers a read or write later routed to a socket. */
+    // Deliver a pending request before validating arguments or restarting
+    // I/O. This also covers a read or write later routed to a socket.
     if (thread_cancelled() && cancellation_point(num))
     {
         thread_cancel_wait();
@@ -685,8 +748,8 @@ void do_syscall(Context *c, uintptr_t restart_pc)
 
     if (current_thread != NULL && current_thread->wait.restarting && current_thread->wait.kind == WAIT_IO)
     {
-        /* Revalidate after dispatch as well as at wake-up. Another thread may
-         * have reused this descriptor while the original caller was ready. */
+        // Revalidate after dispatch as well as at wake-up. Another thread may
+        // have reused this descriptor while the original caller was ready.
         if (!wait_io_valid((int)arg1))
         {
             thread_cancel_wait();
@@ -703,8 +766,8 @@ void do_syscall(Context *c, uintptr_t restart_pc)
         return;
     }
 
-    /* Route socket reads and writes through the same checks and deadline as
-     * recv and send. Keep the original syscall number for tracing and retries. */
+    // Route socket reads and writes through the same checks and deadline as
+    // recv and send. Keep the original syscall number for tracing and retries.
     uintptr_t operation = num;
 
 #ifdef NANOS_NET
@@ -742,6 +805,8 @@ void do_syscall(Context *c, uintptr_t restart_pc)
         break;
 
     case SYS_futex:
+        // A blocked WAIT completes in wake(). Replaying the comparison could
+        // put the thread back to sleep after its one wake has already arrived.
         c->GPRx = futex_call(arg1, arg2, arg3);
         break;
 
@@ -764,7 +829,7 @@ void do_syscall(Context *c, uintptr_t restart_pc)
     case SYS_exit:
     {
 #ifdef STRACE
-        /* SYS_exit halts before the common return-value trace can run. */
+        // SYS_exit bypasses the common return path, even if other processes survive.
         Log("strace: exit(%d)", (int)arg1);
 #endif
 
@@ -774,7 +839,7 @@ void do_syscall(Context *c, uintptr_t restart_pc)
 
     case SYS_sched_yield:
     {
-        /* Nested yield traps would overwrite the syscall's kernel frame. */
+        // Nested yield traps would overwrite the syscall's kernel frame.
         if (current_thread != NULL)
         {
             current_thread->reschedule = true;
@@ -833,7 +898,7 @@ void do_syscall(Context *c, uintptr_t restart_pc)
     {
         c->GPRx = fs_write((int)arg1, (const void *)arg2, (size_t)arg3);
 
-        /* fs_would_block() reports queue state, so check O_NONBLOCK separately. */
+        // fs_would_block() reports queue state, so check O_NONBLOCK separately.
         if ((intptr_t)c->GPRx == -NANOS_EAGAIN && !fs_is_nonblocking((int)arg1) && fs_would_block((int)arg1, true, arg3))
         {
             wait_for_io((int)arg1, POLLOUT, arg3, 0);
@@ -949,7 +1014,7 @@ void do_syscall(Context *c, uintptr_t restart_pc)
     case SYS_stat:
     case SYS_fstat:
     {
-        /* A validated user range need not be aligned for the ABI record. */
+        // A validated user range need not be aligned for the ABI record.
         NanosStat info;
         int result = operation == SYS_stat ? fs_stat((const char *)arg1, &info) : fs_fstat((int)arg1, &info);
         if (result == 0)
@@ -1012,8 +1077,8 @@ void do_syscall(Context *c, uintptr_t restart_pc)
             memcpy((void *)arg1, &seconds, sizeof(seconds));
         }
 
-        /* Raw SYS_time retains its single-register long ABI. Newlib's
-         * time() obtains wide seconds through gettimeofday instead. */
+        // Raw SYS_time retains its single-register long ABI. Newlib's
+        // time() obtains wide seconds through gettimeofday instead.
         c->GPRx = (uintptr_t)seconds;
         break;
     }
@@ -1024,8 +1089,8 @@ void do_syscall(Context *c, uintptr_t restart_pc)
         const uintptr_t elapsed = process_ticks(monotonic_us(), us_per_tick);
         if (arg1)
         {
-            /* Charge the running segment before reporting CPU service
-             * accumulated across all threads of this process. */
+            // Charge the running segment before reporting CPU service
+            // accumulated across all threads of this process.
             thread_account();
             const NanosTms usage = {.tms_utime = current ? process_ticks(current->runtime_us, us_per_tick) : 0};
             memcpy((void *)arg1, &usage, sizeof(usage));
@@ -1061,8 +1126,8 @@ void do_syscall(Context *c, uintptr_t restart_pc)
     {
         if (arg1 == NANOS_CLOCK_PAIR)
         {
-            /* One non-preemptible trap keeps the samples together. Read
-             * uptime first so device read latency cannot extend a wait. */
+            // One non-preemptible trap keeps the samples together. Read
+            // uptime first so device read latency cannot extend a wait.
             NanosClockPair sample;
             sample.monotonic_us = monotonic_us();
             sample.realtime_us = realtime_us();
@@ -1088,7 +1153,7 @@ void do_syscall(Context *c, uintptr_t restart_pc)
             break;
         }
 
-        /* AM provides microseconds. timespec expresses the fraction in nanoseconds. */
+        // AM provides microseconds. timespec expresses the fraction in nanoseconds.
         copy_clock_result(arg2, arg3, us, 1000);
         c->GPRx = 0;
         break;
@@ -1107,8 +1172,8 @@ void do_syscall(Context *c, uintptr_t restart_pc)
     }
 
     default:
-        /* Reserved ABI numbers and newer user calls must not stop the
-         * other processes sharing this kernel. */
+        // Reserved ABI numbers and newer user calls must not stop the
+        // other processes sharing this kernel.
         c->GPRx = (uintptr_t)-ENOSYS;
         break;
     }
@@ -1120,14 +1185,14 @@ void do_syscall(Context *c, uintptr_t restart_pc)
     }
 
 #ifdef STRACE
-    /* Normal syscalls trace here so return values are always included. */
+    // Normal syscalls trace here so return values are always included.
     strace_log(num, arg1, arg2, arg3, c->GPRx);
 #endif
     return;
 
 retry:
-    /* Re-execute only after the wait condition is satisfied. Operations
-     * that made partial progress have already returned their byte count. */
+    // GPRx may alias an argument register. Restore the original trap inputs
+    // before rewinding the PC. Calls that transferred bytes must never replay.
     assert(current_thread->state == THREAD_BLOCKED);
     c->GPR1 = num;
     c->GPR2 = arg1;

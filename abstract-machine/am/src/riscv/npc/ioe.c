@@ -18,6 +18,7 @@ static void __am_input_config(AM_INPUT_CONFIG_T *cfg)
     cfg->present = true;
 }
 
+/** @brief Report the absent UART so callers skip the unsupported data and status registers. */
 static void __am_uart_config(AM_UART_CONFIG_T *cfg)
 {
     cfg->present = false;

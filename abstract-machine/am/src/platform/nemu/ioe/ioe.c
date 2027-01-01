@@ -98,11 +98,13 @@ static void fail(void *buf)
     panic("access nonexist register");
 }
 
+/**
+ * @brief Install handlers for unsupported registers and initialise the NEMU devices.
+ * @note The UART byte port and bulk console path are already available before this call.
+ */
 bool ioe_init()
 {
-    /* Fill every unimplemented AM register with a trap handler so an accidental
-     * read/write fails at the boundary instead of jumping through a null pointer.
-     */
+    // A missing register in the table should trap at the IOE boundary.
     for (int i = 0; i < LENGTH(lut); i++)
     {
         if (!lut[i])

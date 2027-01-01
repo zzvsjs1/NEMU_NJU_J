@@ -65,12 +65,8 @@ static bool vga_fps_env_enabled()
 {
     const char *env = getenv("NEMU_VGA_FPS");
 
-    /*
-     * Keep the switch simple for benchmark use: unset, empty, and "0" mean
-     * disabled; any other value enables host-side frame counting.  The check is
-     * done once during VGA initialisation, so normal frame updates only pay one
-     * predictable boolean branch.
-     */
+    // An unset, empty or "0" value disables frame counting. Sample the setting
+    // once at VGA initialisation to avoid parsing it during frame updates.
     return env != NULL && env[0] != '\0' && strcmp(env, "0") != 0;
 }
 
@@ -154,11 +150,8 @@ static void vga_fps_count_frame(bool had_dirty, uint64_t dirty_area)
     if (elapsed < VGA_FPS_INTERVAL_US)
         return;
 
-    /*
-     * Print from the host side rather than from PAL.  This avoids guest printf,
-     * syscall, and serial-device work, so the measurement disturbs PAL much less
-     * than an in-game FPS print.
-     */
+    // Keep the diagnostic on the host to avoid guest printf, syscall and
+    // serial-device work in the measured frame interval.
     const double seconds = (double)elapsed / 1000000.0;
     const double fps = (double)vga_fps_frames / seconds;
     const uint64_t screen_area = (uint64_t)screen_width() * (uint64_t)screen_height();
@@ -210,6 +203,10 @@ static void vga_fps_count_blit(uint64_t bytes)
 }
 #endif
 
+/**
+ * @brief Find the writable prefix of a guest range within one translated RAM page.
+ * @return True for a non-empty span. Report committed writes using the returned physical address.
+ */
 static bool vga_guest_write_chunk(vaddr_t addr, size_t wanted, uint8_t **host, size_t *len, paddr_t *paddr_out)
 {
     if (wanted == 0)
@@ -260,11 +257,15 @@ static bool vga_guest_write_chunk(vaddr_t addr, size_t wanted, uint8_t **host, s
     return chunk > 0;
 }
 
+/**
+ * @brief Copy between guest mappings without updating the visible framebuffer.
+ * @return True after copying the exact range, or false before any write if either span is invalid.
+ */
 static bool vga_copy_backing(vaddr_t src, vaddr_t dst, uint32_t bytes)
 {
-    /* This command never touches visible pixels. Keep each transfer inside
-     * one mapping on each side so the normal read and write permission checks
-     * cover every byte before any destination memory can change. */
+    // This command never touches visible pixels. Keep each transfer inside
+    // one mapping on each side so the normal read and write permission checks
+    // cover every byte before any destination memory can change.
     if (!src || !dst || bytes == 0 || bytes > VGA_PAGE_SIZE)
         return false;
 
@@ -277,13 +278,14 @@ static bool vga_copy_backing(vaddr_t src, vaddr_t dst, uint32_t bytes)
     if (!vga_guest_write_chunk(dst, bytes, &destination, &available, &address) || available != bytes)
         return false;
 
-    /* Distinct virtual addresses can alias one physical page. As for a
-     * screen capture, report the committed range even for identical data. */
+    // Distinct virtual addresses can alias one physical page. As for a
+    // screen capture, report the committed range even for identical data.
     memmove(destination, source, bytes);
     paddr_written(address, bytes);
     return true;
 }
 
+/** @brief Copy a packed guest pixel rectangle into the framebuffer one translated span at a time. */
 static void vga_blit_from_guest(vaddr_t src, int x, int y, int w, int h)
 {
     if (src == 0 || w <= 0 || h <= 0)
@@ -297,13 +299,8 @@ static void vga_blit_from_guest(vaddr_t src, int x, int y, int w, int h)
 
     for (int row = 0; row < h; row++)
     {
-        /*
-         * The source pointer comes from guest software, so it may be a user
-         * virtual address rather than a host pointer.  Translate a page at a
-         * time and copy into NEMU-owned framebuffer memory; treating it as a
-         * direct host address was tempting for batching but breaks once paging
-         * or user buffers enter the path.
-         */
+        // Adjacent bytes of a row can reside on unrelated physical pages.
+        // Translate each remaining span again at the next page boundary.
         size_t done = 0;
         uint8_t *dst = (uint8_t *)vmem + ((size_t)(y + row) * (size_t)sw + (size_t)x) * sizeof(uint32_t);
         vaddr_t row_src = src + (vaddr_t)((size_t)row * row_bytes);
@@ -328,12 +325,8 @@ static void vga_capture_to_guest(vaddr_t dst)
 {
     Assert(dst != 0, "vga: null capture destination");
 
-    /*
-     * Capture is deliberately host-side: NEMU already owns the authoritative
-     * hidden framebuffer, so copying it here avoids a guest loop that would spend
-     * one instruction stream on a full-screen memcpy whenever nanos-lite switches
-     * away from a stale foreground app.
-     */
+    // NEMU already owns the hidden framebuffer. Copying it here saves the
+    // guest a full-screen copy loop on a foreground switch.
     size_t done = 0;
     const size_t bytes = screen_size();
 
@@ -481,12 +474,10 @@ static void vmem_io_handler(uint32_t offset, int len, bool is_write)
     }
     else
     {
-        /*
-         * A single linear MMIO span can cover the tail of one row, full
-         * middle rows, and the head of the last row. Marking full rows is
-         * conservative, correct, and still much cheaper than uploading the
-         * whole 800x600 texture for small app canvases.
-         */
+        // A single linear MMIO span can cover the tail of one row, full
+        // middle rows, and the head of the last row. Marking full rows is
+        // conservative, correct, and still much cheaper than uploading the
+        // whole 800x600 texture for small app canvases.
         mark_vmem_dirty_rect(0, start_row, width - 1, end_row);
     }
 }
@@ -506,9 +497,9 @@ void vga_handle_window_event(const SDL_WindowEvent *event)
         return;
     }
 
-    /* The host can lose its back buffer even when an idle guest has made
-     * no framebuffer writes. Coalesce these notifications until the next
-     * presentation, using the final renderer size rather than event sizes. */
+    // The host can lose its back buffer even when an idle guest has made
+    // no framebuffer writes. Coalesce these notifications until the next
+    // presentation and sample the final renderer size there.
     switch (event->event)
     {
     case SDL_WINDOWEVENT_SIZE_CHANGED:
@@ -573,11 +564,8 @@ static SDL_Rect screen_dst_rect()
     int64_t w_from_height = (int64_t)out_h * SCREEN_W / SCREEN_H;
     int64_t h_from_width = (int64_t)out_w * SCREEN_H / SCREEN_W;
 
-    /*
-     * Preserve the guest aspect ratio in a resizable host window.  This is a
-     * visual rule and an input rule: vga_translate_mouse_position() uses the same
-     * rectangle to undo letterboxing before mouse coordinates reach the guest.
-     */
+    // Preserve the guest aspect ratio. vga_translate_mouse_position() uses
+    // this same rectangle to undo letterboxing when mapping input coordinates.
 
     if (h_from_width <= out_h)
     {
@@ -612,14 +600,12 @@ void vga_translate_mouse_position(int *x, int *y)
         return;
     }
 
-    /*
-     * SDL reports mouse positions in resized window coordinates.  The guest
-     * framebuffer is rendered into screen_dst_rect(), which may be letterboxed
-     * when the window aspect ratio differs from the guest aspect ratio.  Undo
-     * that render transform before exposing the position through the mouse
-     * device, otherwise ONScripter sees a cursor shifted away from the visual
-     * image after the host window is resized.
-     */
+    // SDL reports mouse positions in resized window coordinates.  The guest
+    // framebuffer is rendered into screen_dst_rect(), which may be letterboxed
+    // when the window aspect ratio differs from the guest aspect ratio.  Undo
+    // that render transform before exposing the position through the mouse
+    // device, otherwise ONScripter sees a cursor shifted away from the visual
+    // image after the host window is resized.
     int64_t guest_x = (int64_t)(*x - dst.x) * (int64_t)width / (int64_t)dst.w;
     int64_t guest_y = (int64_t)(*y - dst.y) * (int64_t)height / (int64_t)dst.h;
 
@@ -688,11 +674,9 @@ static inline void update_screen()
 void vga_translate_mouse_position(int *x, int *y)
 {
     assert(x != NULL && y != NULL);
-    /*
-     * Headless VGA still exposes framebuffer/control MMIO because AM probes the
-     * device even during performance runs.  With no host window transform to
-     * undo, translation only normalises negative scripted coordinates.
-     */
+    // Headless VGA still exposes framebuffer/control MMIO because AM probes the
+    // device even during performance runs.  With no host window transform to
+    // undo, translation only normalises negative scripted coordinates.
 
     if (*x < 0)
         *x = 0;
@@ -719,8 +703,8 @@ void vga_update_screen()
 #if defined(CONFIG_VGA_SHOW_SCREEN) && !defined(CONFIG_TARGET_AM)
     else if (redraw_pending)
     {
-        /* Only a guest sync publishes dirty pixels. Reuse the last complete
-         * texture without changing the guest's pending writes or FPS count. */
+        // Only a guest sync publishes dirty pixels. Reuse the last complete
+        // texture without changing the guest's pending writes or FPS count.
         present_texture();
     }
 #endif
@@ -729,27 +713,21 @@ void vga_update_screen()
 void init_vga()
 {
     vgactl_port_base = (uint32_t *)new_space(VGACTL_NR_REGS * sizeof(uint32_t));
-    /*
-     * Establish deterministic reset state before exposing direct reads. SYNC
-     * and the passive blit/capture staging words must not inherit allocator
-     * contents, which could otherwise trigger work or leak arbitrary bytes.
-     */
+    // Establish deterministic reset state before exposing direct reads. SYNC
+    // and the passive blit/capture staging words must not inherit allocator
+    // contents, which could otherwise trigger work or leak arbitrary bytes.
     memset(vgactl_port_base, 0, VGACTL_NR_REGS * sizeof(uint32_t));
     vgactl_port_base[NEMU_VGACTL_INFO] = (screen_width() << 16) | screen_height();
 #ifdef CONFIG_HAS_PORT_IO
     add_pio_map("vgactl", CONFIG_VGA_CTL_PORT, vgactl_port_base, VGACTL_NR_REGS * sizeof(uint32_t), vgactl_io_handler);
 #else
-    /*
-     * Every VGACTL read observes only the current register backing: the handler
-     * returns immediately when is_write is false.  Opt in explicitly so the
-     * RV64 JIT may bypass the callback for all architectural integer widths.
-     */
+    // VGACTL reads only observe the current register backing. The handler
+    // returns immediately when is_write is false. Opt in explicitly so the
+    // RV64 JIT may bypass the callback for all architectural integer widths.
     add_mmio_map_with_direct_read("vgactl", CONFIG_VGA_CTL_MMIO, vgactl_port_base, VGACTL_NR_REGS * sizeof(uint32_t), vgactl_io_handler,
                                   IO_MAP_DIRECT_READ_ALL);
-    /*
-     * The blitter consumes SRC, POS and SIZE only when BLIT_CMD is written.
-     * Register their contiguous staging words for aligned word stores.
-     */
+    // The blitter consumes SRC, POS and SIZE only when BLIT_CMD is written.
+    // Register their contiguous staging words for aligned word stores.
     _Static_assert(NEMU_VGACTL_BLIT_POS == NEMU_VGACTL_BLIT_SRC + 1u && NEMU_VGACTL_BLIT_SIZE == NEMU_VGACTL_BLIT_SRC + 2u,
                    "VGA blit staging registers must be contiguous");
     add_mmio_direct_write_region(CONFIG_VGA_CTL_MMIO + NEMU_VGACTL_BLIT_SRC * (uint32_t)sizeof(uint32_t), 3u * sizeof(uint32_t), IO_MAP_DIRECT_WRITE_4);

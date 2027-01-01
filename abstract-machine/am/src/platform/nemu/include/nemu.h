@@ -1,3 +1,6 @@
+/// @file
+/// @brief Register layouts and platform constants shared by AM and NEMU.
+
 #pragma once
 
 #ifndef NEMU_PLATFORM_CONSTANTS_ONLY
@@ -25,32 +28,28 @@
 
 #define MMIO_BASE 0xa0000000
 
-/* These addresses are part of the guest/device ABI: AM code must treat them
- * as fixed MMIO registers, while NEMU supplies the implementation behind each
- * range.  Keep framebuffer and audio sample storage outside the small control
- * page because bulk pixel/sample traffic would otherwise overlap registers.
- */
+// AM and NEMU share these fixed register addresses. Keep framebuffer and
+// sample storage outside the control page to avoid overlapping registers.
 #define KBD_ADDR (DEVICE_BASE + 0x0000060)
 #define MOUSE_ADDR (DEVICE_BASE + 0x0000070)
 #define RTC_ADDR (DEVICE_BASE + 0x0000048)
 #define VGACTL_ADDR (DEVICE_BASE + 0x0000100)
 
 #define SERIAL_PORT (DEVICE_BASE + 0x00003f8)
-/* Preserve the byte data port and 16550 line-status bits 0, 5 and 6.
- * TX_SRC and TX_SIZE are NEMU extensions. A 32-bit size write synchronously
- * submits a guest virtual range. Reading it back returns bytes accepted. */
+/// UART byte offsets and line-status masks shared by AM and the device model.
+/// NEMU retains the 16550 data port and line-status bits 0, 5 and 6.
 enum
 {
-    NEMU_UART_DATA = 0,
-    NEMU_UART_LSR = 5,
-    NEMU_UART_RX_READY = 0x01,
-    NEMU_UART_RX_ERROR = 0x02,
-    NEMU_UART_RX_EOF = 0x80,
-    NEMU_UART_TX_EMPTY = 0x60,
-    NEMU_UART_TX_SRC = 8,
-    NEMU_UART_TX_SIZE = 12,
-    NEMU_UART_REG_BYTES = 16,
-    NEMU_UART_MAX_WRITE = 4096,
+    NEMU_UART_DATA = 0,         ///< Read one queued byte or write one console byte.
+    NEMU_UART_LSR = 5,          ///< Read the line status without consuming input.
+    NEMU_UART_RX_READY = 0x01,  ///< A DATA read will consume a valid byte.
+    NEMU_UART_RX_ERROR = 0x02,  ///< The host input stream failed.
+    NEMU_UART_RX_EOF = 0x80,    ///< Input ended or was disabled.
+    NEMU_UART_TX_EMPTY = 0x60,  ///< Synchronous output leaves both transmit stages empty.
+    NEMU_UART_TX_SRC = 8,       ///< Stage a 32-bit guest virtual source address.
+    NEMU_UART_TX_SIZE = 12,     ///< Write a 32-bit count to submit, then read back bytes accepted.
+    NEMU_UART_REG_BYTES = 16,   ///< Size of the entire mapped register bank.
+    NEMU_UART_MAX_WRITE = 4096, ///< Byte limit for a single bulk submission.
 };
 
 enum
@@ -62,19 +61,15 @@ enum
     NEMU_RTC_EPOCH_US_LO = 0x10u,
     NEMU_RTC_EPOCH_US_HI = 0x14u,
     NEMU_RTC_MMIO_SIZE = 0x18u,
-    NEMU_RTC_CPU_US_LO = 0x20u, /* A separate 8-byte range after the keyboard. */
+    NEMU_RTC_CPU_US_LO = 0x20u, // A separate 8-byte range after the keyboard.
 };
 
-/*
- * The registers below are NEMU-private extensions in the VGA control page.
- * They are shared between the NEMU platform implementation in AM and the NEMU
- * device model so both sides agree on the same compact register layout.
- *
- * These values are not public AM GPU events. Portable AM code should continue
- * to use the normal AM_GPU_* interfaces; only platform-specific NEMU glue may
- * issue these commands to batch framebuffer copies or request a hidden
- * framebuffer capture.
- */
+// The registers below are NEMU-private extensions in the VGA control page.
+// They are shared between the NEMU platform implementation in AM and the NEMU
+// device model so both sides agree on the same compact register layout.
+//
+// Portable AM code uses the AM_GPU_* interfaces. Only the NEMU platform
+// issues these commands to batch framebuffer copies or capture a hidden buffer.
 enum
 {
     NEMU_VGACTL_INFO = 0u,
@@ -88,12 +83,12 @@ enum
 };
 
 #define NEMU_VGACTL_BLIT_CMD_COPY 1u
-/* CURSOR uses BLIT_SRC as a shape number, never as a guest address.
- * Keeping the command in the existing block lets older devices ignore it. */
+// CURSOR uses BLIT_SRC as a shape number, never as a guest address.
+// Keeping the command in the existing block lets older devices ignore it.
 #define NEMU_VGACTL_BLIT_CMD_CURSOR 2u
-/* BACKING copies a single page-bounded byte range between guest mappings.
- * SRC and POS are source and destination addresses. SIZE is the byte count.
- * Only an explicit acknowledgement permits skipping the guest fallback. */
+// BACKING copies a single page-bounded byte range between guest mappings.
+// SRC and POS are source and destination addresses. SIZE is the byte count.
+// Only an explicit acknowledgement permits skipping the guest fallback.
 #define NEMU_VGACTL_BLIT_CMD_BACKING 3u
 #define NEMU_VGACTL_BLIT_BACKING_DONE 4u
 #define NEMU_VGACTL_CAPTURE_CMD_COPY 1u
@@ -102,11 +97,9 @@ enum
 #define DISK_ADDR (DEVICE_BASE + 0x0000300)
 #define FB_ADDR (MMIO_BASE + 0x1000000)
 
-/*
- * Ethernet uses MMIO on every ISA. Control offsets are in bytes, accessed as
- * aligned 32-bit words. The two data windows use byte accesses, without FCS.
- * TX_LEN advertises available capacity. RX_LEN remains stable until RX_ACK.
- */
+// Ethernet uses MMIO on every ISA. Control offsets are in bytes, accessed as
+// aligned 32-bit words. The two data windows use byte accesses, without FCS.
+// TX_LEN advertises available capacity. RX_LEN remains stable until RX_ACK.
 #define NEMU_NET_ADDR (MMIO_BASE + 0x1000u)
 
 enum
@@ -125,10 +118,8 @@ enum
     NEMU_NET_MMIO_SIZE = 0x1000,
 };
 
-/*
- * Loopback and slirp retain this default MAC. Read AM_NET_MAC for the
- * actual station address. The IPv4 constants describe slirp only.
- */
+// Loopback and slirp retain this default MAC. Read AM_NET_MAC for the
+// actual station address. The IPv4 constants describe slirp only.
 #define NEMU_NET_GUEST_MAC \
     { \
         0x02, 0x00, 0x00, 0x00, 0x02, 0x0f \
@@ -142,8 +133,8 @@ enum
     NEMU_NET_GUEST_IP = NEMU_NET_NETWORK + 15,
 };
 
-/* Each synthesiser has a separate MMIO bank, even on x86. The first
- * bank retains the original SC-55 address, register layout and commands. */
+// Each synthesiser has a separate MMIO bank, even on x86. The first
+// bank retains the original SC-55 address, register layout and commands.
 enum
 {
     NEMU_SYNTH_SC55,
@@ -154,9 +145,9 @@ enum
 
 #define NEMU_SYNTH_ADDR(model) (MMIO_BASE + 0x240u + (model) * NEMU_SYNTH_MMIO_SIZE)
 
-/* OPEN takes the sample rate in ARG. Both MIDI inputs and RENDER take a
- * byte count in ARG and a block-aligned guest physical address in DMA.
- * RENDER writes complete stereo frames. CMD completes before OK is read. */
+// OPEN takes the sample rate in ARG. Both MIDI inputs and RENDER take a
+// byte count in ARG and a block-aligned guest physical address in DMA.
+// RENDER writes complete stereo frames. CMD completes before OK is read.
 enum
 {
     NEMU_SYNTH_DMA = 0,
@@ -170,17 +161,17 @@ enum
 {
     NEMU_SYNTH_OPEN = 1,
     NEMU_SYNTH_CLOSE = 2,
-    NEMU_SYNTH_MIDI = 3, /* Port A */
+    NEMU_SYNTH_MIDI = 3, // Port A
     NEMU_SYNTH_RENDER = 4,
-    NEMU_SYNTH_STATUS = 5, /* Returns outstanding bytes across both ports in ARG. */
+    NEMU_SYNTH_STATUS = 5, // Returns outstanding bytes across both ports in ARG.
     NEMU_SYNTH_MIDI_B = 8,
 };
 
 enum
 {
-    NEMU_SYNTH_FRAME_BYTES = 4, /* signed 16-bit stereo */
+    NEMU_SYNTH_FRAME_BYTES = 4, // signed 16-bit stereo
     NEMU_SYNTH_BLOCK_BYTES = 4096,
-    NEMU_SYNTH_MIN_RATE = 8000, /* At most 128 ms of firmware time per DMA block. */
+    NEMU_SYNTH_MIN_RATE = 8000, // At most 128 ms of firmware time per DMA block.
 };
 
 #define NEMU_MAX_SCREEN_W 1024
@@ -195,14 +186,16 @@ extern char _pmem_start;
 
 #define AUDIO_SBUF_SIZE 0x10000
 
-/* The network controller immediately follows the common I/O page. */
+// The network controller immediately follows the common I/O page.
 #define NEMU_CONTROL_END (NEMU_NET_ADDR + NEMU_NET_MMIO_SIZE)
 
+// The final three mappings cover the device registers and network buffers,
+// the audio sample buffer and the SD host registers, in that order.
 #define NEMU_PADDR_SPACE \
     RANGE(&_pmem_start, PMEM_END), RANGE(FB_ADDR, FB_ADDR + NEMU_FB_SIZE_MAX), \
-        RANGE(MMIO_BASE, NEMU_CONTROL_END),                        /* device registers and network buffers */ \
-        RANGE(AUDIO_SBUF_ADDR, AUDIO_SBUF_ADDR + AUDIO_SBUF_SIZE), /* audio sample buffer */ \
-        RANGE(SDCARD_ADDR, SDCARD_ADDR + 0x1000)                   /* SD host registers */
+        RANGE(MMIO_BASE, NEMU_CONTROL_END),                          \
+        RANGE(AUDIO_SBUF_ADDR, AUDIO_SBUF_ADDR + AUDIO_SBUF_SIZE),   \
+        RANGE(SDCARD_ADDR, SDCARD_ADDR + 0x1000)
 
 typedef uintptr_t PTE;
 

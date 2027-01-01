@@ -2,6 +2,8 @@
 #include <proc.h>
 #include "pagewalk.h"
 
+// Each live page has one reference per owner. A memory file retains its
+// backing pages independently of any process mapping them.
 static uint16_t *page_refs;
 static uintptr_t page_start;
 static size_t page_count;
@@ -14,11 +16,6 @@ static uintptr_t page_round_up(uintptr_t value)
     return (value + PGSIZE - 1u) & ~(uintptr_t)(PGSIZE - 1u);
 }
 
-/*
- * A reference belongs to either an allocated page or one installed mapping.
- * Memory files keep their allocation reference while mappings retain another;
- * closing an fd therefore cannot release memory still visible to a process.
- */
 void *new_page(size_t count)
 {
     if (count == 0 || count > available_pages)
@@ -62,11 +59,9 @@ void *new_page(size_t count)
             break;
         }
 
-        /*
-         * Restart across the complete array. Limiting this pass to the pages
-         * before search_start would split a physically contiguous free run at
-         * that search boundary and could reject an allocation that fits.
-         */
+        // Restart across the complete array. Limiting this pass to the pages
+        // before search_start would split a physically contiguous free run at
+        // that search boundary and could reject an allocation that fits.
         begin = 0;
     }
 
@@ -125,23 +120,27 @@ bool mm_mapping_pages_available(size_t bytes)
 {
     assert(bytes % PGSIZE == 0);
 
-    /* A 4 KiB table holds 512 Sv39 PTEs or 1024 32-bit PTEs. Budget for
-     * the smaller fan-out. Four extra pages cover partially filled tables
-     * at either end and the upper level of the 1 GiB Sv39 user range.
-     * AM may allocate these tables inside map(), where failure is fatal. */
+    // A 4 KiB table holds 512 Sv39 PTEs or 1024 32-bit PTEs. Charge one
+    // table per full group of 512 pages. Four spare pages cover partial
+    // tables at both ends and the upper level of the 1 GiB Sv39 user range.
+    // AM allocates missing tables inside map(), where failure is fatal.
     const size_t min_entries = PGSIZE / sizeof(uint64_t);
     const size_t spare_tables = 4;
     const size_t pages = bytes / PGSIZE;
     return pages + pages / min_entries + spare_tables <= free_page_count();
 }
 
+/**
+ * @brief Provide zeroed physical pages for AM page tables and heap growth.
+ * @pre The caller has ensured a contiguous run for the positive, page-aligned byte count.
+ */
 static void *pg_alloc(int bytes)
 {
     assert(bytes > 0 && bytes % PGSIZE == 0);
 
-    /* Page boundaries are naturally aligned on all four targets. Clear
-     * whole words before exposing a reused page. The byte loop in klib
-     * otherwise holds up every runnable thread during large brk calls. */
+    // Page boundaries are naturally aligned on all four targets. Clear
+    // whole words before exposing a reused page. The byte loop in klib
+    // otherwise holds up every runnable thread during large brk calls.
     typedef uintptr_t PageWord __attribute__((__may_alias__));
     _Static_assert(PGSIZE % sizeof(PageWord) == 0, "A page must contain whole words");
     PageWord *page = new_page((size_t)bytes / PGSIZE);
@@ -155,6 +154,11 @@ static void *pg_alloc(int bytes)
     return page;
 }
 
+/**
+ * @brief Extend the current heap to an absolute byte address, mapping only new pages.
+ * @param brk Requested break. A lower or equal value leaves the existing heap intact.
+ * @return Zero for success or a no-op, or -1 if the extension cannot be mapped.
+ */
 int mm_brk(uintptr_t brk)
 {
     if (brk == 0 || current == NULL || brk <= current->max_brk)
@@ -162,6 +166,8 @@ int mm_brk(uintptr_t brk)
         return 0;
     }
 
+    // The break is byte-granular. The old last page already covers any
+    // growth up to its end, so the first new mapping starts at that boundary.
     const uintptr_t begin = page_round_up(current->max_brk);
     const uintptr_t end = page_round_up(brk);
     const uintptr_t stack_base = (uintptr_t)current->as.area.end - NANOS_STACK_RESERVED;
@@ -171,6 +177,7 @@ int mm_brk(uintptr_t brk)
         return -1;
     }
 
+    // A thread's guard has no PTE. Check reservations as well as page tables.
     for (size_t i = 0; i < NANOS_MAX_MAPPINGS; i++)
     {
         const NanosMapping *mapping = &current->mappings[i];
@@ -186,11 +193,8 @@ int mm_brk(uintptr_t brk)
         return -1;
     }
 
-    /*
-     * Check the whole extension before allocating. On x86, a nominal user
-     * address can sit below a borrowed supervisor directory; even an empty
-     * leaf there belongs to the kernel and must not become a heap page.
-     */
+    // Check the whole extension before allocating. On x86 even an empty
+    // leaf beneath a borrowed supervisor directory belongs to the kernel.
     for (uintptr_t address = begin; address < end; address += PGSIZE)
     {
         if (!nanos_pagewalk_can_map_user_page(current->as.ptr, address))
@@ -210,17 +214,21 @@ int mm_brk(uintptr_t brk)
     return 0;
 }
 
+/**
+ * @brief Initialise page accounting before AM can allocate its first page table.
+ * @pre The AM heap is exclusively available to the kernel.
+ */
 void init_mm(void)
 {
-    /* Nanos owns the entire AM heap, including during early boot. Calling
-     * klib malloc would place its block headers over the page references.
-     * AM page tables must use the pg_alloc/free_page callbacks below. */
+    // Nanos owns the entire AM heap, including during early boot. Calling
+    // klib malloc would place its block headers over the page references.
+    // AM page tables must use the pg_alloc/free_page callbacks below.
     const uintptr_t begin = page_round_up((uintptr_t)heap.start);
     const uintptr_t end = (uintptr_t)heap.end & ~(uintptr_t)(PGSIZE - 1u);
     assert(end > begin);
 
-    /* Size the uint16_t reference table for the full span, then exclude
-     * its own pages. Only page_start and above can be handed to callers. */
+    // Size the uint16_t reference table for the full span, then exclude
+    // its own pages. Only page_start and above can be handed to callers.
     const size_t maximum_pages = (end - begin) / PGSIZE;
     page_refs = (uint16_t *)begin;
     page_start = page_round_up(begin + maximum_pages * sizeof(*page_refs));

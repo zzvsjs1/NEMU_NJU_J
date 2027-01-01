@@ -16,13 +16,22 @@
 #endif
 
 static uint8_t *serial_base;
+// Only DATA reads advance next. Repeated status probes see the same prefix.
 static uint8_t input[4096];
 static size_t next, end;
+// EOF also represents a disabled receiver. Zero allows another refill.
 static uint8_t rx_state = NEMU_UART_RX_EOF;
 
 #ifndef CONFIG_TARGET_AM
 static int input_fd = -1;
 
+/**
+ * @brief Select a receive stream for the lifetime of the emulator.
+ *
+ * An unset NEMU_SERIAL_INPUT uses the build default. An empty value or
+ * "off" disables input. Only batch runs can use "stdin" because interactive
+ * SDB reads its commands there. Any other value must name an existing FIFO.
+ */
 static void open_input(void)
 {
     const char *source = getenv("NEMU_SERIAL_INPUT");
@@ -44,8 +53,8 @@ static void open_input(void)
     }
     else
     {
-        /* The operator owns the FIFO. Keep a writer open so a sender can
-         * disconnect and reconnect without causing a permanent guest EOF. */
+        // Keep a writer open so a sender can reconnect without exposing
+        // permanent EOF to the guest when the last external writer closes.
         input_fd = open(source, O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
         if (input_fd < 0)
         {
@@ -63,8 +72,12 @@ static void open_input(void)
     rx_state = 0;
 }
 
-/* Only the CPU thread reads this stream. Poll before reading stdin to leave
- * the calling shell's file flags and terminal line discipline untouched. */
+/**
+ * @brief Probe an empty receive buffer once from the CPU thread.
+ *
+ * Polling leaves the shell's stdin flags and terminal settings intact.
+ * Transient interruptions allow a later probe. EOF and hard errors persist.
+ */
 static void refill(void)
 {
     if (next != end || rx_state)
@@ -81,6 +94,8 @@ static void refill(void)
         return;
     }
 
+    // A hangup can accompany unread pipe data. Only a zero-byte read
+    // confirms that the guest has drained the stream.
     const ssize_t bytes = read(input_fd, input, sizeof(input));
     if (bytes > 0)
     {
@@ -94,13 +109,17 @@ static void refill(void)
 }
 #endif
 
+/**
+ * @brief Forward a binary span to the AM console or host standard error.
+ * @return Bytes accepted before completion or the first unrecoverable write.
+ */
 static size_t transmit(const uint8_t *bytes, size_t length)
 {
 #ifdef CONFIG_TARGET_AM
     return putbuf(bytes, length);
 #else
-    /* A submission is visible even without a newline. Do not change the
-     * buffering of emulator diagnostics or wait for the next device tick. */
+    // Bypass stdio so prompts without a newline reach the host immediately
+    // while emulator diagnostics retain their usual buffering.
     size_t done = 0;
     while (done < length)
     {
@@ -116,6 +135,13 @@ static size_t transmit(const uint8_t *bytes, size_t length)
 #endif
 }
 
+/**
+ * @brief Send a bounded UART request using the issuing CPU's address space.
+ * @param source First guest virtual address in the 32-bit register window.
+ * @param size Requested byte count for this submission.
+ * @return Length of the accepted prefix, including progress before a failed
+ *         translation or short host write. An invalid range returns zero.
+ */
 static uint32_t transmit_guest(uint32_t source, uint32_t size)
 {
     if (size == 0 || size > NEMU_UART_MAX_WRITE || size - 1 > UINT32_MAX - source)
@@ -137,6 +163,12 @@ static uint32_t transmit_guest(uint32_t source, uint32_t size)
     return done;
 }
 
+/**
+ * @brief Serve byte-wide UART accesses and the synchronous bulk transmit registers.
+ * @param offset Byte offset within the mapped register bank.
+ * @param len Access width in bytes.
+ * @param is_write True after a guest store, false before a guest load.
+ */
 static void serial_io_handler(uint32_t offset, int len, bool is_write)
 {
     if (offset == NEMU_UART_DATA && len == 1 && is_write)
@@ -161,6 +193,8 @@ static void serial_io_handler(uint32_t offset, int len, bool is_write)
     {
         if (offset == NEMU_UART_TX_SIZE && is_write)
         {
+            // TX_SRC only stages the address. A TX_SIZE store commits the
+            // request and replaces its length with the count for readback.
             uint32_t *regs = (uint32_t *)serial_base;
             regs[NEMU_UART_TX_SIZE / 4] = transmit_guest(regs[NEMU_UART_TX_SRC / 4], regs[NEMU_UART_TX_SIZE / 4]);
         }
@@ -170,6 +204,7 @@ static void serial_io_handler(uint32_t offset, int len, bool is_write)
     panic("unsupported UART access at offset %u, width %d", offset, len);
 }
 
+/** @brief Attach the UART register bank to the configured port or memory bus. */
 void init_serial(void)
 {
 #ifndef CONFIG_TARGET_AM

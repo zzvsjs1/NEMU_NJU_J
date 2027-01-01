@@ -12,18 +12,10 @@
 #define FAT32_BAD_CLUSTER 0x0ffffff7u
 #define FAT32_ENTRY_MASK 0x0fffffffu
 #define FAT32_SECTOR_SIZE 512u
-/*
- * FAT32 stores each FAT entry in a 32-bit slot, but only the low 28 bits carry
- * the cluster-chain value.  The high four bits are reserved and must be
- * preserved when writing an entry.
- */
+// Each FAT entry holds a 28-bit chain value and four reserved bits.
 #define FAT32_ENTRY_SIZE 4u
 #define FAT32_UNKNOWN_COUNT 0xffffffffu
-/*
- * FSInfo signatures and unknown-count sentinel from the FAT32 specification.
- * Free-count and next-free values are performance hints, not proof that a
- * cluster is usable.
- */
+// These signatures identify an FSInfo sector. Allocation still checks the FAT.
 #define FAT32_FSINFO_LEAD_SIG 0x41615252u
 #define FAT32_FSINFO_STRUCT_SIG 0x61417272u
 #define FAT32_FSINFO_TRAIL_SIG 0xaa550000u
@@ -80,10 +72,8 @@ static int checked_fat_entry_location(const Fat32Volume *vol, uint32_t cluster, 
         return -1;
     }
 
-    /*
-     * Data clusters start at 2.  A validated volume has cluster_count usable
-     * data clusters, so the highest legal data cluster number is count + 1.
-     */
+    // Data clusters start at 2.  A validated volume has cluster_count usable
+    // data clusters, so the highest legal data cluster number is count + 1.
     if (cluster < 2 || (uint64_t)cluster > (uint64_t)vol->cluster_count + 1u)
     {
         return -1;
@@ -180,6 +170,17 @@ int fat32_is_bad_cluster(uint32_t value)
     return (value & FAT32_ENTRY_MASK) == FAT32_BAD_CLUSTER;
 }
 
+/**
+ * @brief Follow one FAT link and batch further consecutive links in the same cache window.
+ * @param vol Mounted volume whose active FAT supplies the links. The cache may be refilled.
+ * @param cluster First data cluster to inspect.
+ * @param limit Maximum number of links to follow, at least one.
+ * @param[out] next_cluster Masked value of the last link. The caller must check for markers.
+ * @return Number of links followed, or -1 on invalid input or read failure.
+ *
+ * A single link may lead to a fragment, an end marker or an invalid value.
+ * For a longer run, each link advances the physical cluster number by one.
+ */
 int fat32_read_fat_run(const Fat32Volume *vol, uint32_t cluster, uint32_t limit, uint32_t *next_cluster)
 {
     uint64_t byte_offset;
@@ -196,12 +197,8 @@ int fat32_read_fat_run(const Fat32Volume *vol, uint32_t cluster, uint32_t limit,
         return -1;
     }
 
-    /*
-     * Sequential FAT walks touch adjacent FAT sectors.  Cache the same amount
-     * that disk.c can move in one bounce-buffer transfer, so validating a large
-     * archive's cluster chain costs one emulated disk command per 128 KiB FAT
-     * range instead of one command per 512-byte FAT sector.
-     */
+    // A single disk transfer can fill the cache. Cap the last window at
+    // the end of this FAT copy so a walk cannot enter the next copy.
     Fat32Volume *cache = (Fat32Volume *)vol;
 
     if (!fat_cache_contains(cache, vol->active_fat, byte_offset, entry_offset))
@@ -238,12 +235,10 @@ int fat32_read_fat_run(const Fat32Volume *vol, uint32_t cluster, uint32_t limit,
         return 1;
     }
 
-    /*
-     * A far seek through an archive can visit millions of entries in a
-     * non-preemptible syscall. Check every link, but pay for the cache lookup
-     * and FAT geometry checks just once per window. Stop before a fragment
-     * so the caller can remember the exact end of the contiguous prefix.
-     */
+    // A far seek through an archive can visit millions of entries in a
+    // non-preemptible syscall. Check every link, but pay for the cache lookup
+    // and FAT geometry checks just once per window. Stop before a fragment
+    // so the caller can remember the exact end of the contiguous prefix.
     const size_t available = (cache->fat_sector_cache_size - cache_offset) / FAT32_ENTRY_SIZE;
     const uint32_t remaining = vol->cluster_count - (cluster - 1u);
 
@@ -268,11 +263,22 @@ int fat32_read_fat_run(const Fat32Volume *vol, uint32_t cluster, uint32_t limit,
     return (int)links;
 }
 
+/**
+ * @brief Read one masked FAT entry, including free, bad and end-of-chain markers.
+ * @return Zero on success, or -1 if the slot cannot be located or read.
+ */
 int fat32_read_fat_entry(const Fat32Volume *vol, uint32_t cluster, uint32_t *next_cluster)
 {
     return fat32_read_fat_run(vol, cluster, 1, next_cluster) == 1 ? 0 : -1;
 }
 
+/**
+ * @brief Update one FAT link and any cached copy of the written entry.
+ * @param vol Volume selecting mirrored writes or a single active FAT.
+ * @param cluster Data cluster whose outgoing link changes.
+ * @param value New link or marker. Only its low 28 bits are stored.
+ * @return Zero on success, or -1 on error. Earlier mirrored writes may already be visible.
+ */
 int fat32_write_fat_entry(const Fat32Volume *vol, uint32_t cluster, uint32_t value)
 {
     if (vol == 0)
@@ -299,11 +305,9 @@ int fat32_write_fat_entry(const Fat32Volume *vol, uint32_t cluster, uint32_t val
             return -1;
         }
 
-        /*
-         * FAT32 stores reserved flags in the high nibble.  Preserve the high bits
-         * from each FAT copy separately, because mirrored copies are allowed to
-         * carry different reserved-bit values.
-         */
+        // FAT32 stores reserved flags in the high nibble.  Preserve the high bits
+        // from each FAT copy separately, because mirrored copies are allowed to
+        // carry different reserved-bit values.
         const uint32_t old_value = get_le32(&sector[entry_offset]);
         const uint32_t new_value = (old_value & 0xf0000000u) | (value & FAT32_ENTRY_MASK);
         put_le32(&sector[entry_offset], new_value);
@@ -326,6 +330,15 @@ int fat32_write_fat_entry(const Fat32Volume *vol, uint32_t cluster, uint32_t val
     return 0;
 }
 
+/**
+ * @brief Load optional allocation hints from the primary FSInfo sector.
+ * @param[in,out] vol Mounted volume with the appropriate read callback already selected.
+ * @return Zero even when the sector is absent or its signatures are invalid,
+ *         or -1 for a null volume or failed sector read.
+ *
+ * A valid signature permits future updates. Each out-of-range hint becomes
+ * FAT32_UNKNOWN_COUNT independently, preserving the other hint if usable.
+ */
 int fat32_load_fsinfo(Fat32Volume *vol)
 {
     uint8_t sector[FAT32_SECTOR_SIZE];
@@ -352,8 +365,8 @@ int fat32_load_fsinfo(Fat32Volume *vol)
         return -1;
     }
 
-    /* FSInfo fixes its three signatures at byte offsets 0, 484 and 508.
-     * The two 32-bit hints follow the middle signature at 488 and 492. */
+    // FSInfo fixes its three signatures at byte offsets 0, 484 and 508.
+    // The two 32-bit hints follow the middle signature at 488 and 492.
     if (get_le32(&sector[0]) != FAT32_FSINFO_LEAD_SIG || get_le32(&sector[484]) != FAT32_FSINFO_STRUCT_SIG ||
         get_le32(&sector[508]) != FAT32_FSINFO_TRAIL_SIG)
     {
@@ -377,6 +390,14 @@ int fat32_load_fsinfo(Fat32Volume *vol)
     return 0;
 }
 
+/**
+ * @brief Write the free count and next candidate to eligible FSInfo copies.
+ * @param vol Volume holding the current allocation hints.
+ * @return Zero on success or when no copy qualifies, or -1 on invalid input or I/O failure.
+ *
+ * Check each primary and backup sector independently. Only sectors inside
+ * the reserved area with all three signatures may be updated.
+ */
 int fat32_flush_fsinfo(const Fat32Volume *vol)
 {
     if (vol == 0)
@@ -429,9 +450,12 @@ int fat32_flush_fsinfo(const Fat32Volume *vol)
     return 0;
 }
 
-/* The FAT change has already committed. Reporting allocation failure here
- * would leak the new cluster, and reporting a failed free could leave a live
- * directory entry pointing at freed space. Continue without on-disk hints. */
+/**
+ * @brief Persist hints after a committed FAT change and disable further updates on error.
+ *
+ * Reporting allocation failure here would leak the new cluster. Reporting
+ * a failed free could leave a live directory entry pointing at freed space.
+ */
 static void flush_allocation_hints(Fat32Volume *vol)
 {
     if (fat32_flush_fsinfo(vol) != 0)
@@ -443,6 +467,13 @@ static void flush_allocation_hints(Fat32Volume *vol)
     }
 }
 
+/**
+ * @brief Reserve and zero a free cluster as a standalone chain.
+ * @param[in,out] vol Volume whose FAT and allocation hints are updated.
+ * @param preferred_after Try its successor first, or pass zero to use the next-free hint.
+ * @param[out] out_cluster New cluster on success. The caller links it to any existing chain.
+ * @return Zero on success, FAT32_NO_SPACE after a full scan, or -1 on other failures.
+ */
 int fat32_alloc_cluster(Fat32Volume *vol, uint32_t preferred_after, uint32_t *out_cluster)
 {
     uint32_t start;
@@ -498,10 +529,17 @@ int fat32_alloc_cluster(Fat32Volume *vol, uint32_t preferred_after, uint32_t *ou
         return 0;
     }
 
-    /* Only a full scan proves exhaustion. FSInfo may be missing or stale. */
+    // Only a full scan proves exhaustion. FSInfo may be missing or stale.
     return FAT32_NO_SPACE;
 }
 
+/**
+ * @brief Clear links as the chain is traversed and update the free-space hints.
+ * @param[in,out] vol Volume owning the chain.
+ * @param first_cluster Head of the chain, or zero for an empty file.
+ * @return Zero on success, or -1 on a broken chain or I/O error. Clusters
+ *         cleared before the failure remain free.
+ */
 int fat32_free_chain(Fat32Volume *vol, uint32_t first_cluster)
 {
     uint32_t cluster = first_cluster;

@@ -1,3 +1,6 @@
+/// @file
+/// @brief Freestanding C library interfaces and allocation guarantees for AM guests.
+
 #pragma once
 
 #include <am.h>
@@ -42,9 +45,15 @@ extern "C"
     void *calloc(size_t nmemb, size_t size);
     void *realloc(void *ptr, size_t size);
     void free(void *ptr);
+
+    /**
+     * @brief Terminate the guest normally, running C++ finalisation on RISC-V NEMU.
+     * @param status Exit code delivered to the platform via halt().
+     */
     void exit(int status) __attribute__((__noreturn__));
 
 #if !defined(__ISA_NATIVE__) || defined(__NATIVE_USE_KLIB__)
+/// Guaranteed payload alignment in bytes. C++ new and delete share this threshold.
 #define KLIB_MALLOC_ALIGNMENT ((size_t)16)
 
     // Read-only klib diagnostics. Capacity excludes the header and requires a

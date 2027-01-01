@@ -139,8 +139,9 @@ int atoi(const char *nptr)
 }
 
 #if defined(__riscv) && defined(__PLATFORM_NEMU)
-// GCC's freestanding std::terminate handler calls abort. It must not
-// re-enter the guest's destructors while unwinding a failed exception.
+/**
+ * @brief Halt from GCC's freestanding terminate handler without re-entering destructors.
+ */
 __attribute__((noreturn)) void abort(void)
 {
     panic("abort");
@@ -158,6 +159,8 @@ void exit(int status)
         __cxa_finalize(NULL);
     }
 
+    // Keep the CRT's unwind support available to object destructors before
+    // walking the linker's finalisation array in reverse priority order.
     for (void (**end)(void) = __fini_array_end; end != __fini_array_start;)
     {
         (*--end)();

@@ -24,6 +24,8 @@ typedef struct
     uint32_t *prev_link;
 } FreeLinks;
 
+// C++ new can delegate ordinary requests directly to malloc. Keep block
+// rounding and the threshold for over-aligned allocations in sync.
 #define ALIGNMENT KLIB_MALLOC_ALIGNMENT
 #define ALLOCATED ((size_t)1)
 #define MIN_BLOCK_SIZE ROUNDUP(sizeof(Block) + sizeof(FreeLinks), ALIGNMENT)
@@ -44,15 +46,19 @@ static uint32_t bins[LAST_BIN + 1];
 static size_t first_bin = LAST_BIN;
 static uintptr_t heap_limit;
 
-// Encode links as distances from the exclusive heap limit. No valid block
-// lives there, so zero acts as the null link even on heaps above 4 GiB.
+/**
+ * @brief Decode a free-list link relative to the exclusive heap limit.
+ * @pre The offset is non-zero. The limit lies outside the heap, so zero can represent an empty link.
+ */
 static Block *block_at(size_t offset)
 {
     return (Block *)(heap_limit - offset);
 }
 
-// Align the payload following the eight-byte header.
-// init_heap checks for overflow before computing this address.
+/**
+ * @brief Locate the first header so that the following payload satisfies KLIB_MALLOC_ALIGNMENT.
+ * @pre Heap initialisation has checked that rounding the address cannot overflow.
+ */
 static uintptr_t first_block_address(void)
 {
     return ROUNDUP((uintptr_t)heap.start + sizeof(Block), ALIGNMENT) - sizeof(Block);
@@ -98,8 +104,10 @@ static FreeLinks *links(Block *block)
 }
 
 #if defined(KLIB_HEAP_CHECK) && !defined(NDEBUG)
-// Opt in to a linear walk after each change when diagnosing corruption.
-// Count free blocks independently to catch missing links and bound cycles.
+/**
+ * @brief Cross-check physical blocks and free lists after a change in diagnostic builds.
+ * @note The independent count of free blocks bounds traversal even if the links form a cycle.
+ */
 static void check_heap(void)
 {
     uintptr_t cursor = first_block_address();
@@ -157,8 +165,10 @@ static void unlink_free(Block *block)
     }
 }
 
-// Adjacent free blocks are always coalesced before insertion. This makes
-// both neighbours allocated (or absent) and bounds merging to two unlinks.
+/**
+ * @brief Link a fully coalesced span into its size class.
+ * @pre Both neighbours are allocated or absent, keeping the next merge bounded to two unlinks.
+ */
 static void insert_free(Block *block, size_t size)
 {
     block->size_flags = size;
@@ -225,8 +235,11 @@ static size_t request_size(size_t bytes)
     return ROUNDUP(bytes + sizeof(Block), ALIGNMENT);
 }
 
-// The caller owns the whole span and has detached any free blocks in it.
-// Preserve the left boundary tag: realloc can have a free predecessor.
+/**
+ * @brief Commit an allocation and return any aligned remainder to the free lists.
+ * @pre The caller has detached all free blocks in the span.
+ * @note Preserve the left boundary tag because realloc may have a free predecessor.
+ */
 static inline void allocate_span(Block *block, size_t available, size_t needed)
 {
     block->size_flags = needed | ALLOCATED;

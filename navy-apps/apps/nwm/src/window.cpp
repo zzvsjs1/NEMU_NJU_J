@@ -91,7 +91,7 @@ Window::Window(WindowManager *wm, const char *cmd, const char *const *argv, cons
 
         snprintf(this->title, sizeof(this->title), "%s", title);
 
-        /* The manager keeps only its two pipe ends after a successful fork. */
+        // The manager keeps only its two pipe ends after a successful fork.
         if (pipe2(nwm_to_app, O_NONBLOCK | O_CLOEXEC) < 0 ||
             pipe2(app_to_nwm, O_NONBLOCK | O_CLOEXEC) < 0)
         {
@@ -109,12 +109,14 @@ Window::Window(WindowManager *wm, const char *cmd, const char *const *argv, cons
             return;
         }
 
+        // The client inherits the existing scheduling group on Nanos.
+        // Its PID identifies the window leader when waitpid returns.
         pid_t p = fork();
 
         if (p == 0)
         { // child
 #ifdef __ISA_NATIVE__
-          // install a parent death signal in the chlid
+            // Ask the host to terminate the child if the manager exits.
             int r = prctl(PR_SET_PDEATHSIG, SIGTERM);
 
             if (r == -1)
@@ -124,11 +126,9 @@ Window::Window(WindowManager *wm, const char *cmd, const char *const *argv, cons
             }
 #endif
 
-            /*
-             * Save every source above the reserved ABI descriptors before
-             * remapping.  Otherwise an early dup2() could overwrite a source
-             * needed for the next descriptor when fd 3, 4 or 5 was initially free.
-             */
+            // Save every source above the reserved ABI descriptors before
+            // remapping.  Otherwise an early dup2() could overwrite a source
+            // needed for the next descriptor when fd 3, 4 or 5 was initially free.
             const int sources[] = {nwm_to_app[0], app_to_nwm[1], fbdev_fd};
             int saved[3];
 
@@ -159,7 +159,7 @@ Window::Window(WindowManager *wm, const char *cmd, const char *const *argv, cons
             }
 
 #ifdef __ISA_NATIVE__
-            /* Host SDL may have private descriptors beyond our own pipe ends. */
+            // Host SDL may have private descriptors beyond our own pipe ends.
             const long max_fd = sysconf(_SC_OPEN_MAX);
 
             for (int fd = 6; fd < max_fd; fd++)
@@ -211,13 +211,13 @@ bool Window::resize(int width, int height)
 
     if (choose_client_size)
     {
-        /* NTerm's zero-size request means a client area that fits this display. */
+        // NTerm's zero-size request means a client area that fits this display.
         width = wm->w - 2 * border_px;
         height = wm->h - 2 * border_px - title_px;
         move(0, 0);
     }
 
-    /* Reject malformed requests before either allocation or pixel indexing. */
+    // Reject malformed requests before either allocation or pixel indexing.
     if (width <= 0 || height <= 0 || width > wm->w || height > wm->h)
     {
         fprintf(stderr, "nwm: invalid canvas size %d x %d\n", width, height);
@@ -259,8 +259,8 @@ bool Window::resize(int width, int height)
 
     if (fbdev_fd != -1)
     {
-        /* Preserve the pixel-only handshake if the extra word would require
-         * a page the guest cannot allocate. Both sides use the agreed length. */
+        // Preserve the pixel-only handshake if the extra word would require
+        // a page the guest cannot allocate. Both sides use the agreed length.
         if (fb_bytes > INT_MAX - sizeof(uint32_t))
         {
             cursor_events = false;
@@ -333,11 +333,9 @@ bool Window::resize(int width, int height)
 
     if (fbdev_fd != -1)
     {
-        /*
-         * Release the client only after its window is ready to render. A client
-         * may immediately start expensive framebuffer writes on receipt of this
-         * reply; sending it earlier can delay our own canvas initialisation.
-         */
+        // Release the client only after its window is ready to render. A client
+        // may immediately start expensive framebuffer writes on receipt of this
+        // reply. Sending it earlier can delay our own canvas initialisation.
         char response[64];
         int response_length = choose_client_size || cursor_events
             ? snprintf(response, sizeof(response), "mmap ok %d %d%s\n", width, height, cursor_events ? " cursor" : "")
@@ -385,6 +383,8 @@ Window::~Window()
 bool Window::update()
 {
 #if defined(__NAVY__) && !defined(__ISA_NATIVE__)
+    // The event loop reaps Navy children centrally. Descendants can
+    // outlive the window, whose lifetime follows the original client.
     if (leader_exited)
         return false;
 #else
@@ -407,7 +407,7 @@ bool Window::update()
 
             if (nread == 0)
             {
-                /* Clients close their control pipe after the canvas handshake. */
+                // Clients close their control pipe after the canvas handshake.
                 close(read_fd);
                 app_to_nwm[0] = read_fd = -1;
                 break;
@@ -427,7 +427,7 @@ bool Window::update()
 
             if (ret < 2 || !resize(w, h))
             {
-                /* EOF releases a client whose canvas request cannot be served. */
+                // EOF releases a client whose canvas request cannot be served.
                 mouse_events = cursor_events = false;
                 close(write_fd);
                 nwm_to_app[1] = write_fd = -1;
@@ -440,10 +440,10 @@ bool Window::update()
 
     if (fb != nullptr && canvas != nullptr)
     {
-        /* The canvas holds our last copy of the shared client pixels.
-         * Only publish the changed span of each row. The title border
-         * offsets the destination by one pixel, so use 32-bit accesses
-         * rather than newlib's unaligned byte-by-byte memcpy on RV64. */
+        // The canvas holds our last copy of the shared client pixels.
+        // Only publish the changed span of each row. The title border
+        // offsets the destination by one pixel. Use 32-bit accesses to
+        // preserve pixel alignment even when the RV64 word is misaligned.
         for (int row = 0; row < fh; ++row)
         {
             const uint32_t *src = fb + row * fw;

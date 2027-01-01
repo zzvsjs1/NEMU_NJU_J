@@ -1,11 +1,11 @@
 #include "fs_internal.h"
 #include <poll.h>
 
-/* One page also matches the maximum write size guaranteed atomic by this pipe. */
+// One page also matches the maximum write size guaranteed atomic by this pipe.
 enum
 {
     FS_PIPE_CAPACITY = PGSIZE,
-    /* System-wide pools count each object once across fork() and dup(). */
+    // System-wide pools count each object once across fork() and dup().
     FS_MAX_PIPES = 64,
     FS_MAX_MEMORY_FILES = 64,
 };
@@ -50,6 +50,8 @@ bool fs_pipe_blocked(const FsPipe *pipe, bool writing, size_t length)
 {
     if (writing)
     {
+        // The readiness test must match fs_pipe_write(). An atomic write
+        // needs the full request, whereas a larger write can make partial progress.
         size_t minimum = length <= FS_PIPE_CAPACITY ? length : 1;
         return pipe->readers != 0 && FS_PIPE_CAPACITY - pipe->used < minimum;
     }
@@ -69,7 +71,7 @@ int fs_pipe_events(const FsPipe *pipe, bool writing, size_t length)
         return fs_pipe_blocked(pipe, true, length) ? 0 : POLLOUT;
     }
 
-    /* Data queued before the final close remains readable alongside HUP. */
+    // Data queued before the final close remains readable alongside HUP.
     return (pipe->used ? POLLIN : 0) | (pipe->writers ? 0 : POLLHUP);
 }
 
@@ -82,7 +84,7 @@ size_t fs_pipe_read(FsPipe *pipe, void *buffer, size_t length)
 
     if (pipe->used == 0)
     {
-        /* EOF is observable only after the last write description is closed. */
+        // EOF is observable only after the last write description is closed.
         return pipe->writers == 0 ? 0 : (size_t)-FS_EAGAIN;
     }
 
@@ -115,7 +117,7 @@ size_t fs_pipe_write(FsPipe *pipe, const void *buffer, size_t length)
 
     const size_t available = FS_PIPE_CAPACITY - pipe->used;
 
-    /* A small control message must never be split between competing writers. */
+    // A small control message must never be split between competing writers.
     if (available == 0 || (length <= FS_PIPE_CAPACITY && available < length))
     {
         return (size_t)-FS_EAGAIN;
@@ -136,11 +138,9 @@ size_t fs_pipe_write(FsPipe *pipe, const void *buffer, size_t length)
     return count;
 }
 
-/*
- * Backing pages never move when a memory file grows. Each directory occupies
- * exactly one physical page, avoiding a large fixed framebuffer-size limit.
- * One pointer slot links the next directory, leaving the rest for data pages.
- */
+// Backing pages never move when a memory file grows. Each directory occupies
+// exactly one physical page, avoiding a large fixed framebuffer-size limit.
+// One pointer slot links the next directory, leaving the rest for data pages.
 typedef struct FsMemoryChunk
 {
     struct FsMemoryChunk *next;
@@ -153,8 +153,8 @@ _Static_assert(sizeof(FsMemoryChunk) == PGSIZE, "Memory-file pointer directories
 
 struct FsMemoryFile
 {
-    unsigned references;
-    unsigned mappings;
+    unsigned references; // Open-description and mapping references combined.
+    unsigned mappings;   // Subset of references that prevents truncation.
     size_t size;
     size_t pages;
     FsMemoryChunk *chunks;
@@ -162,9 +162,16 @@ struct FsMemoryFile
 
 static FsMemoryFile memory_files[FS_MAX_MEMORY_FILES];
 
-/* The page allocator owns the physical-page reference count. */
+// The page allocator owns the physical-page reference count.
 void free_page(void *page);
 
+/**
+ * @brief Find the directory containing a file-relative page index.
+ * @param file Memory file whose page chain is being traversed.
+ * @param index Data page number from the start of the file.
+ * @param create Allocate missing directories while growing the file.
+ * @return The directory, or NULL if absent or allocation fails.
+ */
 static FsMemoryChunk *memory_chunk(FsMemoryFile *file, size_t index, bool create)
 {
     FsMemoryChunk **link = &file->chunks;
@@ -212,6 +219,7 @@ void *fs_memfd_page(void *object, size_t index)
     return chunk == NULL ? NULL : chunk->pages[index % FS_PAGES_PER_CHUNK];
 }
 
+/** @brief Release trailing pages and empty directories after truncation or failed growth. */
 static void memory_trim(FsMemoryFile *file, size_t pages)
 {
     while (file->pages > pages)
@@ -223,7 +231,7 @@ static void memory_trim(FsMemoryFile *file, size_t pages)
         chunk->pages[index % FS_PAGES_PER_CHUNK] = NULL;
     }
 
-    /* Drop unused pointer directories too, including a failed growth's tail. */
+    // Drop unused pointer directories too, including a failed growth's tail.
     size_t keep = (pages + FS_PAGES_PER_CHUNK - 1) / FS_PAGES_PER_CHUNK;
     FsMemoryChunk **link = &file->chunks;
 
@@ -299,7 +307,7 @@ int fs_memory_resize(FsMemoryFile *file, size_t length)
         return -FS_EFBIG;
     }
 
-    /* Existing mappings retain their pages; shrinking requires unmapping first. */
+    // Existing mappings retain their pages. Unmap them before shrinking the file.
     if (length < file->size && file->mappings != 0)
     {
         return -FS_EBUSY;
@@ -328,7 +336,7 @@ int fs_memory_resize(FsMemoryFile *file, size_t length)
 
     if (length < file->size && length % PGSIZE != 0)
     {
-        /* Future growth must expose zeroes, never bytes removed by truncation. */
+        // Future growth must expose zeroes, never bytes removed by truncation.
         uint8_t *page = fs_memfd_page(file, length / PGSIZE);
         memset(page + length % PGSIZE, 0, PGSIZE - length % PGSIZE);
     }
@@ -337,6 +345,10 @@ int fs_memory_resize(FsMemoryFile *file, size_t length)
     return 0;
 }
 
+/**
+ * @brief Copy a range in page-sized fragments across non-contiguous backing pages.
+ * @pre The complete range has already been checked against the file's logical size.
+ */
 static size_t memory_copy(FsMemoryFile *file, size_t offset, void *buffer, size_t length, bool writing)
 {
     size_t done = 0;

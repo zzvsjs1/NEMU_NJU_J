@@ -7,42 +7,20 @@
 
 #if !defined(__ISA_NATIVE__) || defined(__NATIVE_USE_KLIB__)
 
-/*
- * Minimal printf family implementation for bare-metal runtime.
- *
- * Supported conversions:
- *   %c %s %d %i %u %x %X %o %O %p %%
- *
- * Flags:
- *   '-'   left align within the given width
- *   '0'   pad numeric output with leading zeroes
- *
- * Width:
- *   decimal integer constant (no '*' support)
- *
- * Length modifiers:
- *   l     long / unsigned long
- *   ll    long long / unsigned long long
- *   z     size_t / ptrdiff_t-sized signed value
- *
- * Internals:
- *   A single static 8 KiB buffer is reused by printf() to avoid heap use during panic reporting.
- */
+// The bare-metal formatter handles %c, %s, %d, %i, %u, %x, %X, %o, %O, %p and %%.
+// It accepts '-' and '0' flags, constant decimal widths and l, ll or z length
+// modifiers. printf reuses a static 8 KiB buffer so panic reporting needs no heap.
 
 #define ARRAY_LEN(arr) (sizeof(arr) / sizeof((arr)[0]))
 #define PRINTF_BUFFER_SIZE (8 * 1024)
 
-/* -------------------------------------------------------------------------- */
-/*  Numeric helpers                                                           */
-/* -------------------------------------------------------------------------- */
+// Numeric helpers
 
 static int utoa_base_ulong(unsigned long value, char *buf, int base, int uppercase)
 {
-    /*
-     * Plain int/long formatting stays on the native word size. On RV32 this
-     * avoids pulling in 64-bit division for common printf paths, while the ll
-     * path below still handles callers that explicitly ask for it.
-     */
+    // Plain int/long formatting stays on the native word size. On RV32 this
+    // avoids pulling in 64-bit division for common printf paths, while the ll
+    // path below still handles callers that explicitly ask for it.
     static const char *digits_lc = "0123456789abcdef";
     static const char *digits_uc = "0123456789ABCDEF";
     const char *digits = uppercase ? digits_uc : digits_lc;
@@ -53,7 +31,7 @@ static int utoa_base_ulong(unsigned long value, char *buf, int base, int upperca
         return 0;
     }
 
-    char tmp[64]; /* enough for binary of 64-bit value */
+    char tmp[64]; // enough for binary of 64-bit value
     int pos = 0;
 
     do
@@ -171,17 +149,13 @@ static int ltoa_dec_ll(long long value, char *buf)
     return pos;
 }
 
-/* -------------------------------------------------------------------------- */
-/*  Core writer helpers                                                       */
-/* -------------------------------------------------------------------------- */
+// Core writer helpers
 
 static void write_repeat(char ch, int count, char *out, size_t n, size_t *out_pos, size_t *total_written)
 {
-    /*
-     * out_pos tracks the would-have-written position, while total_written is the
-     * return value required by snprintf-style APIs. Writes are clipped to leave
-     * space for the final NUL byte.
-     */
+    // out_pos tracks the would-have-written position, while total_written is the
+    // return value required by snprintf-style APIs. Writes are clipped to leave
+    // space for the final NUL byte.
     for (int i = 0; i < count; i++)
     {
         if (*out_pos + 1 < n)
@@ -223,10 +197,7 @@ static void write_str(const char *s, int len, int width, int left_align, int zer
 static void write_signed_decimal(const char *s, int len, int width, int left_align, int zero_pad, char *out, size_t n, size_t *out_pos,
                                  size_t *total_written)
 {
-    /*
-     * For zero-padded negative numbers, the sign is a prefix rather than a digit
-     * to be padded over. This gives "%05d", -7 the conventional "-0007" layout.
-     */
+    // Emit a negative sign before the zero padding so "%05d" formats -7 as "-0007".
     if (!left_align && zero_pad && len > 0 && s[0] == '-' && width > len)
     {
         write_str("-", 1, 0, 0, 0, out, n, out_pos, total_written);
@@ -238,23 +209,22 @@ static void write_signed_decimal(const char *s, int len, int width, int left_ali
     write_str(s, len, width, left_align, zero_pad, out, n, out_pos, total_written);
 }
 
-/* -------------------------------------------------------------------------- */
-/*  vsnprintf                                                                 */
-/* -------------------------------------------------------------------------- */
-
+/**
+ * @brief Format a bounded string and continue counting after the buffer fills.
+ * @param[out] out Destination, or NULL to count without storing.
+ * @param n Capacity in bytes, including space for the final NUL.
+ * @param fmt Format string.
+ * @param ap Arguments for the supported conversions.
+ * @return Full formatted length excluding the terminating NUL.
+ */
 int vsnprintf(char *out, size_t n, const char *fmt, va_list ap)
 {
-    /*
-     * The implementation follows the hosted snprintf rule: formatting continues
-     * after the output buffer fills, so the return value still reports the full
-     * length that would have been produced.
-     */
     size_t total_written = 0U;
     size_t out_pos = 0U;
 
     if (out == NULL)
     {
-        n = 0U; /* write count only mode */
+        n = 0U; // write count only mode
     }
 
     while (*fmt)
@@ -272,11 +242,9 @@ int vsnprintf(char *out, size_t n, const char *fmt, va_list ap)
             continue;
         }
 
-        /* ------------------------------------------------------------------ */
-        /*  Parse flags and width                                             */
-        /* ------------------------------------------------------------------ */
+        // Parse flags and width
 
-        fmt++; /* skip '%' */
+        fmt++; // skip '%'
 
         int left_align = 0;
         int zero_pad = 0;
@@ -310,7 +278,7 @@ int vsnprintf(char *out, size_t n, const char *fmt, va_list ap)
 
         if (left_align)
         {
-            zero_pad = 0; /* '-' overrides '0' */
+            zero_pad = 0; // '-' overrides '0'
         }
 
         while (*fmt >= '0' && *fmt <= '9')
@@ -319,9 +287,7 @@ int vsnprintf(char *out, size_t n, const char *fmt, va_list ap)
             fmt++;
         }
 
-        /* ------------------------------------------------------------------ */
-        /*  Length modifier                                                   */
-        /* ------------------------------------------------------------------ */
+        // Length modifier
 
         int length_ll = 0;
         int length_l = 0;
@@ -331,7 +297,7 @@ int vsnprintf(char *out, size_t n, const char *fmt, va_list ap)
         {
             fmt++;
 
-            if (*fmt == 'l') /* ll */
+            if (*fmt == 'l') // ll
             {
                 length_ll = 1;
                 fmt++;
@@ -341,7 +307,7 @@ int vsnprintf(char *out, size_t n, const char *fmt, va_list ap)
                 length_l = 1;
             }
         }
-        else if (*fmt == 'z') /* size_t */
+        else if (*fmt == 'z') // size_t
         {
             length_size = 1;
             fmt++;
@@ -349,16 +315,14 @@ int vsnprintf(char *out, size_t n, const char *fmt, va_list ap)
 
         char spec = *fmt;
 
-        if (spec == '\0') /* malformed, stop */
+        if (spec == '\0') // malformed, stop
         {
             break;
         }
 
-        fmt++; /* consume spec */
+        fmt++; // consume spec
 
-        /* ------------------------------------------------------------------ */
-        /*  Dispatch                                                          */
-        /* ------------------------------------------------------------------ */
+        // Dispatch
 
         char tmp[64];
         int len = 0;
@@ -511,7 +475,7 @@ int vsnprintf(char *out, size_t n, const char *fmt, va_list ap)
 
         default:
         {
-            /* Unknown specifier, print literally */
+            // Unknown specifier, print literally
 
             if (out_pos + 1U < n)
             {
@@ -533,9 +497,7 @@ int vsnprintf(char *out, size_t n, const char *fmt, va_list ap)
         }
     }
 
-    /* ---------------------------------------------------------------------- */
-    /*  NUL terminator                                                        */
-    /* ---------------------------------------------------------------------- */
+    // NUL terminator
 
     if (n > 0U)
     {
@@ -552,9 +514,7 @@ int vsnprintf(char *out, size_t n, const char *fmt, va_list ap)
     return (int)total_written;
 }
 
-/* -------------------------------------------------------------------------- */
-/*  Convenience wrappers                                                      */
-/* -------------------------------------------------------------------------- */
+// Convenience wrappers
 
 int snprintf(char *out, size_t n, const char *fmt, ...)
 {
@@ -579,12 +539,17 @@ int vsprintf(char *out, const char *fmt, va_list ap)
     return vsnprintf(out, (size_t)-1, fmt, ap);
 }
 
+/**
+ * @brief Submit the formatted prefix that fits in the shared console buffer.
+ * @return Full formatted length even on truncation, or a negative value
+ *         if formatting fails or the console accepts only part of the prefix.
+ */
 int vprintf(const char *fmt, va_list ap)
 {
     static char buffer[PRINTF_BUFFER_SIZE];
 
     int ret = vsnprintf(buffer, PRINTF_BUFFER_SIZE, fmt, ap);
-    /* vsnprintf returns the full length even if it truncated the buffer. */
+    // Exclude the final terminator while preserving embedded zeroes from %c.
     if (ret > 0)
     {
         const size_t size = (size_t)ret < sizeof(buffer) ? (size_t)ret : sizeof(buffer) - 1;
@@ -697,4 +662,4 @@ int __isoc99_sscanf(const char *str, const char *fmt, ...)
     return r;
 }
 
-#endif /* !defined(__ISA_NATIVE__) || defined(__NATIVE_USE_KLIB__) */
+#endif // !defined(__ISA_NATIVE__) || defined(__NATIVE_USE_KLIB__)

@@ -2,16 +2,16 @@
 
 #include <stdbool.h>
 
-/*
- * Compute the FAT long-name checksum over the following short DIR_Name field.
- * Every LFN slot in a run stores this same value; if it does not match the
- * short entry, the run is stale or belongs to another file and must be ignored.
+/**
+ * @brief Compute the checksum linking long filename (LFN) slots to their short entry.
+ * @param short_name Raw 11-byte DIR_Name field, including spaces and no separator.
+ * @return Eight-bit checksum that must match every slot in the preceding run.
  */
 uint8_t fat32_lfn_checksum(const uint8_t short_name[11])
 {
     uint8_t sum = 0;
 
-    /* Rotate the eight-bit sum right once before adding each 8.3 name byte. */
+    // Rotate the eight-bit sum right once before adding each 8.3 name byte.
     for (int i = 0; i < 11; i++)
     {
         sum = (uint8_t)(((sum & 1u) ? 0x80u : 0u) + (sum >> 1) + short_name[i]);
@@ -20,10 +20,16 @@ uint8_t fat32_lfn_checksum(const uint8_t short_name[11])
     return sum;
 }
 
+/**
+ * @brief Decode one UTF-16LE code unit from an unaligned LFN slot.
+ * @param entry Raw long-name slot.
+ * @param index Logical code unit index in the range 0 through 12.
+ * @return Decoded code unit, including any terminator or padding.
+ */
 static uint16_t lfn_unit_at(const Fat32LfnEntry *entry, unsigned index)
 {
-    /* Each slot splits 13 UTF-16LE units across potentially unaligned fields
-     * of 5, 6 and 2 units. Their logical starting indices are 0, 5 and 11. */
+    // Each slot splits 13 UTF-16LE units across potentially unaligned fields
+    // of 5, 6 and 2 units. Their logical starting indices are 0, 5 and 11.
     const uint8_t *raw = (const uint8_t *)entry;
     size_t offset;
 
@@ -43,7 +49,10 @@ static uint16_t lfn_unit_at(const Fat32LfnEntry *entry, unsigned index)
     return (uint16_t)(raw[offset] | (uint16_t)raw[offset + 1] << 8);
 }
 
-/* Reserve the final NUL and never emit part of a multi-byte character. */
+/**
+ * @brief Encode one Unicode scalar while reserving space for the caller's NUL.
+ * @return Bytes written, or zero without writing if the entire character cannot fit.
+ */
 static size_t append_utf8(char *out, size_t remaining, uint32_t code)
 {
     const size_t length = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
@@ -64,6 +73,14 @@ static size_t append_utf8(char *out, size_t remaining, uint32_t code)
     return length;
 }
 
+/**
+ * @brief Decode a complete long filename, allowing surrogate pairs to span slots.
+ * @param pieces Slots in ascending ordinal order after sequence and checksum checks.
+ * @param count Number of slots in the name.
+ * @param[out] out NUL-terminated UTF-8 name, or an empty string on failure if space permits.
+ * @param out_size Destination capacity in bytes, including the terminating NUL.
+ * @return Byte length excluding the NUL, or -1 for malformed input or insufficient space.
+ */
 int fat32_lfn_to_utf8(const Fat32LfnEntry *pieces, size_t count, char *out, size_t out_size)
 {
     size_t used = 0;
@@ -93,6 +110,8 @@ int fat32_lfn_to_utf8(const Fat32LfnEntry *pieces, size_t count, char *out, size
         {
             uint32_t code = lfn_unit_at(entry, j);
 
+            // An exactly full last slot needs no NUL. If a NUL is present,
+            // every remaining unit in that final slot must be padding.
             if (terminated)
             {
                 if (code != 0xffff)
@@ -121,7 +140,7 @@ int fat32_lfn_to_utf8(const Fat32LfnEntry *pieces, size_t count, char *out, size
                     goto invalid;
                 }
 
-                /* Two ten-bit surrogate payloads encode the offset from U+10000. */
+                // Two ten-bit surrogate payloads encode the offset from U+10000.
                 code = 0x10000u + ((uint32_t)(high - 0xd800) << 10) + (code - 0xdc00);
                 high = 0;
             }

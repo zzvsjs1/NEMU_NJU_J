@@ -8,23 +8,24 @@
 _Static_assert(PGSIZE == NANOS_THREAD_PAGE_SIZE, "kernel and Navy page sizes must match");
 _Static_assert(SCHED_MAX_THREADS == NANOS_THREAD_LIMIT, "thread ABI and scheduler capacity must match");
 
-/* Kernel stacks are never allocated from a process address space. A dying
- * thread may release its user mappings in a trap, but still needs its kernel
- * stack until AM has returned through the next thread's Context. */
+// Kernel stacks are never allocated from a process address space. A dying
+// thread may release its user mappings in a trap, but still needs its kernel
+// stack until AM has returned through the next thread's Context.
 static Thread threads[SCHED_MAX_THREADS];
 static uint8_t stacks[SCHED_MAX_THREADS][STACK_SIZE] PG_ALIGN;
 static uint8_t idle_stack[STACK_SIZE] PG_ALIGN;
 static Thread idle;
 static Scheduler scheduler;
-static uint64_t waiting;
-static uint64_t dispatched_at;
-static unsigned live;
+static uint64_t waiting;       // Global slot bits for blocked threads only.
+static uint64_t dispatched_at; // CPU clock at dispatch or the most recent accounting boundary.
+static unsigned live;          // Runnable and blocked threads across all processes, excluding idle.
 static uint64_t switches;
 static uint64_t idle_us;
 
 Thread *current_thread;
 PCB *current;
 
+/** @brief Read the CPU clock used for charging service and measuring ready time. */
 static uint64_t cpu_time(void)
 {
     return io_read(AM_TIMER_CPUTIME).us;
@@ -34,6 +35,7 @@ static uint64_t cpu_time(void)
 static uint64_t scheduler_us;
 static uint64_t focused_at;
 
+/** @brief Merge completed intervals, preserving the longest individual ready wait. */
 static void accumulate(ScheduleCounters *total, const ScheduleCounters *sample)
 {
     total->ready_wait_us += sample->ready_wait_us;
@@ -47,6 +49,7 @@ static void accumulate(ScheduleCounters *total, const ScheduleCounters *sample)
     }
 }
 
+/** @brief Close any outstanding blocked interval and transfer this thread's totals to its group. */
 static void report_thread(Thread *thread)
 {
     if (thread->state == THREAD_BLOCKED)
@@ -64,11 +67,15 @@ static void report_thread(Thread *thread)
            (unsigned long)thread->released_pages);
 }
 
+/**
+ * @brief Sample live and completed threads without double-counting reused slots.
+ * @param final Force a last sample even if the reporting interval has not elapsed.
+ */
 static void report_scheduler(bool final)
 {
     static uint64_t last_report;
     const uint64_t now = io_read(AM_TIMER_UPTIME).us;
-    /* Limit serial traces to one sample per second of uptime, except at exit. */
+    // Limit serial traces to one sample per second of uptime, except at exit.
     if (!final && now - last_report < 1000000)
     {
         return;
@@ -84,8 +91,8 @@ static void report_scheduler(bool final)
         const ScheduleGroup *group = &scheduler.groups[i];
         if (group->runtime_us || group->ready)
         {
-            /* Count each thread once, including exited threads whose slots
-             * have already been reused. Keep this scan off the hot path. */
+            // Count each thread once, including exited threads whose slots
+            // have already been reused. Keep this scan off the hot path.
             ScheduleCounters totals = group->completed;
             for (int j = 0; j < SCHED_MAX_THREADS; j++)
             {
@@ -106,13 +113,14 @@ static void report_scheduler(bool final)
 }
 #endif
 
+/** @brief Keep timer interrupts enabled while no application thread can run. */
 static void idle_loop(void *unused)
 {
     (void)unused;
     iset(true);
 
-    /* NEMU uses a host virtual timer. A host sleep would stop the very
-     * interrupt that needs to wake this CPU for I/O or a timer deadline. */
+    // NEMU uses a host virtual timer. A host sleep would stop the very
+    // interrupt that needs to wake this CPU for I/O or a timer deadline.
     for (;;)
     {
         asm volatile("" ::: "memory");
@@ -129,6 +137,10 @@ void thread_init_idle(void)
     idle.cp = kcontext(idle.kernel_stack, idle_loop, NULL);
 }
 
+/**
+ * @brief Find a process-local TID, including an exited thread awaiting join.
+ * @return The occupied slot or NULL if the TID is unknown in this process.
+ */
 static Thread *lookup(PCB *process, int tid)
 {
     for (int i = 0; i < SCHED_MAX_THREADS; i++)
@@ -148,6 +160,7 @@ Thread *thread_reserve(PCB *process, int tid)
     for (int i = 0; i < SCHED_MAX_THREADS; i++)
     {
         Thread *thread = &threads[i];
+        // Exit may already have discarded the slot while this trap still uses its stack.
         if (thread->state == THREAD_UNUSED && thread != current_thread)
         {
             *thread = (Thread){
@@ -164,6 +177,7 @@ Thread *thread_reserve(PCB *process, int tid)
     return NULL;
 }
 
+/** @brief Publish a reserved or woken slot after clearing its waiting bit. */
 static void make_ready(Thread *thread)
 {
     const int index = (int)(thread - threads);
@@ -222,8 +236,8 @@ void thread_new_group(int group)
 
 void thread_change_focus(int group)
 {
-    /* Settle the running segment at its old price. Switching focus must not
-     * retroactively change a group's service or reset its virtual runtime. */
+    // Settle the running segment at its old price. Switching focus must not
+    // retroactively change a group's service or reset its virtual runtime.
     thread_account();
     scheduler_foreground(&scheduler, group);
 #ifdef NANOS_SCHED_STATS
@@ -245,6 +259,10 @@ void thread_cancel_io(Thread *thread)
 #endif
 }
 
+/**
+ * @brief Withdraw a live thread from scheduling and release its network state.
+ * @pre The thread is runnable or blocked. Its caller selects the final slot state.
+ */
 static void leave_live_set(Thread *thread)
 {
 #ifdef NANOS_SCHED_STATS
@@ -280,8 +298,8 @@ void thread_discard(Thread *thread)
 
 void thread_end_process(PCB *process)
 {
-    /* The image teardown owns all remaining user stacks and TLS mappings.
-     * Do not also unmap them one by one through the ordinary join path. */
+    // The image teardown owns all remaining user stacks and TLS mappings.
+    // Do not also unmap them one by one through the ordinary join path.
     for (int i = 0; i < SCHED_MAX_THREADS; i++)
     {
         Thread *thread = &threads[i];
@@ -294,7 +312,7 @@ void thread_end_process(PCB *process)
 
 int thread_create(const NanosThreadCreate *request)
 {
-    /* The low four address bits must be clear for a 16-byte aligned user stack base. */
+    // The low four address bits must be clear for a 16-byte aligned user stack base.
     if (request->version != NANOS_THREAD_VERSION || request->size != sizeof(*request) || request->reserved != 0 ||
         (request->flags & ~NANOS_THREAD_DETACHED) != 0 || request->entry % NANOS_ENTRY_ALIGNMENT || request->entry > UINTPTR_MAX ||
         request->argument > UINTPTR_MAX || request->stack > UINTPTR_MAX || request->stack_size > SIZE_MAX || request->guard_size > SIZE_MAX ||
@@ -348,8 +366,8 @@ int thread_exit(uintptr_t value)
 {
     if (current->live_threads == 1)
     {
-        /* The runtime still needs this thread's TLS for atexit and stdio.
-         * It will finish the process via SYS_exit after running them. */
+        // The runtime still needs this thread's TLS for atexit and stdio.
+        // It will finish the process via SYS_exit after running them.
         return 1;
     }
 
@@ -374,11 +392,12 @@ int thread_exit(uintptr_t value)
     return 0;
 }
 
+/** @brief Follow blocked joins to check whether claiming the target would close a cycle. */
 static bool join_would_deadlock(Thread *target)
 {
-    /* Accepted joins form acyclic chains. Follow only blocked joins, since
-     * a cancelled waiter can be runnable before its retry clears the claim.
-     * Each claim keeps its target available until the join is resolved. */
+    // Accepted joins form acyclic chains. Follow only blocked joins, since
+    // a cancelled waiter can be runnable before its retry clears the claim.
+    // Each claim keeps its target available until the join is resolved.
     while (target->state == THREAD_BLOCKED && target->wait.kind == WAIT_JOIN)
     {
         target = lookup(current, (int)target->wait.key);
@@ -423,6 +442,8 @@ int thread_join(int tid, uintptr_t *value)
         return 0;
     }
 
+    // Keep the claim through wake-up so a competing join or detach cannot reap
+    // the result before this caller runs again. Cancellation releases the claim.
     other->joiner = current_thread->tid;
     thread_block(WAIT_JOIN, tid, 0, true);
     return -EAGAIN;
@@ -455,8 +476,8 @@ void thread_block(WaitKind kind, uintptr_t key, uint64_t deadline_us, bool cance
     Thread *thread = current_thread;
     assert(thread->state == THREAD_RUNNABLE);
 
-    /* Removing the final runnable thread also fixes the floor seen after
-     * idle. Include this whole segment in the floor before removing it. */
+    // Removing the final runnable thread also fixes the floor seen after
+    // idle. Include this whole segment in the floor before removing it.
     thread_account();
     thread->wait.kind = kind;
     thread->wait.key = key;
@@ -473,6 +494,11 @@ void thread_block(WaitKind kind, uintptr_t key, uint64_t deadline_us, bool cance
     waiting |= UINT64_C(1) << index;
 }
 
+/**
+ * @brief Complete a simple wait or arrange for a blocked syscall to retry.
+ * @param thread Blocked thread, possibly in a different address space.
+ * @param result Saved return value for a sleep or word wait. Restarted calls compute their own result.
+ */
 static void wake(Thread *thread, int result)
 {
     assert(thread->state == THREAD_BLOCKED);
@@ -482,23 +508,25 @@ static void wake(Thread *thread, int result)
 
     if (thread->wait.kind == WAIT_SLEEP || thread->wait.kind == WAIT_WORD)
     {
-        /* A futex or sleep has no user buffer to revisit. Its saved frame
-         * already points past the trap and can be completed in any address space. */
+        // A futex or sleep has no user buffer to revisit. Its saved frame
+        // already points past the trap and can be completed in any address space.
         thread->cp->GPRx = (uintptr_t)result;
         thread->wait.kind = WAIT_NONE;
     }
     else
     {
-        /* Other calls have saved their original trap instruction and arguments.
-         * Only the original address space can safely copy out a result. */
+        // Other calls have saved their original trap instruction and arguments.
+        // Only the original address space can safely copy out a result.
         thread->wait.restarting = true;
     }
 
     make_ready(thread);
 }
 
-/* A raw caller may have no TLS. Once bound, both interfaces use the same
- * word. Only inspect it during a syscall in the owning address space. */
+/**
+ * @brief Locate the cancellation flag, using the kernel copy until the runtime binds TLS.
+ * @pre Access a bound word only while the owning address space is active.
+ */
 static volatile uint32_t *cancel_flag(Thread *thread)
 {
     return thread->memory.cancel_word ? thread->memory.cancel_word : &thread->initial_cancel_state;
@@ -526,6 +554,10 @@ int thread_cancel(int tid)
     return 0;
 }
 
+/**
+ * @brief Bind the cancellation state once to a word in the caller's static TLS.
+ * @return Zero on success, -EBUSY on a second bind or a negative validation error.
+ */
 static int bind_cancel_flag(uintptr_t address, size_t size)
 {
     if (size != sizeof(uint32_t) || address % _Alignof(uint32_t) != 0)
@@ -533,8 +565,8 @@ static int bind_cancel_flag(uintptr_t address, size_t size)
         return -EINVAL;
     }
 
-    /* VM_THREAD protects this mapping from munmap for the entire lifetime
-     * of the thread. Exclude its stack, guard and the page's tail padding. */
+    // VM_THREAD protects this mapping from munmap for the entire lifetime
+    // of the thread. Exclude its stack, guard and the page's tail padding.
     ThreadMemory *memory = &current_thread->memory;
     const size_t bytes = current->tls.memory_size;
     if (!memory->pointer || address < memory->pointer || bytes < size || address - memory->pointer > bytes - size)
@@ -593,7 +625,7 @@ void thread_cancel_wait(void)
 
 int thread_wait_word(const NanosFutexWait *request)
 {
-    /* Both wait and wake use a four-byte aligned uint32_t, even on 64-bit targets. */
+    // Both wait and wake use a four-byte aligned uint32_t, even on 64-bit targets.
     if (request->version != NANOS_THREAD_VERSION || request->size != sizeof(*request) || (request->flags & ~NANOS_FUTEX_CANCELLABLE) != 0 ||
         request->address > UINTPTR_MAX || (request->address & 3) != 0)
     {
@@ -612,8 +644,9 @@ int thread_wait_word(const NanosFutexWait *request)
         return -ECANCELED;
     }
 
-    /* No guest execution can occur between the comparison and registration.
-     * A prior wake is detected by the changed word instead of being lost. */
+    // No guest execution can occur between comparison and registration.
+    // A wake has no stored credit. The producer must publish the changed
+    // word before waking so a late waiter can see the mismatch.
     if (*(volatile const uint32_t *)address != request->expected)
     {
         return -EAGAIN;
@@ -656,9 +689,9 @@ int thread_wake_word(uintptr_t address, int maximum)
 
 void thread_service_waits(uint64_t now)
 {
-    /* Snapshot only blocked slots. The single CTE dispatcher serialises this
-     * scan with close, wake, cancellation and timer delivery. No queue node can
-     * outlive its thread, even for a poll registered on multiple objects. */
+    // Snapshot only blocked slots. The single CTE dispatcher serialises this
+    // scan with close, wake, cancellation and timer delivery. No queue node can
+    // outlive its thread, even for a poll registered on multiple objects.
     uint64_t pending = waiting;
     for (int i = 0; pending; i++, pending >>= 1)
     {
@@ -669,6 +702,8 @@ void thread_service_waits(uint64_t now)
 
         Thread *thread = &threads[i];
         ThreadWait *wait = &thread->wait;
+        // A word wait reports expiry here. Restarted calls check their own
+        // deadline and decide what to return after revalidating user memory.
         if (wait->deadline_us && now >= wait->deadline_us)
         {
             wake(thread, wait->kind == WAIT_WORD ? -ETIMEDOUT : 0);
@@ -758,6 +793,8 @@ Context *schedule(Context *prev)
         switches++;
     }
 
+    // The idle context has no PCB. Switch the descriptor table and saved TLS
+    // together so the selected context cannot inherit the previous thread's state.
     current_thread = next;
     current = next->process;
     fs_process_switch(current != NULL ? &current->files : NULL);

@@ -13,8 +13,8 @@
 
 typedef struct
 {
-    /* Slots arrive in descending order. A nonzero count and an expected
-     * sequence of zero mean every piece has been filled exactly once. */
+    // Slots arrive in descending order. A nonzero count and an expected
+    // sequence of zero mean every piece has been filled exactly once.
     unsigned count;
     unsigned expected_sequence;
     uint8_t checksum;
@@ -30,34 +30,26 @@ typedef struct
     uint32_t lfn_entry_count;
 } Fat32LocatedEntry;
 
-/*
- * Decode a little-endian 16-bit value from a raw FAT directory entry.
- */
+/** @brief Decode a little-endian 16-bit value from a raw FAT directory entry. */
 static uint16_t get_le16(const uint8_t *p)
 {
     return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
 }
 
-/*
- * Decode a little-endian 32-bit value from a raw FAT directory entry.
- */
+/** @brief Decode a little-endian 32-bit value from a raw FAT directory entry. */
 static uint32_t get_le32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-/*
- * Store a little-endian 16-bit value into a raw FAT directory entry.
- */
+/** @brief Store a little-endian 16-bit value into a raw FAT directory entry. */
 static void put_le16(uint8_t *p, uint16_t value)
 {
     p[0] = (uint8_t)value;
     p[1] = (uint8_t)(value >> 8);
 }
 
-/*
- * Store a little-endian 32-bit value into a raw FAT directory entry.
- */
+/** @brief Store a little-endian 32-bit value into a raw FAT directory entry. */
 static void put_le32(uint8_t *p, uint32_t value)
 {
     p[0] = (uint8_t)value;
@@ -66,9 +58,7 @@ static void put_le32(uint8_t *p, uint32_t value)
     p[3] = (uint8_t)(value >> 24);
 }
 
-/*
- * Convert one ASCII letter to lower case for FAT's case-insensitive matching.
- */
+/** @brief Convert one ASCII letter to lower case for FAT's case-insensitive matching. */
 static char ascii_lower(char ch)
 {
     if (ch >= 'A' && ch <= 'Z')
@@ -79,8 +69,8 @@ static char ascii_lower(char ch)
     return ch;
 }
 
-/*
- * Fold ASCII letters and compare all other bytes exactly. This preserves
+/**
+ * @brief Fold ASCII letters and compare all other bytes exactly. This preserves
  * UTF-8 names without depending on a Unicode case table in the kernel.
  */
 static int ascii_case_equal(const char *a, const char *b)
@@ -98,9 +88,7 @@ static int ascii_case_equal(const char *a, const char *b)
     return *a == '\0' && *b == '\0';
 }
 
-/*
- * Return non-zero if a NUL-terminated string contains one byte value.
- */
+/** @brief Return non-zero if a NUL-terminated string contains one byte value. */
 static int string_contains_char(const char *text, char ch)
 {
     while (*text != '\0')
@@ -115,8 +103,8 @@ static int string_contains_char(const char *text, char ch)
     return 0;
 }
 
-/*
- * Find the last dot in a filename, returning NULL when the name has no
+/**
+ * @brief Find the last dot in a filename, returning NULL when the name has no
  * extension separator.
  */
 static const char *find_last_dot(const char *name)
@@ -136,20 +124,25 @@ static const char *find_last_dot(const char *name)
     return last;
 }
 
-/*
- * Reset the accumulated long-filename state before scanning a new entry run.
+/**
+ * @brief Discard a pending long filename without clearing its stored slots.
  */
 static void lfn_reset(Fat32LfnState *state)
 {
-    /* Only a complete new sequence can make any stored slot visible. */
+    // Only a complete new sequence can make any stored slot visible.
     state->count = 0;
 }
 
+/**
+ * @brief Accumulate one long filename (LFN) slot in logical character order.
+ * @param[in,out] state Pending sequence, reset on a bad ordinal or checksum mismatch.
+ * @param raw_entry Directory slot already identified by its long-name attribute.
+ */
 static void lfn_add(Fat32LfnState *state, const uint8_t raw_entry[FAT32_DIR_ENTRY_SIZE])
 {
     const Fat32LfnEntry *entry = (const Fat32LfnEntry *)raw_entry;
-    /* Bits 0..4 hold the one-based ordinal. Bit 6 marks the last piece,
-     * encountered first on disk. Bits 5 and 7 are reserved. */
+    // Bits 0..4 hold the one-based ordinal. Bit 6 marks the last piece,
+    // encountered first on disk. Bits 5 and 7 are reserved.
     const unsigned sequence = entry->order & 0x1fu;
 
     if ((entry->order & 0xa0u) || sequence == 0 || sequence > FAT32_MAX_LFN_PIECES)
@@ -171,12 +164,20 @@ static void lfn_add(Fat32LfnState *state, const uint8_t raw_entry[FAT32_DIR_ENTR
         return;
     }
 
-    /* Keep UTF-16 intact until the entire name is available. A surrogate
-     * pair can straddle any two adjacent 13-unit slots. */
+    // Keep UTF-16 intact until the entire name is available. A surrogate
+    // pair can straddle any two adjacent 13-unit slots.
     memcpy(&state->pieces[sequence - 1u], raw_entry, sizeof(*entry));
     --state->expected_sequence;
 }
 
+/**
+ * @brief Decode a complete LFN run only if it belongs to the following short entry.
+ * @param state Slots collected immediately before the short entry.
+ * @param short_name Raw 11-byte alias used to verify the checksum.
+ * @param[out] out UTF-8 name, valid only on success.
+ * @param out_size Destination capacity in bytes, including the NUL.
+ * @return Zero on success, or -1 when the caller should use the short alias.
+ */
 static int lfn_build_name(const Fat32LfnState *state, const uint8_t short_name[11], char *out, size_t out_size)
 {
     if (!state->count || state->expected_sequence || state->checksum != fat32_lfn_checksum(short_name))
@@ -187,9 +188,7 @@ static int lfn_build_name(const Fat32LfnState *state, const uint8_t short_name[1
     return fat32_lfn_to_utf8(state->pieces, state->count, out, out_size) < 0 ? -1 : 0;
 }
 
-/*
- * Render an on-disk short 8.3 name to the lower-case alias accepted by lookup.
- */
+/** @brief Render an on-disk short 8.3 name to the lower-case alias accepted by lookup. */
 static void short_name_to_alias(const uint8_t short_name[11], char out[13])
 {
     size_t pos = 0;
@@ -224,9 +223,7 @@ static void short_name_to_alias(const uint8_t short_name[11], char out[13])
     out[pos] = '\0';
 }
 
-/*
- * Render a short 8.3 name in its canonical uppercase form for LFN decisions.
- */
+/** @brief Render a short 8.3 name in its canonical uppercase form for LFN decisions. */
 static void render_short_name(const uint8_t short_name[11], char out[13])
 {
     size_t pos = 0;
@@ -261,8 +258,8 @@ static void render_short_name(const uint8_t short_name[11], char out[13])
     out[pos] = '\0';
 }
 
-/*
- * Validate one new FAT pathname component before encoding it as short/LFN
+/**
+ * @brief Validate one new FAT pathname component before encoding it as short/LFN
  * directory entries.
  */
 static int validate_new_name(const char *name)
@@ -287,8 +284,8 @@ static int validate_new_name(const char *name)
     return 0;
 }
 
-/*
- * Keep only FAT short-name characters, replacing unsupported characters with
+/**
+ * @brief Keep only FAT short-name characters, replacing unsupported characters with
  * underscores in the generated alias.
  */
 static void clean_short_part(const char *src, size_t len, char *out, size_t out_size)
@@ -311,8 +308,8 @@ static void clean_short_part(const char *src, size_t len, char *out, size_t out_
     out[pos] = '\0';
 }
 
-/*
- * Split a name into base and extension parts using the last dot, mirroring the
+/**
+ * @brief Split a name into base and extension parts using the last dot, mirroring the
  * deterministic FAT image builder.
  */
 static void split_short_parts(const char *name, char *base, size_t base_size, char *ext, size_t ext_size)
@@ -336,9 +333,7 @@ static void split_short_parts(const char *name, char *base, size_t base_size, ch
     }
 }
 
-/*
- * Pad a generated base/ext pair into the raw 11-byte FAT short-name field.
- */
+/** @brief Pad a generated base/ext pair into the raw 11-byte FAT short-name field. */
 static void format_short_name(const char *base, const char *ext, uint8_t out[11])
 {
     memset(out, ' ', 11);
@@ -354,8 +349,8 @@ static void format_short_name(const char *base, const char *ext, uint8_t out[11]
     }
 }
 
-/*
- * Render the decimal part of a generated ~N short-name suffix without relying
+/**
+ * @brief Render the decimal part of a generated ~N short-name suffix without relying
  * on stdio, which keeps this code usable in the small Nanos-lite kernel build.
  */
 static int make_tilde_suffix(unsigned value, char out[8])
@@ -385,17 +380,20 @@ static int make_tilde_suffix(unsigned value, char out[8])
     return 0;
 }
 
-/*
- * Return the number of 32-byte directory slots in one cluster.
- */
+/** @brief Return the number of 32-byte directory slots in one cluster. */
 static uint32_t entries_per_cluster(const Fat32Volume *vol)
 {
     return (uint32_t)vol->sectors_per_cluster * FAT32_DIR_ENTRIES_PER_SECTOR;
 }
 
-/*
- * Translate a raw directory slot index into its byte offset and read the slot.
- * Return 1 for a slot, 0 after the current directory chain, and -1 on damage.
+/**
+ * @brief Read a raw slot by following the directory's cluster chain.
+ * @param vol Volume containing the directory.
+ * @param dir_cluster First cluster of the directory.
+ * @param entry_index Zero-based slot index, counting deleted and long-name entries.
+ * @param[out] raw_entry Destination for one complete 32-byte entry.
+ * @param[out] entry_offset Optional volume-relative byte offset of the slot.
+ * @return One for a slot, zero beyond the chain, or -1 on invalid geometry or I/O failure.
  */
 static int read_directory_slot(const Fat32Volume *vol, uint32_t dir_cluster, uint32_t entry_index, uint8_t raw_entry[FAT32_DIR_ENTRY_SIZE],
                                uint64_t *entry_offset)
@@ -462,9 +460,7 @@ static int read_directory_slot(const Fat32Volume *vol, uint32_t dir_cluster, uin
     return -1;
 }
 
-/*
- * Write a raw 32-byte directory slot at an existing slot index.
- */
+/** @brief Write a raw 32-byte directory slot at an existing slot index. */
 static int write_directory_slot(const Fat32Volume *vol, uint32_t dir_cluster, uint32_t entry_index, const uint8_t raw_entry[FAT32_DIR_ENTRY_SIZE])
 {
     uint8_t old_entry[FAT32_DIR_ENTRY_SIZE];
@@ -481,8 +477,8 @@ static int write_directory_slot(const Fat32Volume *vol, uint32_t dir_cluster, ui
     return fat32_write_bytes(vol, raw_entry, offset, FAT32_DIR_ENTRY_SIZE) == FAT32_DIR_ENTRY_SIZE ? 0 : -1;
 }
 
-/*
- * Read the first cluster field from a short directory entry, normalising the
+/**
+ * @brief Read the first cluster field from a short directory entry, normalising the
  * root ".." entry to the mounted root cluster for traversal.
  */
 static uint32_t entry_first_cluster(const Fat32Volume *vol, const uint8_t raw_entry[FAT32_DIR_ENTRY_SIZE])
@@ -497,9 +493,7 @@ static uint32_t entry_first_cluster(const Fat32Volume *vol, const uint8_t raw_en
     return cluster;
 }
 
-/*
- * Convert a raw short directory entry into the public Fat32DirEntry shape.
- */
+/** @brief Convert a raw short directory entry into the public Fat32DirEntry shape. */
 static void fill_dir_entry(const Fat32Volume *vol, const uint8_t raw_entry[FAT32_DIR_ENTRY_SIZE], uint64_t dir_entry_offset, Fat32DirEntry *out)
 {
     out->attr = raw_entry[11];
@@ -508,8 +502,8 @@ static void fill_dir_entry(const Fat32Volume *vol, const uint8_t raw_entry[FAT32
     out->dir_entry_offset = dir_entry_offset;
 }
 
-/*
- * Test a short entry against a requested component using both its short alias
+/**
+ * @brief Test a short entry against a requested component using both its short alias
  * and any valid preceding LFN run.
  */
 static int entry_name_matches(const Fat32LfnState *lfn, const uint8_t raw_entry[FAT32_DIR_ENTRY_SIZE], const char *component)
@@ -532,9 +526,13 @@ static int entry_name_matches(const Fat32LfnState *lfn, const uint8_t raw_entry[
     return 0;
 }
 
-/*
- * Locate a visible entry inside one directory and keep enough slot information
- * to later delete or rename its whole LFN+short entry set.
+/**
+ * @brief Resolve a name and record the slots that a rename or deletion may modify.
+ * @param vol Volume containing the directory.
+ * @param dir_cluster Directory's first cluster.
+ * @param component Single name to match against the long name or short alias.
+ * @param[out] out Short entry and the range of validated LFN slots preceding it.
+ * @return Zero for a match, or -1 if absent or the directory cannot be read.
  */
 static int find_in_directory_full(const Fat32Volume *vol, uint32_t dir_cluster, const char *component, Fat32LocatedEntry *out)
 {
@@ -562,8 +560,8 @@ static int find_in_directory_full(const Fat32Volume *vol, uint32_t dir_cluster, 
         const uint8_t first_byte = raw_entry[0];
         const uint8_t attr = raw_entry[11];
 
-        /* 0x00 ends the directory. A deleted slot (0xe5) ends only the
-         * current long-name sequence, as later entries can still be live. */
+        // 0x00 ends the directory. A deleted slot (0xe5) ends only the
+        // current long-name sequence, as later entries can still be live.
         if (first_byte == 0x00)
         {
             return -1;
@@ -594,6 +592,8 @@ static int find_in_directory_full(const Fat32Volume *vol, uint32_t dir_cluster, 
 
         if (entry_name_matches(&lfn, raw_entry, component))
         {
+            // An alias can match even when the preceding LFN run is stale.
+            // Include those slots in a later deletion only after validation.
             char long_name[FAT32_MAX_NAME + 1u];
             const int has_valid_lfn = lfn_build_name(&lfn, raw_entry, long_name, sizeof(long_name)) == 0;
 
@@ -611,9 +611,7 @@ static int find_in_directory_full(const Fat32Volume *vol, uint32_t dir_cluster, 
     return -1;
 }
 
-/*
- * Resolve one component in a directory when only the public entry is needed.
- */
+/** @brief Resolve one component in a directory when only the public entry is needed. */
 static int find_in_directory(const Fat32Volume *vol, uint32_t dir_cluster, const char *component, Fat32DirEntry *out)
 {
     Fat32LocatedEntry located;
@@ -627,8 +625,8 @@ static int find_in_directory(const Fat32Volume *vol, uint32_t dir_cluster, const
     return 0;
 }
 
-/*
- * Split a path cursor into the next component and whether more components
+/**
+ * @brief Split a path cursor into the next component and whether more components
  * follow it.
  */
 static int next_component(const char **cursor, char *component, size_t component_size, int *has_more)
@@ -672,9 +670,7 @@ static int next_component(const char **cursor, char *component, size_t component
     return 1;
 }
 
-/*
- * Split an absolute path into parent path and final component.
- */
+/** @brief Split an absolute path into parent path and final component. */
 static int split_parent_path(const char *path, char parent[FAT32_MAX_PATH], char name[FAT32_MAX_NAME + 1u])
 {
     size_t len;
@@ -741,9 +737,7 @@ static int split_parent_path(const char *path, char parent[FAT32_MAX_PATH], char
     return validate_new_name(name);
 }
 
-/*
- * Resolve the parent directory and final component for a mutating path.
- */
+/** @brief Resolve the parent directory and final component for a mutating path. */
 static int lookup_parent(const Fat32Volume *vol, const char *path, uint32_t *parent_cluster, char name[FAT32_MAX_NAME + 1u])
 {
     char parent[FAT32_MAX_PATH];
@@ -763,9 +757,7 @@ static int lookup_parent(const Fat32Volume *vol, const char *path, uint32_t *par
     return 0;
 }
 
-/*
- * Check whether a raw short-name candidate already exists in a directory.
- */
+/** @brief Check whether a raw short-name candidate already exists in a directory. */
 static int short_name_in_use(const Fat32Volume *vol, uint32_t dir_cluster, const uint8_t short_name[11])
 {
     for (uint32_t entry_index = 0; entry_index < vol->cluster_count * entries_per_cluster(vol); entry_index++)
@@ -797,8 +789,13 @@ static int short_name_in_use(const Fat32Volume *vol, uint32_t dir_cluster, const
     return 1;
 }
 
-/*
- * Generate a unique short 8.3 alias for a new long or short name.
+/**
+ * @brief Select an unused 8.3 alias, adding a numbered suffix when necessary.
+ * @param vol Volume containing the parent directory.
+ * @param dir_cluster First cluster of the parent.
+ * @param name Validated ASCII path component.
+ * @param[out] out Space-padded 11-byte alias without a dot or terminator.
+ * @return Zero on success, or -1 if no available alias can be established.
  */
 static int make_short_alias(const Fat32Volume *vol, uint32_t dir_cluster, const char *name, uint8_t out[11])
 {
@@ -823,7 +820,7 @@ static int make_short_alias(const Fat32Volume *vol, uint32_t dir_cluster, const 
         }
     }
 
-    /* The eight-byte base must fit a prefix byte, '~' and at most six digits. */
+    // The eight-byte base must fit a prefix byte, '~' and at most six digits.
     for (unsigned index = 1; index < 1000000u; index++)
     {
         char suffix[8];
@@ -862,9 +859,7 @@ static int make_short_alias(const Fat32Volume *vol, uint32_t dir_cluster, const 
     return -1;
 }
 
-/*
- * Decide whether a visible name needs LFN entries before its short entry.
- */
+/** @brief Decide whether a visible name needs LFN entries before its short entry. */
 static int name_needs_lfn(const char *name, const uint8_t short_name[11])
 {
     char rendered[13];
@@ -873,9 +868,10 @@ static int name_needs_lfn(const char *name, const uint8_t short_name[11])
     return strcmp(name, rendered) != 0;
 }
 
-/*
- * Each LFN slot holds 13 UTF-16 units. An ASCII name that fills its last
- * slot exactly needs no terminator. Otherwise a NUL precedes 0xffff padding.
+/**
+ * @brief Count the long-name slots for a validated ASCII component.
+ * @return Number of 13-unit slots, excluding the short entry. A name
+ *         filling its last slot exactly needs no extra slot for a terminator.
  */
 static uint32_t lfn_entry_count_for_name(const char *name)
 {
@@ -884,8 +880,13 @@ static uint32_t lfn_entry_count_for_name(const char *name)
     return (uint32_t)((len + 12u) / 13u);
 }
 
-/*
- * Fill one raw LFN entry for the selected one-based sequence number.
+/**
+ * @brief Encode one piece of a new ASCII name into a long-name slot.
+ * @param[out] raw_entry Destination slot, including checksum and padding.
+ * @param name Validated component with one UTF-16 unit per input byte.
+ * @param sequence One-based ordinal in logical name order.
+ * @param total_count Highest ordinal, written first on disk with bit 6 set.
+ * @param short_name Raw alias whose checksum identifies every slot in the run.
  */
 static void fill_lfn_entry(uint8_t raw_entry[FAT32_DIR_ENTRY_SIZE], const char *name, uint32_t sequence, uint32_t total_count,
                            const uint8_t short_name[11])
@@ -936,9 +937,7 @@ static void fill_lfn_entry(uint8_t raw_entry[FAT32_DIR_ENTRY_SIZE], const char *
     }
 }
 
-/*
- * Fill one short directory entry with FAT32 cluster and size metadata.
- */
+/** @brief Fill one short directory entry with FAT32 cluster and size metadata. */
 static void fill_short_entry(uint8_t raw_entry[FAT32_DIR_ENTRY_SIZE], const uint8_t short_name[11], uint8_t attr, uint32_t first_cluster,
                              uint32_t size)
 {
@@ -950,9 +949,7 @@ static void fill_short_entry(uint8_t raw_entry[FAT32_DIR_ENTRY_SIZE], const uint
     put_le32(&raw_entry[28], size);
 }
 
-/*
- * Fill a dot or dotdot entry for a newly created directory cluster.
- */
+/** @brief Fill a dot or dotdot entry for a newly created directory cluster. */
 static void fill_dot_entry(uint8_t raw_entry[FAT32_DIR_ENTRY_SIZE], const char *name, uint32_t first_cluster)
 {
     uint8_t short_name[11];
@@ -967,9 +964,7 @@ static void fill_dot_entry(uint8_t raw_entry[FAT32_DIR_ENTRY_SIZE], const char *
     fill_short_entry(raw_entry, short_name, FAT32_ATTR_DIRECTORY, first_cluster, 0);
 }
 
-/*
- * Find the final cluster of a directory chain and count allocated clusters.
- */
+/** @brief Find the final cluster of a directory chain and count allocated clusters. */
 static int find_directory_tail(const Fat32Volume *vol, uint32_t dir_cluster, uint32_t *out_tail, uint32_t *out_cluster_count)
 {
     uint32_t cluster = dir_cluster;
@@ -1000,9 +995,7 @@ static int find_directory_tail(const Fat32Volume *vol, uint32_t dir_cluster, uin
     return -1;
 }
 
-/*
- * Append enough zeroed clusters to a directory to hold a new entry run.
- */
+/** @brief Append enough zeroed clusters to a directory to hold a new entry run. */
 static int append_directory_clusters(Fat32Volume *vol, uint32_t dir_cluster, uint32_t needed_entries, uint32_t *out_start_index)
 {
     uint32_t tail;
@@ -1038,9 +1031,7 @@ static int append_directory_clusters(Fat32Volume *vol, uint32_t dir_cluster, uin
     return 0;
 }
 
-/*
- * Find or create a consecutive run of free directory slots for a new entry set.
- */
+/** @brief Find or create a consecutive run of free directory slots for a new entry set. */
 static int find_free_entry_run(Fat32Volume *vol, uint32_t dir_cluster, uint32_t needed_entries, uint32_t *out_start_index)
 {
     uint32_t run_start = 0;
@@ -1084,8 +1075,8 @@ static int find_free_entry_run(Fat32Volume *vol, uint32_t dir_cluster, uint32_t 
         }
     }
 
-    /* Continue a partial run across the cluster boundary. Leaving an unused
-     * 0x00 slot before the new name would hide it from directory readers. */
+    // Continue a partial run across the cluster boundary. Leaving an unused
+    // 0x00 slot before the new name would hide it from directory readers.
     const int result = append_directory_clusters(vol, dir_cluster, needed_entries - run_count, out_start_index);
     if (result != 0)
         return result;
@@ -1096,9 +1087,7 @@ static int find_free_entry_run(Fat32Volume *vol, uint32_t dir_cluster, uint32_t 
     return 0;
 }
 
-/*
- * Write all LFN slots followed by the final short entry into a directory.
- */
+/** @brief Write all LFN slots followed by the final short entry into a directory. */
 static int write_entry_set(Fat32Volume *vol, uint32_t parent_cluster, uint32_t start_index, const char *name, const uint8_t short_name[11],
                            uint8_t attr, uint32_t first_cluster, uint32_t size, Fat32DirEntry *out)
 {
@@ -1144,9 +1133,7 @@ static int write_entry_set(Fat32Volume *vol, uint32_t parent_cluster, uint32_t s
     return 0;
 }
 
-/*
- * Create a directory entry in a known parent directory.
- */
+/** @brief Create a directory entry in a known parent directory. */
 static int create_entry_in_directory(Fat32Volume *vol, uint32_t parent_cluster, const char *name, uint8_t attr, uint32_t first_cluster, uint32_t size,
                                      Fat32DirEntry *out)
 {
@@ -1168,9 +1155,7 @@ static int create_entry_in_directory(Fat32Volume *vol, uint32_t parent_cluster, 
     return write_entry_set(vol, parent_cluster, start_index, name, short_name, attr, first_cluster, size, out);
 }
 
-/*
- * Create the initial dot and dotdot entries in a newly allocated directory.
- */
+/** @brief Create the initial dot and dotdot entries in a newly allocated directory. */
 static int initialise_directory_cluster(Fat32Volume *vol, uint32_t dir_cluster, uint32_t parent_cluster)
 {
     uint8_t raw_entry[FAT32_DIR_ENTRY_SIZE];
@@ -1193,9 +1178,7 @@ static int initialise_directory_cluster(Fat32Volume *vol, uint32_t dir_cluster, 
     return 0;
 }
 
-/*
- * Check whether a directory has visible entries other than dot and dotdot.
- */
+/** @brief Check whether a directory has visible entries other than dot and dotdot. */
 static int directory_is_empty(Fat32Volume *vol, uint32_t dir_cluster)
 {
     Fat32Dir dir;
@@ -1216,8 +1199,8 @@ static int directory_is_empty(Fat32Volume *vol, uint32_t dir_cluster)
     return ret == 0 ? 1 : -1;
 }
 
-/*
- * Mark a raw directory slot as deleted while preserving the remaining bytes for
+/**
+ * @brief Mark a raw directory slot as deleted while preserving the remaining bytes for
  * FAT-compatible undelete/debug behaviour.
  */
 static int mark_entry_deleted(const Fat32Volume *vol, uint32_t dir_cluster, uint32_t entry_index)
@@ -1233,8 +1216,8 @@ static int mark_entry_deleted(const Fat32Volume *vol, uint32_t dir_cluster, uint
     return write_directory_slot(vol, dir_cluster, entry_index, raw_entry);
 }
 
-/*
- * Delete the LFN slots and short entry for a located path, optionally freeing
+/**
+ * @brief Delete the LFN slots and short entry for a located path, optionally freeing
  * its cluster chain.
  */
 static int delete_located_entry(Fat32Volume *vol, const Fat32LocatedEntry *located, int free_chain)
@@ -1261,9 +1244,7 @@ static int delete_located_entry(Fat32Volume *vol, const Fat32LocatedEntry *locat
     return 0;
 }
 
-/*
- * Locate a full absolute path and return mutation metadata for its final entry.
- */
+/** @brief Locate a full absolute path and return mutation metadata for its final entry. */
 static int locate_path(const Fat32Volume *vol, const char *path, Fat32LocatedEntry *out)
 {
     uint32_t parent_cluster;
@@ -1277,8 +1258,12 @@ static int locate_path(const Fat32Volume *vol, const char *path, Fat32LocatedEnt
     return find_in_directory_full(vol, parent_cluster, name, out);
 }
 
-/*
- * Mount a FAT32 volume from the block device and load its FSInfo hints.
+/**
+ * @brief Parse the system disk's boot sector and load optional FSInfo hints.
+ * @param disk_block_size Device block size in bytes.
+ * @param[out] out Mounted volume on success.
+ * @return Zero for supported geometry even with absent or invalid hints,
+ *         or -1 for an invalid argument, unsupported volume or failed read.
  */
 int fat32_mount_from_disk(uint32_t disk_block_size, Fat32Volume *out)
 {
@@ -1302,9 +1287,7 @@ int fat32_mount_from_disk(uint32_t disk_block_size, Fat32Volume *out)
     return fat32_load_fsinfo(out);
 }
 
-/*
- * Resolve an absolute path to a file or directory entry.
- */
+/** @brief Resolve an absolute path to a file or directory entry. */
 int fat32_lookup_path(const Fat32Volume *vol, const char *path, Fat32DirEntry *out)
 {
     const char *cursor = path;
@@ -1372,9 +1355,7 @@ int fat32_lookup_path(const Fat32Volume *vol, const char *path, Fat32DirEntry *o
     }
 }
 
-/*
- * Open a directory path for sequential visible-entry iteration.
- */
+/** @brief Open a directory path for sequential visible-entry iteration. */
 int fat32_opendir_path(const Fat32Volume *vol, const char *path, Fat32Dir *out)
 {
     Fat32DirEntry entry;
@@ -1395,8 +1376,12 @@ int fat32_opendir_path(const Fat32Volume *vol, const char *path, Fat32Dir *out)
     return 0;
 }
 
-/*
- * Return the next visible entry from a FAT32 directory iterator.
+/**
+ * @brief Read the next visible name, falling back to its 8.3 alias if LFN decoding fails.
+ * @param vol Volume holding the open directory.
+ * @param[in,out] dir Iterator advanced by raw slots, including skipped entries.
+ * @param[out] out Name and short-entry metadata when an entry is returned.
+ * @return One for an entry, zero at the end of the directory, or -1 on error.
  */
 int fat32_readdir(const Fat32Volume *vol, Fat32Dir *dir, Fat32Dirent *out)
 {
@@ -1463,9 +1448,7 @@ int fat32_readdir(const Fat32Volume *vol, Fat32Dir *dir, Fat32Dirent *out)
     }
 }
 
-/*
- * Create a regular file or directory entry at an absolute path.
- */
+/** @brief Create a regular file or directory entry at an absolute path. */
 int fat32_create_path(Fat32Volume *vol, const char *path, uint8_t attr, Fat32DirEntry *out)
 {
     uint32_t parent_cluster;
@@ -1484,9 +1467,9 @@ int fat32_create_path(Fat32Volume *vol, const char *path, uint8_t attr, Fat32Dir
 
     if ((attr & FAT32_ATTR_DIRECTORY) != 0)
     {
-        /* A child directory starts a new chain. Asking for the cluster
-         * after its parent can scan all installed game data from the root.
-         * Let the allocator validate the volume's next-free hint instead. */
+        // A child directory starts a new chain. Asking for the cluster
+        // after its parent can scan all installed game data from the root.
+        // Let the allocator validate the volume's next-free hint instead.
         const int result = fat32_alloc_cluster(vol, 0, &first_cluster);
         if (result != 0)
             return result;
@@ -1512,9 +1495,7 @@ int fat32_create_path(Fat32Volume *vol, const char *path, uint8_t attr, Fat32Dir
     return 0;
 }
 
-/*
- * Remove a regular file path and free its allocated cluster chain.
- */
+/** @brief Remove a regular file path and free its allocated cluster chain. */
 int fat32_unlink_path(Fat32Volume *vol, const char *path)
 {
     Fat32LocatedEntry located;
@@ -1532,9 +1513,7 @@ int fat32_unlink_path(Fat32Volume *vol, const char *path)
     return delete_located_entry(vol, &located, 1);
 }
 
-/*
- * Remove an empty directory path and free its directory cluster chain.
- */
+/** @brief Remove an empty directory path and free its directory cluster chain. */
 int fat32_rmdir_path(Fat32Volume *vol, const char *path)
 {
     Fat32LocatedEntry located;
@@ -1557,8 +1536,8 @@ int fat32_rmdir_path(Fat32Volume *vol, const char *path)
     return delete_located_entry(vol, &located, 1);
 }
 
-/*
- * Rename a file or directory by creating a new entry pointing at the same
+/**
+ * @brief Rename a file or directory by creating a new entry pointing at the same
  * cluster chain, then deleting the old entry without freeing that chain.
  */
 int fat32_rename_path(Fat32Volume *vol, const char *old_path, const char *new_path)

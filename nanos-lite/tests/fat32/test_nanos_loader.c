@@ -5,13 +5,12 @@
 #include <string.h>
 #include <common.h>
 
-/*
- * Compile the ELF32 loader with each architecture's page walker. Link
- * below 4 GiB so a 32-bit PTE can hold the address of each test page.
- *
- * Assertions still call halt(), but logging is silent so the intentional
- * oversized-stack assertion does not look like a suite failure.
- */
+// Compile the ELF32 loader with each architecture's page walker. Link
+// below 4 GiB so a 32-bit PTE can hold the address of each test page.
+//
+// Override the logging macro supplied by common.h after including it.
+// The expected oversized-stack assertion still reaches halt() without
+// printing a misleading suite failure.
 #undef Log
 #define Log(...) ((void)0)
 #ifdef assert

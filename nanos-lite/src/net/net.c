@@ -16,29 +16,30 @@
 static struct netif ethernet;
 static bool started;
 
-/* AM_NET_RX writes into one contiguous range, so each pool buffer must fit a complete frame. */
+// AM_NET_RX writes into one contiguous range, so each pool buffer must fit a complete frame.
 _Static_assert(PBUF_POOL_BUFSIZE >= NEMU_NET_CAPACITY + ETH_PAD_SIZE, "one frame must fit a pool buffer");
 
+/** @brief Return AM uptime in milliseconds modulo 2^32 for lwIP timers. */
 uint32_t sys_now(void)
 {
-    /* lwIP measures time in milliseconds modulo 2^32. */
     return (uint32_t)(io_read(AM_TIMER_UPTIME).us / 1000);
 }
 
+/** @brief Generate values for lwIP protocol identifiers using a private 32-bit state. */
 uint32_t net_random(void)
 {
-    /*
-     * AM has a microsecond clock but no entropy device. Mix uptime into
-     * a linear congruential step modulo 2^32 to vary protocol identifiers
-     * independently of rand(). The fixed increment is odd and the
-     * multiplier is congruent to 1 modulo 4.
-     */
+    // Mix uptime into each step to vary protocol identifiers without
+    // advancing the kernel's rand() state. AM provides no entropy device.
     static uint32_t state;
 
     state = state * 1664525u + 1013904223u + (uint32_t)io_read(AM_TIMER_UPTIME).us;
     return state;
 }
 
+/**
+ * @brief Submit a borrowed lwIP packet chain to AM as one contiguous frame.
+ * @return ERR_OK on submission, ERR_BUF for invalid frame data or ERR_MEM for device backpressure.
+ */
 static err_t transmit(struct netif *interface, struct pbuf *packet)
 {
     static uint8_t frame[NEMU_NET_CAPACITY];
@@ -54,10 +55,8 @@ static err_t transmit(struct netif *interface, struct pbuf *packet)
         return ERR_MEM;
     }
 
-    /*
-     * lwIP retains ownership of the pbuf chain. Flatten it for the synchronous
-     * AM write, skipping the local alignment padding before the Ethernet header.
-     */
+    // lwIP retains ownership of the pbuf chain. Flatten it for the synchronous
+    // AM write, skipping the local alignment padding before the Ethernet header.
     if (pbuf_copy_partial(packet, frame, length, ETH_PAD_SIZE) != length)
     {
         return ERR_BUF;
@@ -67,6 +66,7 @@ static err_t transmit(struct netif *interface, struct pbuf *packet)
     return ERR_OK;
 }
 
+/** @brief Install the AM hardware address and lwIP link callbacks on the Ethernet interface. */
 static err_t configure_ethernet(struct netif *interface)
 {
     const AM_NET_MAC_T mac = io_read(AM_NET_MAC);
@@ -78,11 +78,12 @@ static err_t configure_ethernet(struct netif *interface)
 
     interface->hwaddr_len = sizeof(mac.addr);
     memcpy(interface->hwaddr, mac.addr, sizeof(mac.addr));
-    interface->mtu = 1500; /* Ethernet payload bytes, excluding the link header. */
+    interface->mtu = 1500; // Ethernet payload bytes, excluding the link header.
     interface->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET;
     return ERR_OK;
 }
 
+/** @brief Report the assigned IPv4 address once the interface has a non-zero address. */
 static void report_address(struct netif *interface)
 {
     const ip4_addr_t *ip = netif_ip4_addr(interface);
@@ -135,7 +136,7 @@ void net_poll(void)
         return;
     }
 
-    /* Bound trap latency even when the host produces frames continuously. */
+    // Bound trap latency even when the host produces frames continuously.
     for (unsigned budget = 4; budget > 0; --budget)
     {
         const int length = io_read(AM_NET_STATUS).rx_len;
@@ -151,7 +152,7 @@ void net_poll(void)
 
         if (packet == NULL)
         {
-            /* Drain the frame even under memory pressure so the next one can reach the queue head. */
+            // Drain the frame even under memory pressure so the next one can reach the queue head.
             static uint8_t discard[NEMU_NET_CAPACITY];
             io_write(AM_NET_RX, RANGE(discard, discard + length));
             break;
@@ -160,7 +161,7 @@ void net_poll(void)
         uint8_t *frame = (uint8_t *)packet->payload + ETH_PAD_SIZE;
         io_write(AM_NET_RX, RANGE(frame, frame + length));
 
-        /* A successful input takes ownership, including when lwIP drops the frame. */
+        // A successful input takes ownership, including when lwIP drops the frame.
         if (ethernet.input(packet, &ethernet) != ERR_OK)
         {
             pbuf_free(packet);
@@ -170,16 +171,14 @@ void net_poll(void)
     sys_check_timeouts();
 }
 
-/*
- * A zero-TTL reply disappears from lwIP's cache as soon as its callback
- * returns. Save the result in kernel memory for the syscall's next retry.
- * The callback can run while a different address space is active.
- */
+// A zero-TTL reply disappears from lwIP's cache as soon as its callback
+// returns. Save the result in kernel memory for the syscall's next retry.
+// The callback can run while a different address space is active.
 struct NetLookup
 {
-    int result;
-    uint32_t address;
-    bool abandoned;
+    int result;       // -EAGAIN until the callback records success or failure.
+    uint32_t address; // Network byte order, valid on success.
+    bool abandoned;   // Only the callback still owns this request.
 };
 
 bool net_lookup_ready(const NetLookup *lookup)
@@ -187,6 +186,12 @@ bool net_lookup_ready(const NetLookup *lookup)
     return lookup == NULL ? net_ready() : lookup->result != -EAGAIN;
 }
 
+/**
+ * @brief Finish a DNS request without accessing the original thread's user memory.
+ * @param name Name supplied by lwIP.
+ * @param address Answer, or NULL if resolution failed.
+ * @param arg Kernel lookup record, possibly abandoned by its original caller.
+ */
 static void resolved(const char *name, const ip_addr_t *address, void *arg)
 {
     NetLookup *lookup = arg;
@@ -207,11 +212,9 @@ static void resolved(const char *name, const ip_addr_t *address, void *arg)
 
 void net_lookup_release(NetLookup *lookup)
 {
-    /*
-     * A syscall timeout does not cancel the lwIP request. Transfer ownership
-     * of a pending lookup to resolved(), which will free it on the final reply
-     * or DNS timeout.
-     */
+    // A syscall timeout does not cancel the lwIP request. Transfer ownership
+    // of a pending lookup to resolved(), which will free it on the final reply
+    // or DNS timeout.
     if (lookup->result == -EAGAIN)
     {
         lookup->abandoned = true;
@@ -251,8 +254,8 @@ int net_resolve_ipv4(NetLookup **pending, const char *name, size_t length, uint3
         return -EINVAL;
     }
 
-    /* The syscall supplies a counted string. A DNS label length uses six
-     * bits on the wire, so each dot-separated label must fit in 63 bytes. */
+    // The syscall supplies a counted string. A DNS label length uses six
+    // bits on the wire, so each dot-separated label must fit in 63 bytes.
     size_t label_length = 0;
 
     for (size_t i = 0; i < length; ++i)
@@ -299,13 +302,13 @@ int net_resolve_ipv4(NetLookup **pending, const char *name, size_t length, uint3
         return -EAGAIN;
     }
 
-    /* A cache hit or immediate failure cannot trigger a later callback. */
+    // A cache hit or immediate failure cannot trigger a later callback.
     mem_free(lookup);
 
     if (error != ERR_OK)
     {
-        /* A full request table registered no callback. A NULL lookup
-         * waits for DHCP, which is already complete at this point. */
+        // A full request table registered no callback. A NULL lookup
+        // waits for DHCP, which is already complete at this point.
         return error == ERR_MEM ? -ENOBUFS : -EHOSTUNREACH;
     }
 

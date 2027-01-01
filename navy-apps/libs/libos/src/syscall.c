@@ -31,15 +31,14 @@
 #define CLOCK_MONOTONIC ((clockid_t)4)
 #endif
 
+/** @brief Issue a raw three-argument trap and preserve its pointer-sized result. */
 intptr_t _syscall_(intptr_t type, intptr_t a0, intptr_t a1, intptr_t a2)
 {
     return nanos_trap(type, a0, a1, a2);
 }
 
-/*
- * Convert the kernel's small negative-error convention into libc's -1/errno
- * convention.  Nanos-lite usually returns plain -1, so fallback_errno supplies
- * the best local errno for that call.
+/**
+ * @brief Translate legacy results, using fallback_errno when the kernel returns a plain -1.
  */
 static int syscall_ret_errno(int ret, int fallback_errno)
 {
@@ -52,9 +51,9 @@ static int syscall_ret_errno(int ret, int fallback_errno)
     return ret;
 }
 
-/*
- * New process/IPC calls return precise negative Navy errno values.  Keep the
- * conversion pointer-sized: an RV64 mapping must not be truncated to an int.
+/**
+ * @brief Translate negated Navy errors while preserving pointer-sized success values.
+ * @return -1 with errno set for the reserved error range, otherwise the original guest word.
  */
 static intptr_t syscall_result(intptr_t ret)
 {
@@ -67,6 +66,7 @@ static intptr_t syscall_result(intptr_t ret)
     return ret;
 }
 
+/** @brief Request rescheduling on trap return. The same thread may run again immediately. */
 int sched_yield(void)
 {
     return syscall_result(_syscall_(SYS_sched_yield, 0, 0, 0));
@@ -79,10 +79,12 @@ void _exit(int status)
         ;
 }
 
-/* Deliver cancellation at the public POSIX boundary. Newlib calls the _r
+/**
+ * @brief Deliver cancellation at the public POSIX boundary. Newlib calls the _r
  * variants while it owns temporary buffers or reserved FILE slots. Those
  * paths use the raw entries below so a syscall error returns to their
- * cleanup code before the next cancellation point can exit this thread. */
+ * cleanup code before the next cancellation point can exit this thread.
+ */
 int open(const char *path, int flags, ...)
 {
     mode_t mode = 0;
@@ -94,8 +96,8 @@ int open(const char *path, int flags, ...)
         va_end(args);
     }
 
-    /* Nonblocking open and close are also used for Newlib's internal
-     * cleanup. Only their public POSIX wrappers consume cancellation. */
+    // Nonblocking open and close are also used for Newlib's internal
+    // cleanup. Only their public POSIX wrappers consume cancellation.
     pthread_testcancel();
     return syscall_result(nanos_trap(SYS_open, (intptr_t)path, flags, mode));
 }
@@ -140,12 +142,9 @@ static void *adjust_break(ptrdiff_t increment)
     const uintptr_t old_break = program_break;
     uintptr_t new_break;
 
-    /*
-     * Heap addresses are integers here: pointer arithmetic outside the original
-     * image object is undefined, and a wrapped allocation must not look like a
-     * successful request below the kernel's current break. Compute the negative
-     * magnitude without negating PTRDIFF_MIN.
-     */
+    // Use integer addresses because pointer arithmetic beyond the image is
+    // undefined. Reject wraparound before a low address can look like a valid
+    // break. Compute the negative magnitude without negating PTRDIFF_MIN.
     if (increment < 0)
     {
         const uintptr_t magnitude = (uintptr_t)(-(increment + 1)) + 1u;
@@ -181,8 +180,8 @@ static void *adjust_break(ptrdiff_t increment)
 
 void *_sbrk(ptrdiff_t increment)
 {
-    /* Direct sbrk callers must serialise with the allocator. Newlib's heap
-     * lock is recursive because malloc also calls through this entry point. */
+    // Direct sbrk callers must serialise with the allocator. Newlib's heap
+    // lock is recursive because malloc also calls through this entry point.
     __malloc_lock(_REENT);
     void *result = adjust_break(increment);
     __malloc_unlock(_REENT);
@@ -199,11 +198,9 @@ int _close(int fd)
     return syscall_result(_syscall_(SYS_close, fd, 0, 0));
 }
 
-/*
- * The socket calls pass addresses straight to Nanos-lite. Check each
- * field used by the kernel so an ABI mismatch fails at compile time, before
- * the kernel could interpret the port or address at the wrong offset.
- */
+// The socket calls pass addresses straight to Nanos-lite. Check each
+// field used by the kernel so an ABI mismatch fails at compile time, before
+// the kernel could interpret the port or address at the wrong offset.
 _Static_assert(AF_INET == NANOS_AF_INET && SOCK_STREAM == NANOS_SOCK_STREAM && SOCK_DGRAM == NANOS_SOCK_DGRAM, "socket ABI");
 _Static_assert(IPPROTO_TCP == NANOS_IPPROTO_TCP && IPPROTO_UDP == NANOS_IPPROTO_UDP, "IPv4 protocol ABI");
 _Static_assert(sizeof(socklen_t) == sizeof(uint32_t), "socket address length ABI");
@@ -230,8 +227,8 @@ int listen(int fd, int backlog)
 
 int accept(int fd, struct sockaddr *address, socklen_t *length)
 {
-    /* The kernel checks cancellation before dequeuing a connection. Once a
-     * descriptor has been returned, the caller must first take ownership. */
+    // The kernel checks cancellation before dequeuing a connection. Once a
+    // descriptor has been returned, the caller must first take ownership.
     return syscall_result(nanos_cancellable_trap(SYS_accept, fd, (intptr_t)address, (intptr_t)length));
 }
 
@@ -240,8 +237,10 @@ int connect(int fd, const struct sockaddr *address, socklen_t length)
     return syscall_result(nanos_cancellable_trap(SYS_connect, fd, (intptr_t)address, length));
 }
 
-/* The descriptor, buffer and length occupy all three argument registers.
- * Reject unsupported flags here so the kernel never silently ignores them. */
+/**
+ * @brief The descriptor, buffer and length occupy all three argument registers.
+ * Reject unsupported flags here so the kernel never silently ignores them.
+ */
 static ssize_t socket_transfer(int operation, int fd, const void *buffer, size_t length, int flags)
 {
     if (flags != 0)
@@ -271,8 +270,8 @@ int resolve_ipv4(const char *name, struct in_addr *address)
         return -1;
     }
 
-    /* Inspect one extra byte to distinguish a valid maximum-length name
-     * from an overlong one without scanning the entire input. */
+    // Inspect one extra byte to distinguish a valid maximum-length name
+    // from an overlong one without scanning the entire input.
     const size_t length = strnlen(name, NANOS_DNS_NAME_MAX + 1);
 
     if (length > NANOS_DNS_NAME_MAX)
@@ -289,8 +288,8 @@ off_t _lseek(int fd, off_t offset, int whence)
     return syscall_result(_syscall_(SYS_lseek, (intptr_t)fd, (intptr_t)offset, (intptr_t)whence));
 }
 
-/* Both traps validate and write the caller's buffer directly, so an
- * inaccessible fractional field must be detected before either store. */
+// Both traps validate and write the caller's buffer directly, so an
+// inaccessible fractional field must be detected before either store.
 _Static_assert(sizeof(time_t) == sizeof(long) || sizeof(time_t) == sizeof(int64_t), "unsupported Navy time_t width");
 _Static_assert(offsetof(struct timeval, tv_usec) == sizeof(time_t) && sizeof(suseconds_t) == sizeof(long), "unsupported Navy timeval layout");
 _Static_assert(offsetof(struct timespec, tv_nsec) == sizeof(time_t) && sizeof(((struct timespec *)0)->tv_nsec) == sizeof(long),
@@ -339,10 +338,8 @@ int clock_getres(clockid_t clock_id, struct timespec *res)
 
     if (res)
     {
-        /*
-         * Both Nanos-lite clocks are delivered in whole microseconds.  Report the
-         * same resolution for realtime and monotonic clocks.
-         */
+        // Both Nanos-lite clocks are delivered in whole microseconds.  Report the
+        // same resolution for realtime and monotonic clocks.
         res->tv_sec = 0;
         res->tv_nsec = 1000;
     }
@@ -363,8 +360,10 @@ int _execve(const char *fname, char *const argv[], char *const envp[])
     return 0; // execve success should not return
 }
 
-/* Both queries use the same fixed Nanos record. Only libos needs to know
- * the current Newlib struct stat layout. */
+/**
+ * @brief Both queries use the same fixed Nanos record. Only libos needs to know
+ * the current Newlib struct stat layout.
+ */
 static int query_stat(int operation, intptr_t target, struct stat *buf, int fallback_errno)
 {
     NanosStat nanos;
@@ -394,9 +393,7 @@ int _stat(const char *fname, struct stat *buf)
     return query_stat(SYS_stat, (intptr_t)fname, buf, ENOENT);
 }
 
-/*
- * Create a directory through the appended POSIX filesystem syscall.
- */
+/** @brief Create a directory through the appended POSIX filesystem syscall. */
 int _mkdir(const char *path, mode_t mode)
 {
     return syscall_ret_errno(_syscall_(SYS_mkdir, (intptr_t)path, (intptr_t)mode, 0), EIO);
@@ -422,7 +419,7 @@ pid_t _fork()
 
 pid_t vfork()
 {
-    /* A full fork preserves vfork's required parent/child separation safely. */
+    // A full fork preserves vfork's required parent/child separation safely.
     return _fork();
 }
 
@@ -434,49 +431,37 @@ int _link(const char *d, const char *n)
     return -1;
 }
 
-/*
- * Remove a regular filesystem entry.
- */
+/** @brief Remove a regular filesystem entry. */
 int _unlink(const char *n)
 {
     return syscall_ret_errno(_syscall_(SYS_unlink, (intptr_t)n, 0, 0), ENOENT);
 }
 
-/*
- * Rename a filesystem entry.
- */
+/** @brief Rename a filesystem entry. */
 int _rename(const char *old_path, const char *new_path)
 {
     return syscall_ret_errno(_syscall_(SYS_rename, (intptr_t)old_path, (intptr_t)new_path, 0), EIO);
 }
 
-/*
- * Remove an empty directory.
- */
+/** @brief Remove an empty directory. */
 int rmdir(const char *path)
 {
     return syscall_ret_errno(_syscall_(SYS_rmdir, (intptr_t)path, 0, 0), ENOTEMPTY);
 }
 
-/*
- * Resize a regular file by pathname.
- */
+/** @brief Resize a regular file by pathname. */
 int truncate(const char *path, off_t length)
 {
     return syscall_ret_errno(_syscall_(SYS_truncate, (intptr_t)path, (intptr_t)length, 0), EIO);
 }
 
-/*
- * Resize an open regular file.
- */
+/** @brief Resize an open regular file. */
 int ftruncate(int fd, off_t length)
 {
     return syscall_ret_errno(_syscall_(SYS_ftruncate, (intptr_t)fd, (intptr_t)length, 0), EBADF);
 }
 
-/*
- * Provide the BSD/newlib getdents hook used by readdir().
- */
+/** @brief Provide the BSD/newlib getdents hook used by readdir(). */
 int getdents(int fd, void *buf, int count)
 {
     NanosDirent nanos;
@@ -489,12 +474,8 @@ int getdents(int fd, void *buf, int count)
         return -1;
     }
 
-    /*
-     * Request one kernel ABI record at a time.  This avoids losing directory
-     * entries when a future libc dirent layout is larger than expected: Nanos-lite
-     * advances its directory iterator only for the single record that libos is
-     * about to repack into the caller's buffer.
-     */
+    // Request one record so the kernel advances its cursor only for the entry
+    // libos is about to repack. Newlib and Nanos directory records can differ in size.
     ret = syscall_ret_errno(_syscall_(SYS_getdents, (intptr_t)fd, (intptr_t)&nanos, (intptr_t)sizeof(nanos)), EBADF);
 
     if (ret <= 0)
@@ -513,11 +494,19 @@ int getdents(int fd, void *buf, int count)
     return packed;
 }
 
+/** @brief Wait for any child and optionally store its encoded exit status. */
 pid_t _wait(int *status)
 {
     return waitpid(-1, status, 0);
 }
 
+/**
+ * @brief Wait at a cancellation point for a matching child to exit.
+ * @param pid A positive child PID or -1 for any child.
+ * @param[out] status Optional destination for the encoded exit status.
+ * @param options Zero to wait or WNOHANG to probe once.
+ * @return The reaped PID, zero for a non-blocking miss or -1 with errno set.
+ */
 pid_t waitpid(pid_t pid, int *status, int options)
 {
     return syscall_result(nanos_cancellable_trap(SYS_waitpid, (intptr_t)pid, (intptr_t)status, options));
@@ -525,9 +514,9 @@ pid_t waitpid(pid_t pid, int *status, int options)
 
 clock_t _times(struct tms *buf)
 {
-    /* A wrapping elapsed word can look just like a negative errno on a
-     * 32-bit guest. Request a separate status and specify the units so
-     * the kernel can convert its 64-bit counters before narrowing them. */
+    // A wrapping elapsed word can look just like a negative errno on a
+    // 32-bit guest. Request a separate status and specify the units so
+    // the kernel can convert its 64-bit counters before narrowing them.
     _Static_assert(1000000u % CLOCKS_PER_SEC == 0, "Newlib ticks must divide the kernel microsecond timebase");
     _Static_assert(sizeof(clock_t) == sizeof(uintptr_t), "the times ABI uses native-width counters");
     uintptr_t elapsed;
@@ -568,7 +557,7 @@ int fcntl(int fd, int command, ...)
 {
     int argument = 0;
 
-    /* Getter calls have no third argument; reading an absent vararg is invalid. */
+    // Getter calls have no third argument. Reading an absent vararg is invalid.
     switch (command)
     {
     case F_DUPFD:
@@ -647,8 +636,8 @@ int symlink(const char *target, const char *linkpath)
 
 int ioctl(int fd, unsigned long request, ...)
 {
-    /* Unknown requests may have no argument. Let the kernel distinguish a
-     * bad descriptor from an unsupported request without consuming a vararg. */
+    // Unknown requests may have no argument. Let the kernel distinguish a
+    // bad descriptor from an unsupported request without consuming a vararg.
     intptr_t argument = 0;
     va_list args;
     va_start(args, request);

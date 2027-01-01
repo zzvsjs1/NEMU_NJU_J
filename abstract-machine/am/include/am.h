@@ -1,3 +1,6 @@
+/// @file
+/// @brief Abstract Machine interfaces for platform services, events and user contexts.
+
 #pragma once
 
 #include <stdint.h>
@@ -20,8 +23,8 @@ typedef struct
 // Arch-dependent processor context
 typedef struct Context Context;
 
-/* The meaning of ref depends on the event. On RISC-V, EVENT_SYSCALL
- * records the address of the ECALL so a blocked call can be retried. */
+/// The meaning of ref depends on the event. On RISC-V, EVENT_SYSCALL
+/// records the address of the ECALL so a blocked call can be retried.
 typedef struct
 {
     enum
@@ -56,8 +59,13 @@ extern "C"
     // ----------------------- TRM: Turing Machine -----------------------
     extern Area heap;
     void putch(char ch);
-    /* Like putch, this is available before ioe_init. Return the number of
-     * bytes accepted synchronously, including any embedded zeroes. */
+
+    /**
+     * @brief Write a binary span to the console, even before ioe_init().
+     * @param data Buffer that remains readable until the call returns.
+     * @param size Number of bytes to send, including any embedded zeroes.
+     * @return Number of bytes accepted synchronously, possibly less than size.
+     */
 #if defined(__PLATFORM_NEMU)
     size_t putbuf(const void *data, size_t size);
 #else
@@ -92,9 +100,17 @@ extern "C"
     void map(AddrSpace *as, void *vaddr, void *paddr, int prot);
     Context *ucontext(AddrSpace *as, Area kstack, void *entry);
 
-    /* NEMU user threads share the caller's address space. The new entry
-     * receives one pointer and must terminate through the runtime. */
+    /**
+     * @brief Prepare a worker in the caller's address space.
+     * @param[in,out] ctx New user context with the worker entry point already installed.
+     * @param parent Calling thread's saved context.
+     * @param top Upper end of the worker's user stack.
+     * @param arg Single argument passed to the runtime entry point.
+     * @note The worker must terminate through the runtime.
+     */
     void ucontext_thread(Context *ctx, const Context *parent, uintptr_t top, uintptr_t arg);
+
+    /** @brief Set the user TLS base to restore when the supplied context resumes. */
     void am_switch_tls(Context *ctx, uintptr_t base);
 
     // ---------------------- MPE: Multi-Processing ----------------------

@@ -5,12 +5,11 @@
 #error can not support ISA=native
 #endif
 
+/**
+ * @brief Exercise image loading and trap return through the raw syscall trampoline.
+ * @return The result of SYS_sched_yield, normally zero.
+ */
 int main()
 {
-    /*
-     * This tiny binary reaches the syscall trampoline directly. It is useful
-     * when checking that nanos-lite can load a user image and return from SYS_sched_yield
-     * without involving libc wrappers.
-     */
     return _syscall_(SYS_sched_yield, 0, 0, 0);
 }

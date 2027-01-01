@@ -7,24 +7,20 @@
 #define FAT32_ENTRY_MASK 0x0fffffffu
 #define FAT32_RESERVED_CLUSTER_MIN 0x0ffffff0u
 #define FAT32_RESERVED_CLUSTER_MAX 0x0ffffff6u
-/* Match disk.c's 128 KiB bounce buffer when batching contiguous clusters. */
+// Match disk.c's 128 KiB bounce buffer when batching contiguous clusters.
 #define FAT32_READ_RUN_MAX (128u * 1024u)
 
 static Fat32Volume mounted_volume;
 static Fat32Volume sd_volume;
 static int mounted;
 
-/*
- * Return the smaller of two byte counts without relying on a libc helper.
- */
+/** @brief Return the smaller of two byte counts without relying on a libc helper. */
 static size_t min_size(size_t a, size_t b)
 {
     return a < b ? a : b;
 }
 
-/*
- * Convert the mounted FAT32 cluster geometry into a byte count.
- */
+/** @brief Convert the mounted FAT32 cluster geometry into a byte count. */
 static int cluster_size_bytes(const Fat32Volume *vol, size_t *out)
 {
     const uint64_t size = (uint64_t)vol->sectors_per_cluster * FAT32_SECTOR_SIZE;
@@ -38,24 +34,18 @@ static int cluster_size_bytes(const Fat32Volume *vol, size_t *out)
     return 0;
 }
 
-/*
- * Test whether a cluster number names an addressable FAT32 data cluster.
- */
+/** @brief Test whether a cluster number names an addressable FAT32 data cluster. */
 static int is_data_cluster(const Fat32Volume *vol, uint32_t cluster)
 {
     return cluster >= 2 && (uint64_t)cluster <= (uint64_t)vol->cluster_count + 1u;
 }
 
-/*
- * Test whether a non-empty regular file may start at this cluster number.
- */
+/** @brief Test whether a non-empty regular file may start at this cluster number. */
 static int is_valid_file_data_cluster(const Fat32Volume *vol, uint32_t cluster)
 {
-    /*
-     * Non-empty files must start at a real data cluster.  FAT values in the
-     * reserved, bad, or end-of-chain ranges are not usable cluster numbers even
-     * if a malformed BPB claims a very large cluster count.
-     */
+    // Non-empty files must start at a real data cluster.  FAT values in the
+    // reserved, bad, or end-of-chain ranges are not usable cluster numbers even
+    // if a malformed BPB claims a very large cluster count.
     if (!is_data_cluster(vol, cluster))
     {
         return 0;
@@ -69,9 +59,7 @@ static int is_valid_file_data_cluster(const Fat32Volume *vol, uint32_t cluster)
     return 1;
 }
 
-/*
- * Reject FAT chain values that cannot be followed to another data cluster.
- */
+/** @brief Reject FAT chain values that cannot be followed to another data cluster. */
 static int is_unusable_chain_value(const Fat32Volume *vol, uint32_t cluster)
 {
     const uint32_t value = cluster & FAT32_ENTRY_MASK;
@@ -89,9 +77,7 @@ static int is_unusable_chain_value(const Fat32Volume *vol, uint32_t cluster)
     return !is_data_cluster(vol, value);
 }
 
-/*
- * Round a file byte length up to the number of clusters that must remain linked.
- */
+/** @brief Round a file byte length up to the number of clusters that must remain linked. */
 static uint32_t clusters_for_file_size(size_t file_size, size_t cluster_size)
 {
     if (file_size == 0 || cluster_size == 0)
@@ -103,9 +89,12 @@ static uint32_t clusters_for_file_size(size_t file_size, size_t cluster_size)
     return clusters > UINT32_MAX ? UINT32_MAX : (uint32_t)clusters;
 }
 
-/*
- * Extend the verified prefix only when all the links just followed belong
- * to the next contiguous run. A single link may jump to a fragment.
+/**
+ * @brief Extend the file's verified prefix if the latest run continues it.
+ * @param[in,out] file File whose prefix starts at first_cluster.
+ * @param cluster_index Zero-based file index reached after following the links.
+ * @param cluster Physical cluster at that index.
+ * @param links Number of FAT links just followed.
  */
 static void remember_contiguous_run(Fat32File *file, uint32_t cluster_index, uint32_t cluster, uint32_t links)
 {
@@ -114,30 +103,22 @@ static void remember_contiguous_run(Fat32File *file, uint32_t cluster_index, uin
         return;
     }
 
-    /*
-     * This cache records only the verified prefix starting at first_cluster.
-     * FAT32 permits fragmented chains, so never infer contiguity from arithmetic
-     * alone; callers reach this helper only after either reading the FAT link or
-     * using an already verified prefix.
-     */
+    // The run must start at the previous tail and finish at the expected
+    // physical cluster. A single FAT link can jump to a fragment.
     if (file->contiguous_cluster_count + links == cluster_index + 1u && (uint64_t)cluster == (uint64_t)file->first_cluster + cluster_index)
     {
         file->contiguous_cluster_count = cluster_index + 1u;
     }
 }
 
-/*
- * Store a little-endian 16-bit value into a raw FAT directory entry.
- */
+/** @brief Store a little-endian 16-bit value into a raw FAT directory entry. */
 static void put_le16(uint8_t *p, uint16_t value)
 {
     p[0] = (uint8_t)value;
     p[1] = (uint8_t)(value >> 8);
 }
 
-/*
- * Store a little-endian 32-bit value into a raw FAT directory entry.
- */
+/** @brief Store a little-endian 32-bit value into a raw FAT directory entry. */
 static void put_le32(uint8_t *p, uint32_t value)
 {
     p[0] = (uint8_t)value;
@@ -146,9 +127,12 @@ static void put_le32(uint8_t *p, uint32_t value)
     p[3] = (uint8_t)(value >> 24);
 }
 
-/*
- * Follow a FAT chain to a logical cluster index, using verified contiguity and
- * the last cached chain position to avoid repeatedly walking from the start.
+/**
+ * @brief Resolve an existing file cluster without allocating or extending the chain.
+ * @param[in,out] file Open file with a verified prefix and a cached seek position.
+ * @param cluster_index Zero-based cluster index within the file.
+ * @param[out] out_cluster Physical data cluster reached on success.
+ * @return Zero on success, or -1 if the requested index cannot be reached.
  */
 static int seek_cluster(Fat32File *file, uint32_t cluster_index, uint32_t *out_cluster)
 {
@@ -187,10 +171,8 @@ static int seek_cluster(Fat32File *file, uint32_t cluster_index, uint32_t *out_c
         }
     }
 
-    /*
-     * Reads commonly advance forwards.  Reusing the cached point keeps repeated
-     * small reads from restarting at the first cluster every time.
-     */
+    // Reads commonly advance forwards.  Reusing the cached point keeps repeated
+    // small reads from restarting at the first cluster every time.
     if (file->cached_cluster != 0 && file->cached_cluster_index <= cluster_index && file->cached_cluster_index > index &&
         is_data_cluster(file->volume, file->cached_cluster))
     {
@@ -227,9 +209,7 @@ static int allocate_file_cluster(Fat32File *file, uint32_t after, uint32_t *clus
     return result;
 }
 
-/*
- * Ensure a logical cluster exists, allocating and linking new clusters as needed.
- */
+/** @brief Ensure a logical cluster exists, allocating and linking new clusters as needed. */
 static int ensure_cluster(Fat32File *file, uint32_t cluster_index, uint32_t *out_cluster)
 {
     uint32_t cluster;
@@ -331,10 +311,12 @@ static int ensure_cluster(Fat32File *file, uint32_t cluster_index, uint32_t *out
     return 0;
 }
 
-/*
- * Verify at most the first read run on open. Walking multi-gigabyte
- * archives in a non-pre-emptible syscall can stall every other group.
- * seek_cluster and build_read_run extend the verified prefix on demand.
+/**
+ * @brief Verify at most the first read run when opening a file.
+ *
+ * Walking a large archive in a non-pre-emptible syscall can stall other
+ * groups. A fragment or failed lookup stops discovery at the last known
+ * cluster. Later seeks and reads can extend this prefix on demand.
  */
 static void discover_contiguous_prefix(Fat32File *file)
 {
@@ -382,9 +364,19 @@ static void discover_contiguous_prefix(Fat32File *file)
     file->cached_cluster = cluster;
 }
 
-/*
- * Build the longest bounded disk-read run that stays inside verified contiguous
- * clusters, starting from the already resolved cluster.
+/**
+ * @brief Plan a single bounded disk read across consecutive physical clusters.
+ * @param[in,out] file File whose verified prefix can grow during the scan.
+ * @param cluster_index Zero-based file index of the first cluster.
+ * @param cluster Physical cluster already resolved for that index.
+ * @param offset_in_cluster Byte offset of the first requested byte within the cluster.
+ * @param cluster_size Bytes per cluster.
+ * @param remaining Request length in bytes, already limited to the file size.
+ * @param[out] out_len Bytes to read, capped at FAT32_READ_RUN_MAX.
+ * @param[out] out_last_index File index containing the final byte of the run.
+ * @param[out] out_last_cluster Corresponding physical cluster.
+ * @return Zero for a non-empty run, or -1 for an invalid starting range.
+ *         A fragment or failed lookup ends the run at the last verified byte.
  */
 static int build_read_run(Fat32File *file, uint32_t cluster_index, uint32_t cluster, size_t offset_in_cluster, size_t cluster_size, size_t remaining,
                           size_t *out_len, uint32_t *out_last_index, uint32_t *out_last_cluster)
@@ -451,9 +443,10 @@ static int build_read_run(Fat32File *file, uint32_t cluster_index, uint32_t clus
     return run_len > 0 ? 0 : -1;
 }
 
-/*
- * Write the current first-cluster and size fields back to the short directory
- * entry that owns an opened regular file.
+/**
+ * @brief Persist a file's first cluster and size while preserving the rest of its short entry.
+ * @param file Open file retaining the byte offset of the owning directory slot.
+ * @return Zero on success, or -1 for a missing slot offset or incomplete I/O.
  */
 static int update_dir_entry(const Fat32File *file)
 {
@@ -464,8 +457,8 @@ static int update_dir_entry(const Fat32File *file)
         return -1;
     }
 
-    /* DIR_FstClusHI and DIR_FstClusLO straddle the write timestamp at
-     * bytes 22..25. DIR_FileSize occupies the final four bytes. */
+    // DIR_FstClusHI and DIR_FstClusLO straddle the write timestamp at
+    // bytes 22..25. DIR_FileSize occupies the final four bytes.
     put_le16(&entry[20], (uint16_t)(file->first_cluster >> 16));
     put_le16(&entry[26], (uint16_t)file->first_cluster);
     put_le32(&entry[28], file->size);
@@ -478,8 +471,8 @@ static int update_dir_entry(const Fat32File *file)
     return 0;
 }
 
-/*
- * Write one cluster range at a time. Both backing devices preserve the
+/**
+ * @brief Write one cluster range at a time. Both backing devices preserve the
  * untouched bytes of partial sectors and return the committed byte count.
  */
 static size_t write_bytes(Fat32File *file, size_t offset, const void *buf, size_t len)
@@ -520,8 +513,8 @@ static size_t write_bytes(Fat32File *file, size_t offset, const void *buf, size_
     return copied;
 }
 
-/*
- * Write zero bytes through the normal allocation path so sparse POSIX growth
+/**
+ * @brief Write zero bytes through the normal allocation path so sparse POSIX growth
  * exposes deterministic zero-filled data.
  */
 static size_t zero_fill_gap(Fat32File *file, size_t offset, size_t len)
@@ -547,9 +540,7 @@ static size_t zero_fill_gap(Fat32File *file, size_t offset, size_t len)
     return done;
 }
 
-/*
- * Populate an opened-file state object from a resolved FAT32 directory entry.
- */
+/** @brief Populate an opened-file state object from a resolved FAT32 directory entry. */
 static int open_from_dir_entry(Fat32Volume *vol, const Fat32DirEntry *entry, Fat32File *out)
 {
     memset(out, 0, sizeof(*out));
@@ -574,9 +565,7 @@ static int open_from_dir_entry(Fat32Volume *vol, const Fat32DirEntry *entry, Fat
     return 0;
 }
 
-/*
- * Mount the FAT32 backend once and keep its parsed BPB/FSInfo state cached.
- */
+/** @brief Mount the FAT32 backend once and keep its parsed BPB/FSInfo state cached. */
 int fat32_backend_init(void)
 {
     if (mounted)
@@ -593,9 +582,11 @@ int fat32_backend_init(void)
     return 0;
 }
 
-/* Only publish a card whose entire volume fits the backing image. Bind
+/**
+ * @brief Only publish a card whose entire volume fits the backing image. Bind
  * both callbacks before reading allocation hints, so even a failed mount
- * cannot use the system disk's FSInfo. Mounts last for the whole boot. */
+ * cannot use the system disk's FSInfo. Mounts last for the whole boot.
+ */
 int fat32_backend_mount_sd(Fat32Read read, Fat32Write write, uint32_t sectors)
 {
     uint8_t boot[FAT32_SECTOR_SIZE];
@@ -622,8 +613,10 @@ static int sd_component(const char *name)
     return (name[0] == 's' || name[0] == 'S') && (name[1] == 'd' || name[1] == 'D') && (name[2] == '/' || !name[2]);
 }
 
-/* Match a complete FAT path component, including root aliases such as
- * //./SD. Keep /sd-save and other similarly named system files on disk. */
+/**
+ * @brief Match a complete FAT path component, including root aliases such as
+ * //./SD. Keep /sd-save and other similarly named system files on disk.
+ */
 static const char *sd_path(const char *path)
 {
     if (!sd_volume.read || !path || *path != '/')
@@ -659,8 +652,10 @@ static Fat32Volume *resolve_volume(const char **path)
     return &sd_volume;
 }
 
-/* Resolve before mutation, including paths that do not yet exist. The
- * mount point itself has no backing directory entry to change. */
+/**
+ * @brief Resolve before mutation, including paths that do not yet exist. The
+ * mount point itself has no backing directory entry to change.
+ */
 static Fat32Volume *writable_volume(const char **path)
 {
     if (!*path || fat32_backend_init() != 0)
@@ -673,9 +668,7 @@ static Fat32Volume *writable_volume(const char **path)
     return vol;
 }
 
-/*
- * Open an existing FAT32 regular file by path.
- */
+/** @brief Open an existing FAT32 regular file by path. */
 int fat32_backend_open(const char *path, Fat32File *out)
 {
     Fat32DirEntry entry;
@@ -704,9 +697,7 @@ int fat32_backend_open(const char *path, Fat32File *out)
     return open_from_dir_entry(vol, &entry, out);
 }
 
-/*
- * Resolve metadata for a FAT32 path without requiring it to be a regular file.
- */
+/** @brief Resolve metadata for a FAT32 path without requiring it to be a regular file. */
 int fat32_backend_lookup(const char *path, Fat32DirEntry *out)
 {
     if (path == 0 || out == 0)
@@ -723,9 +714,7 @@ int fat32_backend_lookup(const char *path, Fat32DirEntry *out)
     return fat32_lookup_path(vol, path, out);
 }
 
-/*
- * Create a new empty regular file and return it as an opened FAT32 file.
- */
+/** @brief Create a new empty regular file and return it as an opened FAT32 file. */
 int fat32_backend_create(const char *path, Fat32File *out)
 {
     Fat32DirEntry entry;
@@ -741,9 +730,7 @@ int fat32_backend_create(const char *path, Fat32File *out)
     return open_from_dir_entry(vol, &entry, out);
 }
 
-/*
- * Open a FAT32 directory for visible-entry iteration.
- */
+/** @brief Open a FAT32 directory for visible-entry iteration. */
 int fat32_backend_opendir(const char *path, Fat32Dir *out)
 {
     if (path == 0 || out == 0)
@@ -760,9 +747,7 @@ int fat32_backend_opendir(const char *path, Fat32Dir *out)
     return fat32_opendir_path(vol, path, out);
 }
 
-/*
- * Return the next visible entry from an opened FAT32 directory.
- */
+/** @brief Return the next visible entry from an opened FAT32 directory. */
 int fat32_backend_readdir(Fat32Dir *dir, Fat32Dirent *out)
 {
     if (!dir || !out || !dir->volume)
@@ -773,8 +758,8 @@ int fat32_backend_readdir(Fat32Dir *dir, Fat32Dirent *out)
     if (!sd_volume.read || dir->volume != &mounted_volume || dir->first_cluster != mounted_volume.root_cluster)
         return fat32_readdir(dir->volume, dir, out);
 
-    /* Slot zero is the virtual mount point. Shift real slot offsets by one
-     * so rewinding to zero also rewinds the mount, without editing the disk. */
+    // Slot zero is the virtual mount point. Shift real slot offsets by one
+    // so rewinding to zero also rewinds the mount, without editing the disk.
     if (dir->next_entry_index == 0)
     {
         strcpy(out->name, "sd");
@@ -793,36 +778,30 @@ int fat32_backend_readdir(Fat32Dir *dir, Fat32Dirent *out)
     return result;
 }
 
-/*
- * Create a FAT32 directory, including its dot and dotdot entries.
- */
+/** @brief Create a FAT32 directory, including its dot and dotdot entries. */
 int fat32_backend_mkdir(const char *path)
 {
     Fat32Volume *vol = writable_volume(&path);
     return vol ? fat32_create_path(vol, path, FAT32_ATTR_DIRECTORY, 0) : -1;
 }
 
-/*
- * Remove a regular FAT32 file and free its cluster chain.
- */
+/** @brief Remove a regular FAT32 file and free its cluster chain. */
 int fat32_backend_unlink(const char *path)
 {
     Fat32Volume *vol = writable_volume(&path);
     return vol ? fat32_unlink_path(vol, path) : -1;
 }
 
-/*
- * Remove an empty FAT32 directory and free its cluster chain.
- */
+/** @brief Remove an empty FAT32 directory and free its cluster chain. */
 int fat32_backend_rmdir(const char *path)
 {
     Fat32Volume *vol = writable_volume(&path);
     return vol ? fat32_rmdir_path(vol, path) : -1;
 }
 
-/*
- * Rename a FAT32 entry.  Regular files may move between directories; directory
- * renames are kept inside one parent so their dotdot entries stay correct.
+/**
+ * @brief Rename a FAT32 entry. Regular files may move between directories.
+ * Directory renames stay inside one parent to preserve their dotdot entries.
  */
 int fat32_backend_rename(const char *old_path, const char *new_path)
 {
@@ -833,18 +812,16 @@ int fat32_backend_rename(const char *old_path, const char *new_path)
     return fat32_rename_path(vol, old_path, new_path);
 }
 
-/*
- * Return the mounted volume for white-box host tests.
- */
 #ifdef FAT32_HOST_TEST
+/** @brief Return the mounted volume for white-box host tests. */
 const Fat32Volume *fat32_backend_volume(void)
 {
     return mounted ? &mounted_volume : 0;
 }
 #endif
 
-/*
- * Resize a FAT32 file to a shorter size, freeing any tail clusters past the
+/**
+ * @brief Resize a FAT32 file to a shorter size, freeing any tail clusters past the
  * cluster that contains the new end of file.
  */
 static int shrink_file(Fat32File *file, uint32_t size)
@@ -915,9 +892,13 @@ static int shrink_file(Fat32File *file, uint32_t size)
     return 0;
 }
 
-/*
- * Read bytes from a regular FAT32 file, coalescing verified contiguous cluster
- * runs into larger disk reads for better sequential performance.
+/**
+ * @brief Read a file range in batches of physically consecutive clusters.
+ * @param[in,out] file Open file whose chain position is cached between reads.
+ * @param offset Starting byte offset relative to the file.
+ * @param[out] buf Destination with room for len bytes.
+ * @param len Maximum number of bytes requested.
+ * @return Bytes copied before EOF or the first error. Zero can also indicate invalid input.
  */
 size_t fat32_backend_read(Fat32File *file, size_t offset, void *buf, size_t len)
 {
@@ -976,12 +957,8 @@ size_t fat32_backend_read(Fat32File *file, size_t offset, void *buf, size_t len)
             break;
         }
 
-        /*
-         * The sectors inside a FAT32 cluster, and inside a verified run of
-         * consecutive clusters, are contiguous on disk.  Reading the whole byte run
-         * lets disk.c use its larger DMA bounce buffer, matching the old flat
-         * filesystem's large-asset behaviour while still honouring the FAT chain.
-         */
+        // A short read can stop in an earlier cluster. Update the cached
+        // position to the planned end only after transferring the entire run.
         const size_t got = fat32_read_bytes(file->volume, &dst[copied], byte_offset, run_len);
         if (got != run_len)
         {
@@ -998,9 +975,14 @@ size_t fat32_backend_read(Fat32File *file, size_t offset, void *buf, size_t len)
     return copied;
 }
 
-/*
- * Write bytes to a regular FAT32 file and persist any size or first-cluster
- * change back into its directory entry.
+/**
+ * @brief Write a file range and persist changes to the first cluster or file size.
+ * @param[in,out] file Writable regular file with a backing short entry.
+ * @param offset Starting byte offset. A gap beyond EOF is filled with zeros.
+ * @param buf Source data.
+ * @param len Requested byte count. The resulting size must fit in 32 bits.
+ * @return Caller bytes written, excluding gap filling. A failed directory update
+ *         returns zero even if file data has already reached the volume.
  */
 size_t fat32_backend_write(Fat32File *file, size_t offset, const void *buf, size_t len)
 {
@@ -1032,8 +1014,8 @@ size_t fat32_backend_write(Fat32File *file, size_t offset, const void *buf, size
 
     if (file->first_cluster != old_first_cluster || file->size != old_size)
     {
-        /* Filling a gap can use the last free cluster. Do not publish that
-         * growth unless at least one byte of the caller's data was saved. */
+        // Filling a gap can use the last free cluster. Do not publish that
+        // growth unless at least one byte of the caller's data was saved.
         if (!copied)
         {
             (void)shrink_file(file, old_size);
@@ -1049,9 +1031,7 @@ size_t fat32_backend_write(Fat32File *file, size_t offset, const void *buf, size
     return copied;
 }
 
-/*
- * Return the current logical size of an opened FAT32 file snapshot.
- */
+/** @brief Return the current logical size of an opened FAT32 file snapshot. */
 size_t fat32_backend_size(const Fat32File *file)
 {
     if (file == 0)
@@ -1062,8 +1042,8 @@ size_t fat32_backend_size(const Fat32File *file)
     return file->size;
 }
 
-/*
- * Resize a FAT32 regular file, freeing tail clusters on shrink and zero-filling
+/**
+ * @brief Resize a FAT32 regular file, freeing tail clusters on shrink and zero-filling
  * newly exposed bytes on growth.
  */
 int fat32_backend_truncate(Fat32File *file, uint32_t size)
@@ -1093,8 +1073,8 @@ int fat32_backend_truncate(Fat32File *file, uint32_t size)
 
         if (zero_fill_gap(file, file->size, gap) != gap)
         {
-            /* No new size has been published. Release any clusters already
-             * allocated before the failed extension. */
+            // No new size has been published. Release any clusters already
+            // allocated before the failed extension.
             if (file->size != old_size || file->first_cluster != old_first_cluster)
                 (void)shrink_file(file, old_size);
 
@@ -1114,9 +1094,7 @@ int fat32_backend_truncate(Fat32File *file, uint32_t size)
     return 0;
 }
 
-/*
- * Release an opened FAT32 file snapshot.
- */
+/** @brief Release an opened FAT32 file snapshot. */
 int fat32_backend_close(Fat32File *file)
 {
     if (file == 0)
@@ -1129,9 +1107,7 @@ int fat32_backend_close(Fat32File *file)
 }
 
 #ifdef FAT32_HOST_TEST
-/*
- * Clear the cached mounted volume between host-side FAT32 tests.
- */
+/** @brief Clear the cached mounted volume between host-side FAT32 tests. */
 void fat32_test_reset_backend(void)
 {
     memset(&mounted_volume, 0, sizeof(mounted_volume));

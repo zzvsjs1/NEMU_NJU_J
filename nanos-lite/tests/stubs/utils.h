@@ -1,3 +1,3 @@
 #pragma once
 
-/* Device tests control timing locally. */
+// Device tests control timing locally.

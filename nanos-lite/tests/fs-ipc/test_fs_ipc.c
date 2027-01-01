@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Exercise the real descriptor/IPC implementation without AM hardware or libc. */
+// Exercise the real descriptor/IPC implementation without AM hardware or libc.
 #define PGSIZE 4096
 
 static size_t live_pages;
@@ -137,6 +137,7 @@ int device_serial_events(void)
     return serial_events;
 }
 
+/** @brief Model one queued byte, followed by the configured error, hangup or empty-stream result. */
 size_t serial_read(void *buffer, size_t offset, size_t length)
 {
     assert(offset == 0);
@@ -233,6 +234,7 @@ size_t audio_read(void *buffer, size_t offset, size_t length)
     return 0;
 }
 
+/** @brief Check shared UART input, per-open access flags and redirection of standard input. */
 static void test_serial_device(void)
 {
     int fd = fs_open("/dev/serial", FS_O_WRONLY | FS_O_CLOEXEC, 0);
@@ -264,7 +266,7 @@ static void test_serial_device(void)
     assert(fs_poll_events(&boot_files, 0, POLLIN | POLLOUT, 1, 0) == 0);
     assert(fs_poll_events(&boot_files, console, POLLIN | POLLOUT, 1, 0) == POLLOUT);
 
-    /* Stdin and every readable open observe one stream, regardless of display focus. */
+    // Stdin and every readable open observe one stream, regardless of display focus.
     serial_events = POLLIN;
     assert(fs_poll_events(&boot_files, 0, POLLIN, 1, 1) == POLLIN);
     assert(fs_poll_events(&boot_files, fd, POLLIN | POLLOUT, 1, 0) == POLLOUT);
@@ -273,6 +275,7 @@ static void test_serial_device(void)
     assert(fs_read(0, &byte, 1) == 1 && byte == 'x');
     assert(fs_poll_events(&boot_files, input, POLLIN, 1, 0) == 0);
 
+    // Drain the final byte before a hangup becomes an EOF read.
     serial_events = POLLIN | POLLHUP;
     assert(fs_read(console, &byte, 1) == 1 && byte == 'x');
     assert(fs_poll_events(&boot_files, 0, POLLIN, 1, 0) == POLLHUP);
@@ -282,7 +285,7 @@ static void test_serial_device(void)
     assert(fs_poll_events(&boot_files, console, POLLIN, 1, 0) == POLLERR);
     assert(fs_read(0, &byte, 1) == (size_t)-FS_EIO);
 
-    /* Redirecting descriptor zero must detach it from the UART. */
+    // Redirecting descriptor zero must detach it from the UART.
     int saved = fs_dup(0);
     int pipe[2];
     assert(saved >= 0 && fs_pipe2(pipe, 0) == 0);
@@ -402,6 +405,7 @@ static void test_process_descriptors(void)
     fs_process_switch(NULL);
 }
 
+/** @brief Check atomic writes, descriptor sharing and readiness across close and reuse. */
 static void test_pipes(void)
 {
     FsProcess parent, child;
@@ -456,12 +460,14 @@ static void test_pipes(void)
     fs_process_switch(NULL);
 }
 
+/** @brief Exercise memory-file label limits, mapping references and allocation rollback. */
 static void test_memory_files(void)
 {
     FsProcess parent, child;
     assert(fs_process_init(&parent) == 0);
     fs_process_switch(&parent);
 
+    // Move only the terminator to distinguish an overlong label from an exact fit.
     char label[FS_MEMFD_NAME_MAX + 2];
     memset(label, 'a', sizeof(label));
     label[sizeof(label) - 1] = '\0';
@@ -473,7 +479,7 @@ static void test_memory_files(void)
     int fd = fs_memfd_create("framebuffer", 0);
     assert(fd == 3);
     assert(fs_ftruncate(fd, PGSIZE + 3) == 0);
-    assert(live_pages == 3); /* Two backing pages plus one pointer directory. */
+    assert(live_pages == 3); // Two backing pages plus one pointer directory.
     assert(fs_lseek(fd, PGSIZE - 2, SEEK_SET) == PGSIZE - 2);
     assert(fs_write(fd, "hello", 5) == 5);
     void *mapping;
@@ -511,7 +517,7 @@ static void test_memory_files(void)
     assert(fs_read(fd, buffer, sizeof(buffer)) == sizeof(buffer));
     assert(memcmp(buffer, "abc\0\0\0\0\0\0\0", 10) == 0);
 
-    /* A partial allocation failure leaves the original file and pages intact. */
+    // A partial allocation failure leaves the original file and pages intact.
     allocation_budget = 1;
     assert(fs_ftruncate(fd, 4 * PGSIZE) == -FS_ENOMEM);
     allocation_budget = -1;

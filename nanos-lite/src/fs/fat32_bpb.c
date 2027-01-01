@@ -18,14 +18,13 @@ static bool is_power_of_two_u8(uint8_t value)
     return value != 0 && (value & (uint8_t)(value - 1)) == 0;
 }
 
-/*
- * Translate a FAT32 data cluster number into the sector number of its first
- * sector.  The FAT specification formula is:
- *
- *   FirstSectorOfCluster = ((N - 2) * BPB_SecPerClus) + FirstDataSector
- *
- * Cluster 2 is the first data cluster by definition; cluster 0 and 1 are
- * reserved and must never be passed to the data-area calculation.
+/**
+ * @brief Translate a data cluster to its first volume-relative sector.
+ * @param vol Geometry obtained from the BIOS parameter block (BPB).
+ * @param cluster Data cluster number. Entries 0 and 1 are reserved.
+ * @param[out] out_sector FirstDataSector + (cluster - 2) * BPB_SecPerClus.
+ * @return Zero on success, or -1 for invalid arguments or a sector number
+ *         that cannot be represented in 32 bits.
  */
 int fat32_first_sector_of_cluster(const Fat32Volume *vol, uint32_t cluster, uint32_t *out_sector)
 {
@@ -50,6 +49,16 @@ int fat32_first_sector_of_cluster(const Fat32Volume *vol, uint32_t cluster, uint
     return 0;
 }
 
+/**
+ * @brief Validate a FAT32 boot sector and derive the volume geometry.
+ * @param sector The first 512 bytes of the volume.
+ * @param disk_block_size Device block size in bytes. Both block and sector must be 512 bytes.
+ * @param[out] out Cleared and populated only after validation succeeds.
+ * @return Zero on success, or -1 for invalid or unsupported geometry.
+ *
+ * The caller checks the declared sector count against the backing image
+ * when its size is known and binds any device callbacks before loading FSInfo.
+ */
 int fat32_parse_bpb(const uint8_t sector[512], uint32_t disk_block_size, Fat32Volume *out)
 {
     if (sector == 0 || out == 0)
@@ -57,32 +66,30 @@ int fat32_parse_bpb(const uint8_t sector[512], uint32_t disk_block_size, Fat32Vo
         return -1;
     }
 
-    /* The boot sector signature is the little-endian word 0xaa55 at byte 510. */
+    // The boot sector signature is the little-endian word 0xaa55 at byte 510.
     if (sector[510] != 0x55 || sector[511] != 0xaa)
     {
         return -1;
     }
 
-    /*
-     * These offsets are the FAT32 BPB layout from the spec.  Keep the field names
-     * in comments close to the reads so it is clear why FAT12/FAT16-only fields
-     * such as BPB_RootEntCnt and BPB_FATSz16 must be zero on a FAT32 image.
-     */
-    const uint16_t bytes_per_sector = get_le16(&sector[11]);      /* BPB_BytsPerSec */
-    const uint8_t sectors_per_cluster = sector[13];               /* BPB_SecPerClus */
-    const uint16_t reserved_sector_count = get_le16(&sector[14]); /* BPB_RsvdSecCnt */
-    const uint8_t fat_count = sector[16];                         /* BPB_NumFATs */
-    const uint16_t root_entry_count = get_le16(&sector[17]);      /* BPB_RootEntCnt */
-    const uint16_t total_sectors_16 = get_le16(&sector[19]);      /* BPB_TotSec16 */
-    const uint16_t fat_size_16 = get_le16(&sector[22]);           /* BPB_FATSz16 */
-    const uint32_t total_sectors_32 = get_le32(&sector[32]);      /* BPB_TotSec32 */
-    const uint32_t fat_size_32 = get_le32(&sector[36]);           /* BPB_FATSz32 */
-    const uint16_t ext_flags = get_le16(&sector[40]);             /* BPB_ExtFlags */
-    const uint16_t fs_version = get_le16(&sector[42]);            /* BPB_FSVer */
-    const uint32_t root_cluster = get_le32(&sector[44]);          /* BPB_RootClus */
-    const uint16_t fsinfo_sector = get_le16(&sector[48]);         /* BPB_FSInfo */
-    const uint16_t backup_boot_sector = get_le16(&sector[50]);    /* BPB_BkBootSec */
-    /* BPB_ExtFlags bit 7 disables mirroring and selects bits 0..3 as the FAT index. */
+    // Several BPB fields begin at odd offsets. Decode the on-disk bytes
+    // directly so the host's alignment and byte order do not affect the result.
+    const uint16_t bytes_per_sector = get_le16(&sector[11]);      // BPB_BytsPerSec
+    const uint8_t sectors_per_cluster = sector[13];               // BPB_SecPerClus
+    const uint16_t reserved_sector_count = get_le16(&sector[14]); // BPB_RsvdSecCnt
+    const uint8_t fat_count = sector[16];                         // BPB_NumFATs
+    const uint16_t root_entry_count = get_le16(&sector[17]);      // BPB_RootEntCnt
+    const uint16_t total_sectors_16 = get_le16(&sector[19]);      // BPB_TotSec16
+    const uint16_t fat_size_16 = get_le16(&sector[22]);           // BPB_FATSz16
+    const uint32_t total_sectors_32 = get_le32(&sector[32]);      // BPB_TotSec32
+    const uint32_t fat_size_32 = get_le32(&sector[36]);           // BPB_FATSz32
+    const uint16_t ext_flags = get_le16(&sector[40]);             // BPB_ExtFlags
+    const uint16_t fs_version = get_le16(&sector[42]);            // BPB_FSVer
+    const uint32_t root_cluster = get_le32(&sector[44]);          // BPB_RootClus
+    const uint16_t fsinfo_sector = get_le16(&sector[48]);         // BPB_FSInfo
+    const uint16_t backup_boot_sector = get_le16(&sector[50]);    // BPB_BkBootSec
+
+    // BPB_ExtFlags bit 7 disables mirroring and selects bits 0..3 as the FAT index.
     const bool mirror_fats = (ext_flags & 0x0080u) == 0;
     const uint8_t active_fat = mirror_fats ? 0 : (uint8_t)(ext_flags & 0x000fu);
 
@@ -101,6 +108,7 @@ int fat32_parse_bpb(const uint8_t sector[512], uint32_t disk_block_size, Fat32Vo
         return -1;
     }
 
+    // FAT32 stores the root in a cluster chain and uses the 32-bit size fields.
     if (root_entry_count != 0 || total_sectors_16 != 0 || fat_size_16 != 0)
     {
         return -1;
@@ -131,7 +139,7 @@ int fat32_parse_bpb(const uint8_t sector[512], uint32_t disk_block_size, Fat32Vo
         return -1;
     }
 
-    /* FAT classifies volumes with fewer than 65,525 data clusters as FAT12 or FAT16. */
+    // FAT classifies volumes with fewer than 65,525 data clusters as FAT12 or FAT16.
     if (cluster_count < 65525u)
     {
         return -1;
@@ -142,7 +150,7 @@ int fat32_parse_bpb(const uint8_t sector[512], uint32_t disk_block_size, Fat32Vo
         return -1;
     }
 
-    /* Each four-byte slot covers one cluster, including reserved entries 0 and 1. */
+    // Each four-byte slot covers one cluster, including reserved entries 0 and 1.
     const uint64_t fat_entries = (uint64_t)fat_size_32 * 512u / 4u;
 
     if (fat_entries < cluster_count + 2u)

@@ -30,6 +30,12 @@ static void uart_tx(AM_UART_TX_T *send)
     outb(COM1, send->data);
 }
 
+/**
+ * @brief Sample COM1 without reading the data register.
+ *
+ * Bit 0 signals a queued byte. Bits 1 through 4 report receive errors.
+ * COM1 has no stream EOF indication, so an idle line can become readable again.
+ */
 static void uart_status(AM_UART_STATUS_T *status)
 {
     const uint8_t lsr = inb(COM1 + 5);

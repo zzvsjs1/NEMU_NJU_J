@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Exercise the real allocator without AM hardware or the full process layer. */
+// Exercise the real allocator without AM hardware or the full process layer.
 #define PGSIZE 4096u
 #define NANOS_MAX_MAPPINGS 64
 #define NANOS_STACK_RESERVED (9u * PGSIZE)
@@ -75,7 +75,7 @@ static void reset_allocator(void)
     current = NULL;
     init_mm();
 
-    /* The first page stores references for the remaining thirteen pages. */
+    // The first page stores references for the remaining thirteen pages.
     assert(free_page_count() == 13);
 }
 
@@ -95,12 +95,10 @@ static void test_contiguous_run_crossing_search_boundary(void)
     free_page(first_ten + 2u * PGSIZE);
     const size_t free_before = free_page_count();
 
-    /*
-     * Pages 0..2 are now the only free three-page run. search_start is 2,
-     * so a correct circular search must join pages 0..1 from its wrapped pass
-     * to page 2 at the boundary. Stopping the second pass at that boundary
-     * would reject the allocation even though three contiguous pages are free.
-     */
+    // Pages 0..2 are now the only free three-page run. search_start is 2,
+    // so a correct circular search must join pages 0..1 from its wrapped pass
+    // to page 2 at the boundary. Stopping the second pass at that boundary
+    // would reject the allocation even though three contiguous pages are free.
     void *wrapped_run = new_page(3);
     assert(wrapped_run == first_ten);
     assert(free_page_count() == free_before - 3);
@@ -152,7 +150,7 @@ static void test_page_table_and_brk_clear_reused_pages(void)
 {
     reset_allocator();
 
-    /* Simulate a previous owner leaving non-zero bytes in the heap. */
+    // Simulate a previous owner leaving non-zero bytes in the heap.
     unsigned char *prior = new_page(3);
     assert(prior != NULL);
     memset(prior, 0x7c, 3 * PGSIZE);
@@ -179,14 +177,16 @@ static void test_page_table_and_brk_clear_reused_pages(void)
     assert(prior[3 * PGSIZE] == 0xa5);
 }
 
+/** @brief Verify that the shared mapping budget charges a full table at the 512-page boundary. */
 static void test_mapping_page_budget(void)
 {
-    /* One reference page, 512 data pages, one full Sv39 table and four
-     * spare table pages. Reaching 512 must charge the extra table. */
+    // The pool fits the reference array, 512 data pages, one full Sv39
+    // table and four spare table pages exactly.
     static _Alignas(PGSIZE) unsigned char pool[(1 + 512 + 1 + 4) * PGSIZE];
     heap = (Area){.start = pool, .end = pool + sizeof(pool)};
     init_mm();
     assert(mm_mapping_pages_available(512 * PGSIZE));
+    // Taking one page makes 512 fail while 511 still fits the smaller budget.
     assert(new_page(1) != NULL);
     assert(!mm_mapping_pages_available(512 * PGSIZE));
     assert(mm_mapping_pages_available(511 * PGSIZE));

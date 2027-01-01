@@ -1,7 +1,8 @@
 #include <stddef.h>
 #include <nanos_thread_abi.h>
 
-/* The same records cross the trap boundary on both RV32 and RV64. */
+// The same records cross the trap boundary on RV32, RV32E and RV64.
+// Check field offsets too. A layout change can preserve the overall size.
 _Static_assert(sizeof(NanosThreadCreate) == 56, "thread creation ABI changed");
 _Static_assert(offsetof(NanosThreadCreate, stack_size) == 32, "thread stack offset changed");
 _Static_assert(sizeof(NanosFutexWait) == 32, "futex wait ABI changed");

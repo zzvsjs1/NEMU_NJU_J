@@ -12,6 +12,12 @@
 #define X86_EFLAGS_ZF (1u << 6)
 #endif
 
+/**
+ * @brief Process one AM event and choose the frame for trap return.
+ * @param e The syscall event carries its restart instruction address in ref.
+ * @param c Interrupted context, also used for the syscall result.
+ * @return The original frame or the scheduler's selected frame.
+ */
 static Context *do_event(Event e, Context *c)
 {
     mm_reap_retired(c);
@@ -22,10 +28,8 @@ static Context *do_event(Event e, Context *c)
     }
 
 #ifdef NANOS_NET
-    /*
-     * Drive lwIP in the same non-preemptible context as socket syscalls.
-     * Poll before dispatch so a restarted call can see newly arrived data.
-     */
+    // Drive lwIP in the same non-preemptible context as socket syscalls.
+    // Poll before dispatch so a restarted call can see newly arrived data.
     net_poll();
 #endif
 
@@ -41,8 +45,8 @@ static Context *do_event(Event e, Context *c)
         void do_syscall(Context * c, uintptr_t restart_pc);
         do_syscall(c, e.ref);
 
-        /* The syscall has committed its state. Schedule only here, after
-         * the handler has left any non-reentrant filesystem or lwIP code. */
+        // The syscall has committed its state. Schedule only here, after
+        // the handler has left any non-reentrant filesystem or lwIP code.
         if (current_thread != NULL && (current_thread->reschedule || current_thread->state != THREAD_RUNNABLE))
         {
             return schedule(c);
@@ -62,8 +66,8 @@ static Context *do_event(Event e, Context *c)
     case EVENT_PAGEFAULT:
     {
 #ifdef NANOS_INIT_PF_CAUSE_TEST
-        /* Match the deliberate write target in pf-cause-test so an unrelated
-         * page fault cannot satisfy the write-cause check below. */
+        // Match the deliberate write target in pf-cause-test so an unrelated
+        // page fault cannot satisfy the write-cause check below.
         const uintptr_t expected_ref = 0x50000000u;
 
         if (e.ref != expected_ref)
@@ -79,13 +83,8 @@ static Context *do_event(Event e, Context *c)
         Log("pf-cause-test page fault at %p, cause = 0x%x", (void *)e.ref, (unsigned)e.cause);
         halt(0);
 #elif defined(NANOS_INIT_PRIV_TEST)
-        /*
-         * priv-test deliberately writes to its read-only text page after all
-         * other checks.  Reaching this event means x86 delivered #PF with CR2
-         * instead of letting the write proceed.  The saved flags must still be
-         * from before the faulting instruction, because x86 faults are
-         * restartable.
-         */
+        // The final priv-test write targets read-only text. A restartable
+        // x86 page fault must preserve the flags from before that instruction.
         if ((c->eflags & (X86_EFLAGS_CF | X86_EFLAGS_ZF)) != (X86_EFLAGS_CF | X86_EFLAGS_ZF))
         {
             panic("priv-test #PF committed EFLAGS before the fault: eflags = 0x%x", (unsigned)c->eflags);
@@ -113,6 +112,7 @@ static Context *do_event(Event e, Context *c)
     return c;
 }
 
+/** @brief Register the kernel event dispatcher with AM. */
 void init_irq(void)
 {
     Log("Initializing interrupt/exception handler...");

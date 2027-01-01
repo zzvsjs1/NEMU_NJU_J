@@ -2,6 +2,8 @@
 
 // **MAY SUBJECT TO CHANGE IN THE FUTURE**
 
+// Register IDs index the platform dispatch tables. Rebuild both callers
+// and handlers together whenever a register is inserted or renumbered.
 #define AM_DEVREG(id, reg, perm, ...) \
     enum \
     { \
@@ -12,10 +14,14 @@
         __VA_ARGS__; \
     } AM_##reg##_T;
 
+// A present UART can still report EOF when no input stream is connected.
 AM_DEVREG(1, UART_CONFIG, RD, bool present);
 AM_DEVREG(2, UART_TX, WR, char data);
+// Check STATUS.readable before consuming RX. All 256 byte values are valid,
+// including the 0xff returned by some platforms when the queue is empty.
 AM_DEVREG(3, UART_RX, RD, char data);
-/* Check STATUS before RX to distinguish an empty queue from a received 0xff. */
+// Status probes leave the next byte available. An idle stream can have
+// all flags clear, and buffered data can coexist with EOF or an error.
 AM_DEVREG(4, UART_STATUS, RD, bool readable; bool eof; bool error);
 
 AM_DEVREG(5, TIMER_CONFIG, RD, bool present, has_rtc);
@@ -88,21 +94,21 @@ AM_DEVREG(29, SYNTH_MIDI, WR, uint32_t model; const void *data; size_t bytes; bo
 AM_DEVREG(30, SYNTH_RENDER, WR, uint32_t model; void *data; size_t bytes);
 AM_DEVREG(31, SYNTH_STATUS, WR, uint32_t model; bool ok; uint32_t pending);
 
-/* The removable card is independent of AM_DISK. Each request transfers one
- * sector synchronously using a caller-owned buffer and reports errors via ok. */
+// The removable card is independent of AM_DISK. Each request transfers one
+// sector synchronously using a caller-owned buffer and reports errors via ok.
 #define AM_SDCARD_SECTOR_SIZE 512u
 AM_DEVREG(32, SDCARD_CONFIG, RD, uint32_t sectors; bool writable);
 AM_DEVREG(33, SDCARD_READ, WR, uint32_t sector; uint32_t *buf; bool ok);
 AM_DEVREG(34, SDCARD_WRITE, WR, uint32_t sector; const uint32_t *buf; bool ok);
 
-/* A non-blocking alternative to AUDIO_PLAY for a kernel that can deschedule
- * writers. A full ring accepts no bytes, reported in written. */
+// A non-blocking alternative to AUDIO_PLAY for a kernel that can deschedule
+// writers. A full ring accepts no bytes, reported in written.
 AM_DEVREG(35, AUDIO_TRY_PLAY, WR, Area buf; size_t written);
 
-/* Emulation CPU service in microseconds, independent of wall-clock uptime. */
+// Emulation CPU service in microseconds, independent of wall-clock uptime.
 AM_DEVREG(36, TIMER_CPUTIME, RD, uint64_t us);
 
-/* Station address in Ethernet wire order. NET_CONFIG remains a presence probe. */
+// Station address in Ethernet wire order. NET_CONFIG remains a presence probe.
 AM_DEVREG(37, NET_MAC, RD, uint8_t addr[6]);
 #endif
 

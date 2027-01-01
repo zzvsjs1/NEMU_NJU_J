@@ -25,9 +25,9 @@ bool store_conditional(volatile unsigned *ptr, unsigned value)
     return status == 0;
 }
 
-/* Check the returned value and the byte width of each update independently.
- * On RV64 the upper bits of a .W source must be ignored and the old value
- * sign-extended even for the two unsigned comparisons. */
+// Check the returned value and the byte width of each update independently.
+// On RV64 the upper bits of a .W source must be ignored and the old value
+// sign-extended even for the two unsigned comparisons.
 #define CHECK_AMO(opcode, type, initial, source, result) \
     do \
     { \
@@ -64,7 +64,7 @@ static void check_widths(void)
     asm volatile("amoadd.w zero, %1, (%0)" : : "r"(&value), "r"(2) : "memory");
     check(value == 1 && !store_conditional(&value, 42));
 
-    /* Aliases are legal. Both sources are captured before rd changes. */
+    // Aliases are legal. Both sources are captured before rd changes.
     uintptr_t reg = (uintptr_t)&value;
     asm volatile("amoswap.w %0, %1, (%0)" : "+r"(reg) : "r"(19) : "memory");
     check(reg == 1 && value == 19);
@@ -79,15 +79,15 @@ static void check_widths(void)
     asm volatile("csrw satp, zero" : : : "memory");
     check(!store_conditional(&value, 42) && value == 22);
 
-    /* Both ordering bits are legal on either half. The second SC lacks a
-     * reservation and must still return failure without changing memory. */
+    // Both ordering bits are legal on either half. The second SC lacks a
+    // reservation and must still return failure without changing memory.
     uintptr_t old, status;
     asm volatile("lr.w.aqrl %0, (%2)\nsc.w.aqrl %1, %3, (%2)" : "=&r"(old), "=r"(status) : "r"(&value), "r"(UINT32_MAX) : "memory");
     check(old == 22 && !status && value == UINT32_MAX);
     asm volatile("sc.w.aqrl %0, zero, (%1)" : "=r"(status) : "r"(&value) : "memory");
     check(status == 1 && value == UINT32_MAX);
 
-    /* Discarding both register results still reserves and writes the word. */
+    // Discarding both register results still reserves and writes the word.
     asm volatile("lr.w zero, (%0)\nsc.w zero, %1, (%0)" : : "r"(&value), "r"(33) : "memory");
     check(value == 33);
 
@@ -108,9 +108,11 @@ static void check_widths(void)
 }
 
 #ifdef __riscv_e
-/* The assembler rejects high registers under ilp32e. Execute one encoded
+/**
+ * @brief The assembler rejects high registers under ilp32e. Execute one encoded
  * instruction followed by ret, with a0 holding the address and a1 the source.
- * An illegal operation must leave a0 and both halves of the target intact. */
+ * An illegal operation must leave a0 and both halves of the target intact.
+ */
 static void check_illegal_amo(uint32_t instruction)
 {
     static uint32_t code[] = {0, 0x00008067u};
@@ -125,9 +127,10 @@ static void check_illegal_amo(uint32_t instruction)
     check(result == (uintptr_t)target && target[0] == 7 && target[1] == 11);
 }
 
+/** @brief Check the highest legal RV32E register and reject encodings outside the reduced register file. */
 static void check_rv32e_operands(void)
 {
-    /* x15 is legal in all three positions, including when they alias. */
+    // x15 is legal in all three positions, including when they alias.
     volatile uint32_t value = 7;
     register uintptr_t operand asm("a5") = (uintptr_t)&value;
     asm volatile("amoadd.w %0, %0, (%0)" : "+r"(operand) : : "memory");
@@ -149,8 +152,8 @@ static void check_rv32e_operands(void)
 }
 #endif
 
-/* Set MPRV only for the instruction under test. An error must leave rd and
- * the target untouched. Returning to M-mode restores normal data access. */
+// Set MPRV only for the instruction under test. An error must leave rd and
+// the target untouched. Returning to M-mode restores normal data access.
 #define PROBE(instruction, address, cause, status_bits) \
     do \
     { \
@@ -167,8 +170,10 @@ static void check_rv32e_operands(void)
     } while (0)
 
 #if __riscv_xlen == 32
-/* Access the same leaf under the same effective privilege as the following
- * atomic probe. A distinct store value proves that the alias was writable. */
+/**
+ * @brief Access the same leaf under the same effective privilege as the following
+ * atomic probe. A distinct store value proves that the alias was writable.
+ */
 static void check_scalar_alias(uintptr_t alias, volatile uint32_t *physical, uintptr_t mprv)
 {
     const uintptr_t before = fault_count;
@@ -209,8 +214,8 @@ static void check_faults(void)
     PROBE(".word 0x0000302f", 0, 2, 0); // Doubleword operation on RV32.
 #endif
 
-    /* Map one user page read-only. A failed SC must still perform address
-     * translation and fault on permissions, even without an outstanding LR. */
+    // Map one user page read-only. A failed SC must still perform address
+    // translation and fault on permissions, even without an outstanding LR.
     AddrSpace as;
     prepare_address_space(&as);
     const uintptr_t user_va = (uintptr_t)as.area.start;
@@ -235,9 +240,9 @@ static void check_faults(void)
     PROBE("amoor.d %0, zero, (%2)", user_va, 15, mprv);
 #endif
 
-    /* NEMU tracks physical reservations, so the writable alias can complete
-     * a pair started through the read-only mapping. A same-value store
-     * through that alias must then make the otherwise identical SC fail. */
+    // NEMU tracks physical reservations, so the writable alias can complete
+    // a pair started through the read-only mapping. A same-value store
+    // through that alias must then make the otherwise identical SC fail.
     uintptr_t status;
     asm volatile("csrrw %1, mstatus, %4\n"
                  "lr.w %0, (%2)\n"
@@ -260,8 +265,8 @@ static void check_faults(void)
     const unsigned root_shift = __riscv_xlen == 64 ? 30 : 22;
     volatile uintptr_t *root = as.ptr;
 #if __riscv_xlen == 32
-    /* Preserve the legacy scalar Sv32 subset while enforcing U/A/D on A
-     * extension accesses. The high PPN bit must never alias the low page. */
+    // Preserve the legacy scalar Sv32 subset while enforcing U/A/D on A
+    // extension accesses. The high PPN bit must never alias the low page.
     const uintptr_t user = 1u << 4;
     const uintptr_t accessed = 1u << 6;
     const uintptr_t dirty = 1u << 7;
@@ -293,7 +298,7 @@ static void check_faults(void)
     PROBE("lr.w %0, (%2)", writable_alias, 5, mprv);
     PROBE("amoadd.w %0, zero, (%2)", writable_alias, 7, mprv);
 
-    /* The same width check must precede each page-table dereference. */
+    // The same width check must precede each page-table dereference.
     *leaf = mapped;
     root[user_va >> root_shift] |= physical_bit_32;
     asm volatile("sfence.vma" : : : "memory");
@@ -301,8 +306,8 @@ static void check_faults(void)
     PROBE("sw %0, 0(%2)", writable_alias, 7, mprv);
 #endif
 
-    /* A valid non-leaf pointer outside installed RAM is an access fault
-     * during translation. It must never trigger the MMIO register handlers. */
+    // A valid non-leaf pointer outside installed RAM is an access fault
+    // during translation. It must never trigger the MMIO register handlers.
     root[user_va >> root_shift] = (0xa0000000u >> 2) | 1u;
     asm volatile("sfence.vma" : : : "memory");
     PROBE("lw %0, 0(%2)", user_va, 5, mprv);
@@ -315,9 +320,9 @@ static void check_faults(void)
     putstr("ATOMIC FAULTS OK\n");
 }
 
+/** @brief Verify that an atomic instruction update invalidates previously translated code. */
 static void check_code_write(void)
 {
-    /* Replacing a cached instruction via AMOSWAP must invalidate its JIT block. */
     static uint32_t code[] = {0x00100513u, 0x00008067u}; // li a0, 1 and ret.
     int (*run)(void) = (int (*)(void))code;
     for (int i = 0; i < 16; i++)
@@ -328,10 +333,12 @@ static void check_code_write(void)
     putstr("ATOMIC CODE OK\n");
 }
 
+/** @brief Verify the advertised A extension and exercise atomic operations on the configured guest. */
 void check_instructions(void)
 {
     uintptr_t misa;
     asm volatile("csrr %0, misa" : "=r"(misa));
+    // Bit zero advertises A on every target, including the reduced RV32E profile.
     check(misa & 1);
     check_widths();
 #ifdef __riscv_e

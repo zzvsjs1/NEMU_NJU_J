@@ -25,15 +25,11 @@
 static inline void fb_mmio_outl(uintptr_t addr, uint32_t data)
 {
 #if defined(__ARCH_X86_NEMU)
-    /*
-     * x86-nemu exposes the VGA control block on the port-I/O bus.  The other
-     * NEMU targets use memory-mapped device registers at the same logical
-     * offsets, so keep one capture path and swap only the bus operation here.
-     */
+    // x86 uses port I/O at the same logical offsets as the MMIO targets.
     asm volatile("outl %%eax, %%dx" : : "a"(data), "d"((uint16_t)addr));
 #else
-    /* A command can synchronously read or update guest RAM. Keep ordinary
-     * buffer accesses on the correct side of the volatile register write. */
+    // A command can synchronously read or update guest RAM. Keep ordinary
+    // buffer accesses on the correct side of the volatile register write.
     asm volatile("" ::: "memory");
     *(volatile uint32_t *)addr = data;
     asm volatile("" ::: "memory");
@@ -47,22 +43,13 @@ static inline void fb_mmio_outl(uintptr_t addr, uint32_t data)
 
 static const char *const keyname[] = {[AM_KEY_NONE] = "NONE", AM_KEYS(NAME)};
 
-/*
- * All foreground apps share one physical /dev/framebuffer. If a smaller app such as
- * Bird is centred on the screen, then a wider app such as NSlider can paint
- * outside Bird's canvas. When we later switch back to Bird, Bird may repaint
- * only its own canvas, leaving stale pixels around it.
- *
- * Keep one full-screen backing store for each switchable application group, but
- * do not eagerly mirror the visible app's frames on NEMU. A foreground frame
- * already reaches the physical display through AM_GPU_FBDRAW; copying the same
- * pixels into a Nanos buffer costs another large guest-side memcpy under
- * emulation, which is too expensive for frame-heavy programs. The physical
- * display is therefore treated as the hot backing while an app is foreground.
- * When that app is switched away, NEMU snapshots the physical display into its
- * private backing store once. Background writers still update only their own
- * private backing store because they must not disturb the visible app.
- */
+// Save a full screen per group, including the margins outside a smaller
+// application's canvas. Otherwise switching back could leave pixels from
+// a wider application in those margins.
+//
+// On NEMU the physical display holds the latest foreground frame until
+// focus changes. Capturing once per switch avoids an extra guest copy on
+// every frame. Background writes always target the group's private pages.
 static int fb_screen_w = 0;
 static int fb_screen_h = 0;
 static uint32_t *fb_backing[NR_FOREGROUND_PROC] = {};
@@ -75,33 +62,27 @@ static uint32_t fb_cursor[NR_FOREGROUND_PROC];
 
 static void fb_set_cursor(uint32_t shape)
 {
-    /* The host tracks motion. Only changes to the pointer shape cross MMIO. */
+    // The host tracks motion. Only changes to the pointer shape cross MMIO.
     fb_mmio_outl(VGACTL_REG_ADDR(NEMU_VGACTL_BLIT_SRC), shape);
     fb_mmio_outl(VGACTL_REG_ADDR(NEMU_VGACTL_BLIT_CMD), NEMU_VGACTL_BLIT_CMD_CURSOR);
 }
 #endif
 
 #if defined(__ISA_MIPS32__) && defined(NANOS_INIT_MIPS32_PA4)
-/*
- * NEMU's accelerated framebuffer device consumes its source synchronously, but
- * the MMIO callback cannot raise and retry a guest TLB refill halfway through
- * that host-side copy.  A scheduled process therefore copies foreground pixels
- * into this direct-mapped kernel bounce buffer first.  Guest CPU loads perform
- * any required refills normally; the subsequent device transfer sees only a
- * stable kseg address.  One page covers a complete row at NEMU's maximum
- * supported width and avoids allocating this storage on any other ISA.
- */
+// The MMIO callback cannot retry a guest TLB refill during a framebuffer
+// copy. CPU loads handle refills while staging pixels in a direct-mapped
+// kernel page. One page holds a row at NEMU's maximum supported width.
 static uint32_t fb_user_bounce[PGSIZE / sizeof(uint32_t)] __attribute__((aligned(PGSIZE)));
 #endif
 
-/* Count open descriptions, leaving dup/fork reference counting to the FS. */
+/// Per-group audio state shared by the physical and simulated playback paths.
 typedef struct
 {
     AudioConfig config;
-    unsigned opens;
-    uint64_t updated_us;
-    /* Scale bytes by 1,000,000 so elapsed microseconds times bytes/second
-     * can be subtracted directly without losing fractional bytes. */
+    unsigned opens;      ///< Open descriptions, with dup and fork references counted by the filesystem.
+    uint64_t updated_us; ///< Uptime at the last update of virtual playback.
+    // Scaling by 1,000,000 lets us subtract elapsed microseconds times
+    // bytes per second without losing the fraction consumed on each poll.
     uint64_t queued_millionths;
 } AudioEndpoint;
 
@@ -141,6 +122,7 @@ static void init_fb_backing(void)
     fb_backing_ready = true;
 }
 
+/** @brief Check that the scheduler group has a display, audio endpoint and input queues. */
 static bool valid_group(int owner)
 {
     return owner >= 0 && owner < NR_FOREGROUND_PROC;
@@ -153,9 +135,9 @@ static bool owns_display(int owner)
 
 static void prepare_fb_backing(int owner)
 {
-    /* Games have fixed display slots. A retired screen normally stays
-     * private forever, so avoid clearing an entire frame on the exit path.
-     * A later reuse must start blank unless every pixel is overwritten. */
+    // Games have fixed display slots. A retired screen normally stays
+    // private forever, so avoid clearing an entire frame on the exit path.
+    // A later reuse must start blank unless every pixel is overwritten.
     if (fb_state[owner] == FB_DISCARDED)
         memset(fb_backing[owner], 0, framebuffer_size());
 
@@ -164,8 +146,8 @@ static void prepare_fb_backing(int owner)
 
 static size_t update_fb_backing(int owner, const uint8_t *source, size_t offset, size_t len)
 {
-    /* A full frame replaces every pixel. Partial writes need clean pixels
-     * outside the replacement range when reusing a discarded screen. */
+    // A full frame replaces every pixel. Partial writes need clean pixels
+    // outside the replacement range when reusing a discarded screen.
     if (offset || len != framebuffer_size())
         prepare_fb_backing(owner);
 
@@ -175,8 +157,8 @@ static size_t update_fb_backing(int owner, const uint8_t *source, size_t offset,
 #if defined(__ARCH_RISCV32_NEMU) || defined(__ARCH_RISCV64_NEMU)
     const uintptr_t command = VGACTL_REG_ADDR(NEMU_VGACTL_BLIT_CMD);
 
-    /* Both ends stay within one page per command. NEMU validates both
-     * mappings before committing the copy and never dirties the screen. */
+    // Both ends stay within one page per command. NEMU validates both
+    // mappings before committing the copy and never dirties the screen.
     while (len)
     {
         size_t count = PGSIZE - ((uintptr_t)source & (PGSIZE - 1));
@@ -206,8 +188,8 @@ static size_t update_fb_backing(int owner, const uint8_t *source, size_t offset,
     }
 #endif
 
-    /* Old NEMU versions leave unknown commands unacknowledged. The same
-     * fallback serves other platforms and the remainder of a short copy. */
+    // Old NEMU versions leave unknown commands unacknowledged. The same
+    // fallback serves other platforms and the remainder of a short copy.
     if (len)
         memcpy(destination, source, len);
 
@@ -232,32 +214,19 @@ void device_capture_foreground_before_switch(void)
     }
 
 #if NEMU_LAZY_FB_CAPTURE
-    /*
-     * The visible NEMU framebuffer is the authoritative copy for the foreground
-     * app while it is running. Capturing here materialises that hot physical
-     * state into the app's private backing store exactly once per switch-away,
-     * instead of paying for a full guest memcpy on every foreground frame.
-     *
-     * These registers are intentionally platform-private: they are used only by
-     * the kernel/device layer to preserve foreground ownership semantics, not as
-     * a public Navy or application ABI.
-     */
+    // These NEMU-private registers synchronously snapshot the outgoing
+    // screen before the incoming group can draw over it.
     fb_mmio_outl(VGACTL_REG_ADDR(NEMU_VGACTL_CAPTURE_DST), (uintptr_t)fb_backing[owner]);
     fb_mmio_outl(VGACTL_REG_ADDR(NEMU_VGACTL_CAPTURE_CMD), NEMU_VGACTL_CAPTURE_CMD_COPY);
     fb_state[owner] = FB_BACKING_VALID;
 #else
-    /*
-     * Non-NEMU platforms do not have the hidden capture command. They keep eager
-     * backing semantics on foreground writes, so a stale backing should not be
-     * created there; clearing it here prevents an impossible capture from leaving
-     * the process permanently unrestorable if a future platform path marks it.
-     */
+    // Platforms without capture already mirror each foreground write.
     fb_state[owner] = FB_BACKING_VALID;
 #endif
 #endif
 }
 
-// Restore the selected foreground app's private backing store to the display.
+/** @brief Restore the selected group's private screen and, on NEMU, its cursor shape. */
 static void fb_restore_foreground(void)
 {
     if (!fb_backing_ready)
@@ -282,11 +251,18 @@ static void fb_restore_foreground(void)
 
 static void audio_program(const AudioConfig *config)
 {
-    /* Reapplying even an identical format flushes NEMU's ring under its
-     * audio lock. This also silences a switch to an unconfigured group. */
+    // Reapplying even an identical format flushes NEMU's ring under its
+    // audio lock. This also silences a switch to an unconfigured group.
     io_write(AM_AUDIO_CTRL, .freq = config->freq, .channels = config->channels, .samples = config->samples);
 }
 
+/**
+ * @brief Transfer the hardware audio ring between foreground groups.
+ *
+ * The outgoing group keeps its pending byte count for virtual playback.
+ * The incoming group starts with an empty ring because its background
+ * writes tracked capacity without storing the corresponding samples.
+ */
 static void audio_switch(int old_group, int new_group)
 {
     AudioEndpoint *old = valid_group(old_group) ? &audio_state[old_group] : NULL;
@@ -300,7 +276,6 @@ static void audio_switch(int old_group, int new_group)
 
     if (next && next->config.freq)
     {
-        /* Background samples are consumed virtually and never replayed. */
         next->queued_millionths = 0;
         audio_program(&next->config);
     }
@@ -312,9 +287,9 @@ static void audio_switch(int old_group, int new_group)
 
 enum
 {
-    INPUT_BUDGET = 16,    /* Bound each poll to this many keyboard/mouse pairs. */
-    INPUT_CAPACITY = 128, /* Slots per device per group, including reserved releases. */
-    MOUSE_BUTTONS = 3     /* Only left, middle and right can remain held. */
+    INPUT_BUDGET = 16,    ///< Maximum keyboard/mouse pairs per poll.
+    INPUT_CAPACITY = 128, ///< Slots per device per group, including reserved releases.
+    MOUSE_BUTTONS = 3     ///< Only left, middle and right can remain held.
 };
 
 typedef struct
@@ -327,8 +302,8 @@ typedef struct
 
 static InputQueue input[NR_FOREGROUND_PROC];
 
-/* A physical key has only one recipient. A focus change releases that
- * recipient and suppresses any hardware auto-repeat until the real key-up. */
+// A physical key has only one recipient. A change of focus releases it
+// for that group and suppresses auto-repeat until the real key-up.
 static enum { KEY_FREE, KEY_HELD, KEY_SUPPRESSED } key_state[LENGTH(keyname)];
 
 static unsigned held_keys;
@@ -342,6 +317,7 @@ static void queue_key(InputQueue *queue, AM_INPUT_KEYBRD_T key)
     ++queue->key_count;
 }
 
+/** @brief Handle focus shortcuts and queue other key events for the current foreground group. */
 static void route_key(AM_INPUT_KEYBRD_T key)
 {
     const unsigned code = key.keycode;
@@ -349,7 +325,7 @@ static void route_key(AM_INPUT_KEYBRD_T key)
         return;
 
 #ifndef NANOS_SINGLE_APP
-    /* Consume both hotkey edges even when a game has already exited. */
+    // Consume both hotkey edges even when a game has already exited.
     if (code >= AM_KEY_F1 && code < AM_KEY_F1 + NR_FOREGROUND_PROC)
     {
         if (key.keydown)
@@ -376,8 +352,8 @@ static void route_key(AM_INPUT_KEYBRD_T key)
         return;
     }
 
-    /* Reserve one future release for each accepted press. Even a full
-     * queue of repeated keydowns cannot leave the application stuck. */
+    // Reserve one future release for each accepted press. Even a full
+    // queue of repeated keydowns cannot leave the application stuck.
     const bool initial = key_state[code] == KEY_FREE;
     if (key_state[code] == KEY_SUPPRESSED || queue->key_count + held_keys + initial >= INPUT_CAPACITY)
         return;
@@ -406,6 +382,7 @@ static void queue_mouse(InputQueue *queue, AM_INPUT_MOUSE_T mouse)
     ++queue->mouse_count;
 }
 
+/** @brief Queue pointer activity for the foreground group while tracking accepted presses. */
 static void route_mouse(AM_INPUT_MOUSE_T mouse)
 {
     const int owner = foreground_group_id();
@@ -415,8 +392,8 @@ static void route_mouse(AM_INPUT_MOUSE_T mouse)
     InputQueue *queue = &input[owner];
     pointer = mouse;
 
-    /* Keep room for each captured button's release, including synthetic
-     * releases when focus changes during a drag. */
+    // Keep room for each captured button's release, including synthetic
+    // releases when focus changes during a drag.
     if (mouse.type != AM_MOUSE_BUTTON_UP && queue->mouse_count >= INPUT_CAPACITY - MOUSE_BUTTONS)
         return;
 
@@ -437,6 +414,12 @@ static void route_mouse(AM_INPUT_MOUSE_T mouse)
     queue_mouse(queue, mouse);
 }
 
+/**
+ * @brief Synthesise releases for the group losing focus.
+ *
+ * Held keys stay suppressed until their physical release so that a repeat
+ * cannot become a new press in the incoming group.
+ */
 static void release_input(InputQueue *queue)
 {
     for (unsigned code = 1; code < LENGTH(keyname); ++code)
@@ -567,12 +550,13 @@ static size_t format_mouse_event(char *event, size_t event_size, AM_INPUT_MOUSE_
 
 static size_t copy_event_record(void *buf, size_t len, const char *event, size_t event_len)
 {
-    /* Each input read consumes one record, even when the buffer only fits a prefix. */
+    // Each input read consumes one record, even when the buffer only fits a prefix.
     const size_t write_len = event_len > len ? len : event_len;
     memcpy(buf, event, write_len);
     return write_len;
 }
 
+/** @brief Consume at most one keyboard record from the caller's group, including after focus loss. */
 size_t keyboard_read(void *buf, size_t offset, size_t len)
 {
     (void)offset;
@@ -604,6 +588,7 @@ size_t keyboard_read(void *buf, size_t offset, size_t len)
     return copy_event_record(buf, len, event, (size_t)format_len);
 }
 
+/** @brief Consume at most one mouse record from the caller's group, including after focus loss. */
 size_t mouse_read(void *buf, size_t offset, size_t len)
 {
     (void)offset;
@@ -643,14 +628,22 @@ int device_serial_events(void)
     return (status.readable ? POLLIN : 0) | (status.eof ? POLLHUP : 0) | (status.error ? POLLERR : 0);
 }
 
+/**
+ * @brief Drain available UART bytes without waiting for the requested length.
+ * @param[out] buf Destination for raw input, including embedded zeroes.
+ * @param offset Ignored for this stream.
+ * @param len Destination capacity in bytes.
+ * @return Bytes copied, or zero for EOF or an empty request. With no data,
+ *         return -FS_EAGAIN for a live stream or -FS_EIO for a receive error.
+ */
 size_t serial_read(void *buf, size_t offset, size_t len)
 {
     (void)offset;
     uint8_t *bytes = buf;
     size_t count = 0;
 
-    /* The trap path serialises readers. Only consume RX after a positive
-     * status check, as every byte value (including 0xff) is valid input. */
+    // The trap path serialises readers between STATUS and RX. Consume all
+    // available bytes before reporting a hangup or error on a later read.
     while (count < len)
     {
         const int events = device_serial_events();
@@ -671,6 +664,13 @@ size_t serial_read(void *buf, size_t offset, size_t len)
     return count;
 }
 
+/**
+ * @brief Submit one binary span to the shared console.
+ * @param buf Source bytes, which need no terminator.
+ * @param offset Ignored for this stream.
+ * @param len Number of bytes requested.
+ * @return Accepted byte count, or -FS_EIO when a non-empty write makes no progress.
+ */
 size_t serial_write(const void *buf, size_t offset, size_t len)
 {
     (void)offset;
@@ -723,8 +723,10 @@ int framebuffer_ioctl(unsigned long request, void *argument)
     return 0;
 }
 
-/* A linear write can start or end partway through a row. Draw the partial
- * rows separately and batch complete rows into one rectangle when possible. */
+/**
+ * @brief Draw a linear pixel range, batching complete rows between partial edge rows.
+ * @pre The caller has checked pixel alignment and framebuffer bounds.
+ */
 static void draw_framebuffer(const void *buf, size_t offset, size_t len)
 {
     const uint8_t *source = buf;
@@ -785,18 +787,11 @@ size_t framebuffer_write(const void *buf, size_t offset, size_t len)
     draw_framebuffer(buf, offset, len);
 
 #if NEMU_LAZY_FB_CAPTURE
-    /*
-     * Do not copy foreground frames into the private backing store on NEMU. The
-     * AM_GPU_FBDRAW path has already presented the frame to the physical display,
-     * which remains the hot backing until this app is switched away and captured.
-     */
+    // Defer the private copy until this group loses focus.
     fb_state[owner] = FB_ON_SCREEN;
     return len;
 #else
-    /*
-     * Conservative fallback: without the NEMU capture register, keep the old
-     * eager backing behaviour so a later restore still has current pixels.
-     */
+    // Without capture, mirror the changed pixels for the next restore.
     return update_fb_backing(owner, buf, offset, len);
 #endif
 }
@@ -835,7 +830,7 @@ int audio_ioctl(unsigned long request, void *argument)
     if (!user_buffer_valid((uintptr_t)argument, sizeof(AudioConfig), MMAP_READ))
         return -FS_EFAULT;
 
-    /* Take one aligned copy before validating or changing the live stream. */
+    // Take one aligned copy before validating or changing the live stream.
     const int group = current_group_id();
     AudioConfig config;
     memcpy(&config, argument, sizeof(config));
@@ -853,6 +848,11 @@ int audio_ioctl(unsigned long request, void *argument)
     return 0;
 }
 
+/**
+ * @brief Measure free audio capacity using hardware occupancy or elapsed background playback.
+ * @param group Valid display group whose stream is being queried.
+ * @return Number of whole bytes available in the group's audio ring.
+ */
 static int audio_free_bytes(int group)
 {
     const int capacity = io_read(AM_AUDIO_CONFIG).bufsize;
@@ -866,9 +866,9 @@ static int audio_free_bytes(int group)
         return used >= capacity ? 0 : capacity - used;
     }
 
-    /* Virtual streams require no PCM storage. Measure elapsed time lazily
-     * on a query or write, retaining sub-byte progress across short polls.
-     * Compare before multiplying so even a very long idle cannot wrap. */
+    // Virtual streams require no PCM storage. Measure elapsed time lazily
+    // on a query or write, retaining sub-byte progress across short polls.
+    // Compare before multiplying so even a very long idle cannot wrap.
     const uint64_t now = io_read(AM_TIMER_UPTIME).us;
     if (now > endpoint->updated_us)
     {
@@ -879,7 +879,7 @@ static int audio_free_bytes(int group)
         endpoint->updated_us = now;
     }
 
-    /* Round occupancy up so writers only see whole free bytes. */
+    // Round occupancy up so writers only see whole free bytes.
     const int used = (int)((endpoint->queued_millionths + 999999) / 1000000);
     return used >= capacity ? 0 : capacity - used;
 }
@@ -928,9 +928,9 @@ size_t audio_write(const void *buf, size_t offset, size_t len)
 
     uint8_t *start = (uint8_t *)buf;
 #if defined(__ISA_MIPS32__) && defined(NANOS_INIT_MIPS32_PA4)
-    /* A bulk MMIO read cannot trigger a MIPS software TLB refill. Submit
-     * the direct-mapped backing page, stopping at each user page boundary
-     * because successive virtual pages may be physically discontiguous. */
+    // A bulk MMIO read cannot trigger a MIPS software TLB refill. Submit
+    // the direct-mapped backing page, stopping at each user page boundary
+    // because successive virtual pages may be physically discontiguous.
     if (current != NULL && current->as.ptr != NULL)
     {
         const uintptr_t address = (uintptr_t)start;
@@ -965,8 +965,8 @@ size_t audio_write(const void *buf, size_t offset, size_t len)
 }
 
 #if defined(__PLATFORM_NEMU)
-/* The filesystem binds each node to a fixed model ID, which is passed
- * unchanged through AM to the NEMU controller. */
+// The filesystem binds each node to a fixed model ID, which is passed
+// unchanged through AM to the NEMU controller.
 _Static_assert((uint32_t)SYNTH_MODEL_SC55 == NEMU_SYNTH_SC55 &&
                (uint32_t)SYNTH_MODEL_SC88PRO == NEMU_SYNTH_SC88PRO &&
                (uint32_t)SYNTH_MODEL_SD90 == NEMU_SYNTH_SD90 &&
@@ -978,8 +978,8 @@ typedef struct
     bool port_b;
 } SynthSession;
 
-/* Each model has one exclusive open description. Duplicated and inherited
- * descriptors share its port and release the hardware on the last close. */
+// Each model has one exclusive open description. Duplicated and inherited
+// descriptors share its port and release the hardware on the last close.
 static SynthSession synth_sessions[SYNTH_MODEL_COUNT];
 
 int synth_acquire(uint32_t model, int flags)
@@ -1056,8 +1056,8 @@ int synth_ioctl(uint32_t model, unsigned long request, void *argument)
         return 0;
     }
 
-    /* Opening the hardware resets the synthesiser. A duplicate descriptor
-     * must not reset an active session underneath another user of it. */
+    // Opening the hardware resets the synthesiser. A duplicate descriptor
+    // must not reset an active session underneath another user of it.
     if (session->state != SYNTH_AWAITING_RATE)
     {
         return -FS_EBUSY;

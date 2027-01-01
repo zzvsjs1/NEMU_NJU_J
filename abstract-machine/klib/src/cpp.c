@@ -1,3 +1,6 @@
+/// @file
+/// @brief Single-threaded C++ ABI support for bare-metal AM programmes.
+
 #include <am.h>
 #include <klib.h>
 
@@ -8,11 +11,12 @@
 void *__dso_handle = &__dso_handle;
 #endif
 
+// One pending C++ destructor registration. The table stores pointers only.
 typedef struct
 {
-    void (*destroy)(void *);
-    void *object;
-    void *dso;
+    void (*destroy)(void *); // Callback supplied by the compiler or runtime.
+    void *object;            // Argument passed unchanged to the callback.
+    void *dso;               // Opaque module identity used for selective finalisation.
 } Destructor;
 
 // Kernels can take ownership of the entire AM heap. Registration must work
@@ -20,6 +24,13 @@ typedef struct
 static Destructor destructors[256];
 static size_t count;
 
+/**
+ * @brief Register a destructor without allocating from the guest heap.
+ * @param destroy Function to invoke during finalisation.
+ * @param object Argument that must remain valid until the callback runs.
+ * @param dso Module handle identifying this registration.
+ * @return Zero on success. Exhausting the fixed table halts the guest.
+ */
 int __cxa_atexit(void (*destroy)(void *), void *object, void *dso)
 {
     // GCC-generated constructors ignore the return value. Fail visibly rather
@@ -29,6 +40,10 @@ int __cxa_atexit(void (*destroy)(void *), void *object, void *dso)
     return 0;
 }
 
+/**
+ * @brief Invoke matching destructors once each in reverse registration order.
+ * @param dso Select one module, or pass NULL to drain the entire table.
+ */
 void __cxa_finalize(void *dso)
 {
     while (count)
@@ -57,9 +72,15 @@ void __cxa_finalize(void *dso)
     }
 }
 
-// AM's single-threaded ABI uses the first byte for GCC's fast path. Keep
-// construction in progress separate so a recursive call cannot see a
-// partially constructed object. No atomic read-modify-write is needed.
+/**
+ * @brief Begin initialisation of a function-local static in a single-threaded AM guest.
+ * @param[in,out] guard Compiler-provided storage, initially zero.
+ * @return One if the caller must initialise the object and then release or abort
+ *         the guard, zero if construction has already completed.
+ *
+ * GCC tests byte zero directly. Byte one tracks an active initialiser so that
+ * recursion traps before a caller can observe a partially constructed object.
+ */
 int __cxa_guard_acquire(uint64_t *guard)
 {
     unsigned char *state = (unsigned char *)guard;
@@ -73,6 +94,10 @@ int __cxa_guard_acquire(uint64_t *guard)
     return 1;
 }
 
+/**
+ * @brief Publish a fully constructed static to GCC's inline guard check.
+ * @param[in,out] guard Guard acquired before entering the initialiser.
+ */
 void __cxa_guard_release(uint64_t *guard)
 {
     unsigned char *state = (unsigned char *)guard;
@@ -80,6 +105,10 @@ void __cxa_guard_release(uint64_t *guard)
     __atomic_store_n(&state[0], 1, __ATOMIC_RELEASE);
 }
 
+/**
+ * @brief Allow the next call to retry an initialiser that threw an exception.
+ * @param[in,out] guard Acquired guard whose completion byte must stay clear.
+ */
 void __cxa_guard_abort(uint64_t *guard)
 {
     unsigned char *state = (unsigned char *)guard;

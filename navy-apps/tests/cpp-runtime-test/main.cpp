@@ -171,6 +171,7 @@ static void check_containers()
     std::puts("CPP_CONTAINERS: PASS");
 }
 
+/** @brief Exercise cross-frame unwinding, RTTI, static initialisation retries and allocation failure. */
 static void check_exceptions()
 {
     try
@@ -225,6 +226,7 @@ static void check_exceptions()
 
     for (std::size_t request : requests)
     {
+        // Keep the deliberately impossible size as a runtime input to both overloads.
         volatile std::size_t impossible = request;
 
         try

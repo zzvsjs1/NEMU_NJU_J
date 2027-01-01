@@ -35,8 +35,8 @@ static _Thread_local pthread_t tid;
 
 pthread_t pthread_self(void)
 {
-    /* Safe even from __malloc_lock. Newlib's errno path must never be used
-     * here. The kernel retains the caller's TID in the child of fork(). */
+    // Safe even from __malloc_lock. Newlib's errno path must never be used
+    // here. The kernel retains the caller's TID in the child of fork().
     if (tid == 0)
     {
         tid = nanos_trap(SYS_thread_self, 0, 0, 0);
@@ -50,6 +50,7 @@ int pthread_equal(pthread_t a, pthread_t b)
     return a == b;
 }
 
+/** @brief Consume the heap-owned start record and route a returning worker through pthread_exit(). */
 static void thread_start(void *argument)
 {
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
@@ -58,6 +59,14 @@ static void thread_start(void *argument)
     pthread_exit(start.entry(start.argument));
 }
 
+/**
+ * @brief Start a worker with independent stack and TLS state in the caller's process.
+ * @param[out] thread Receives the new TID on success.
+ * @param attr Optional attributes, or NULL for the default stack and join policy.
+ * @param entry Worker function invoked by the runtime trampoline.
+ * @param argument Value passed to the worker function.
+ * @return Zero or a positive pthread error number.
+ */
 int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*entry)(void *), void *argument)
 {
     pthread_attr_t defaults;
@@ -73,8 +82,8 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*entry)
         return EINVAL;
     }
 
-    /* The caller may leave its stack frame before thread_start runs. On
-     * success only the worker owns the record, even if it exits immediately. */
+    // The caller may leave its stack frame before thread_start runs. On
+    // success only the worker owns the record, even if it exits immediately.
     int saved_errno = errno;
     Start *start = malloc(sizeof(*start));
     if (!start)
@@ -108,6 +117,10 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*entry)
     return 0;
 }
 
+/**
+ * @brief Wait at a cancellation point for a worker and acquire its published result.
+ * @return Zero on success or a positive pthread error number.
+ */
 int pthread_join(pthread_t thread, void **result)
 {
     int error = -nanos_cancellable_trap(SYS_thread_join, thread, (intptr_t)result, 0);
@@ -115,11 +128,13 @@ int pthread_join(pthread_t thread, void **result)
     return error;
 }
 
+/** @brief Give up join rights to a worker, allowing its slot to be reclaimed on exit. */
 int pthread_detach(pthread_t thread)
 {
     return -nanos_trap(SYS_thread_detach, thread, 0, 0);
 }
 
+/** @brief Request rescheduling through the same trap as sched_yield(). */
 void pthread_yield(void)
 {
     nanos_trap(SYS_sched_yield, 0, 0, 0);
@@ -171,8 +186,8 @@ int pthread_key_create(pthread_key_t *key, void (*destructor)(void *))
             continue;
         }
 
-        /* Avoid walking other threads' TLS when a key is deleted. A reused
-         * slot has a different generation and cannot see the old value. */
+        // Avoid walking other threads' TLS when a key is deleted. A reused
+        // slot has a different generation and cannot see the old value.
         slot->key = slot->key ? slot->key + PTHREAD_KEYS_MAX : i + PTHREAD_KEYS_MAX;
         slot->allocated = true;
         slot->destructor = destructor;
@@ -244,7 +259,7 @@ static void run_destructors(void)
             void (*destructor)(void *) = key_valid(slot.key) ? keys[i].destructor : NULL;
             navy_unlock(&navy_runtime_lock);
 
-            /* A destructor may repopulate its own key or delete another. */
+            // A destructor may repopulate its own key or delete another.
             if (destructor)
             {
                 destructor(slot.value);
@@ -274,8 +289,10 @@ void _pthread_cleanup_pop(struct _pthread_cleanup_context *context, int execute)
     }
 }
 
-/* Deferred cancellation is the only supported type, so the GNU defer and
- * restore variants cannot observe a change of type across the handler. */
+/**
+ * @brief Deferred cancellation is the only supported type, so the GNU defer and
+ * restore variants cannot observe a change of type across the handler.
+ */
 void _pthread_cleanup_push_defer(struct _pthread_cleanup_context *context, void (*routine)(void *), void *argument)
 {
     _pthread_cleanup_push(context, routine, argument);
@@ -294,17 +311,17 @@ int pthread_cancel(pthread_t thread)
 
 static intptr_t exchange_cancel_state(uint32_t state)
 {
-    /* Newlib brackets even buffered getc calls with this operation. Bind
-     * once so raw setters and pthread share one flag without trapping for
-     * each character. Only this thread changes its own enable state. */
+    // Newlib brackets even buffered getc calls with this operation. Bind
+    // once so raw setters and pthread share one flag without trapping for
+    // each character. Only this thread changes its own enable state.
     static _Thread_local volatile uint32_t enabled = UINT32_MAX;
     if (enabled == UINT32_MAX)
     {
         intptr_t result = nanos_trap(SYS_thread_cancel_state, NANOS_CANCEL_BIND, (intptr_t)&enabled, sizeof(enabled));
         if (result == -EBUSY)
         {
-            /* A raw caller already owns the binding. Keep using its word
-             * through the kernel, including when pthread_exit masks cancellation. */
+            // A raw caller already owns the binding. Keep using its word
+            // through the kernel, including when pthread_exit masks cancellation.
             return nanos_trap(SYS_thread_cancel_state, state, 0, 0);
         }
 
@@ -314,7 +331,7 @@ static intptr_t exchange_cancel_state(uint32_t state)
         }
     }
 
-    /* Pending cancellation is delivered at the next cancellation point. */
+    // Pending cancellation is delivered at the next cancellation point.
     uint32_t previous = enabled;
     enabled = state;
     return previous;
@@ -378,8 +395,8 @@ void pthread_exit(void *result)
     }
 
 #ifdef __NAVY_CXX_RUNTIME__
-    /* libstdc++ implements notify_all_at_thread_exit with a pthread key.
-     * C++ thread-local destruction must precede every such notification. */
+    // libstdc++ implements notify_all_at_thread_exit with a pthread key.
+    // C++ thread-local destruction must precede every such notification.
     navy_cxx_thread_exit();
 #endif
     run_destructors();
@@ -387,8 +404,8 @@ void pthread_exit(void *result)
     __atomic_thread_fence(__ATOMIC_RELEASE);
     if (nanos_trap(SYS_thread_exit, (intptr_t)result, 0, 0) == 1)
     {
-        /* Only the last live thread returns. Give process-wide exit handlers
-         * fresh per-thread scratch space after _reclaim_reent freed it. */
+        // Only the last live thread returns. Give process-wide exit handlers
+        // fresh per-thread scratch space after _reclaim_reent freed it.
         _REENT_INIT_PTR(_REENT);
         exit(0);
     }
@@ -396,10 +413,11 @@ void pthread_exit(void *result)
     abort();
 }
 
-/* A child can inherit an initializer in progress on a vanished sibling.
- * Distinguish that state from one running in this process. */
+// A child can inherit an initialiser in progress on a vanished sibling.
+// Distinguish that state from one running in this process.
 static int once_running = 2;
 
+/** @brief Reopen a failed once initialisation and wake all contenders so one can retry. */
 static void reset_once(void *argument)
 {
     pthread_once_t *once = argument;
@@ -414,9 +432,9 @@ static void pop_once(struct _pthread_cleanup_context *context)
 
 static void run_once(pthread_once_t *once, void (*initialise)(void))
 {
-    /* pthread_exit runs the cleanup stack directly. With -fexceptions the
-     * GCC scope cleanup also pops it when a std::call_once callback throws.
-     * Disarm the reset only after a successful return from the callback. */
+    // pthread_exit runs the cleanup stack directly. With -fexceptions the
+    // GCC scope cleanup also pops it when a std::call_once callback throws.
+    // Disarm the reset only after a successful return from the callback.
     struct _pthread_cleanup_context context __attribute__((cleanup(pop_once)));
     _pthread_cleanup_push(&context, reset_once, once);
     initialise();
@@ -485,8 +503,8 @@ int pthread_atfork(void (*prepare)(void), void (*parent)(void), void (*child)(vo
 
 intptr_t navy_fork(void)
 {
-    /* Entries are immutable. Snapshot the range and run application code
-     * outside the runtime lock, in reverse order for prepare only. */
+    // Entries are immutable. Snapshot the range and run application code
+    // outside the runtime lock, in reverse order for prepare only.
     navy_lock(&navy_runtime_lock);
     unsigned count = handler_count;
     navy_unlock(&navy_runtime_lock);

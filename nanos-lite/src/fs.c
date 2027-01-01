@@ -11,7 +11,7 @@
 #include <net.h>
 #endif
 
-/* Special devices receive the current byte offset. Stream devices ignore it. */
+// Special devices receive the current byte offset. Stream devices ignore it.
 typedef size_t (*ReadFn)(void *buf, size_t offset, size_t len);
 typedef size_t (*WriteFn)(const void *buf, size_t offset, size_t len);
 
@@ -36,8 +36,8 @@ int synth_ioctl(uint32_t model, unsigned long request, void *argument);
 size_t synth_read(uint32_t model, void *buf, size_t len);
 size_t synth_write(uint32_t model, const void *buf, size_t len);
 
-/* Bind the model to the device node. SpecialFile callbacks have no context
- * argument, and a stream's byte offset carries no device information. */
+// Bind the model to the device node. SpecialFile callbacks have no context
+// argument, and a stream's byte offset carries no device information.
 #define DEFINE_SYNTH_CALLBACKS(prefix, model)                                                                 \
     static int prefix##_acquire(int flags) { return synth_acquire(model, flags); }                           \
     static void prefix##_release(void) { synth_release(model); }                                              \
@@ -61,24 +61,20 @@ DEFINE_SYNTH_CALLBACKS(sd90, SYNTH_MODEL_SD90)
 
 typedef struct
 {
-    /*
-     * Kernel-visible pathname.  Special files bypass the regular backend, so
-     * these names are matched before any FAT32 or flat-image lookup.
-     */
+    // Kernel-visible pathname.  Special files bypass the regular backend, so
+    // these names are matched before any FAT32 or flat-image lookup.
     const char *name;
-    /*
-     * Logical size for seek-bounded special files.  Stream-like devices keep
-     * this as zero because their callbacks define the valid operation range.
-     */
+    // Logical size for seek-bounded special files.  Stream-like devices keep
+    // this as zero because their callbacks define the valid operation range.
     size_t size;
-    /* Callback used by fs_read() for this special descriptor. */
+    // Callback used by fs_read() for this special descriptor.
     ReadFn read;
-    /* Callback used by fs_write() for this special descriptor. */
+    // Callback used by fs_write() for this special descriptor.
     WriteFn write;
     int (*ioctl)(unsigned long request, void *argument);
-    /* Use the same access permissions for open(), stat() and fstat(). */
+    // Use the same access permissions for open(), stat() and fstat().
     unsigned permissions;
-    /* Called once per open description, including final release on exit. */
+    // Called once per open description, including final release on exit.
     int (*acquire)(int flags);
     void (*release)(void);
 } SpecialFile;
@@ -90,13 +86,13 @@ enum
     FD_STDERR,
     FD_FRAMEBUFFER,
     FD_KEYBOARD,
-    FD_RESERVED_DISPLAY, /* Preserve later inode numbers after retiring display info. */
+    FD_RESERVED_DISPLAY, // Preserve later inode numbers after retiring display info.
     FD_AUDIO,
-    FD_RESERVED, /* Keep the retired control inode free so later devices retain theirs. */
+    FD_RESERVED, // Keep the retired control inode free so later devices retain theirs.
 #if defined(__PLATFORM_NEMU)
     FD_SC55,
 #endif
-    /* Append new slots to preserve the inode numbers of existing devices. */
+    // Append new slots to preserve the inode numbers of existing devices.
     FD_MOUSE,
     FD_SERIAL,
 #if defined(__PLATFORM_NEMU)
@@ -105,6 +101,8 @@ enum
 #endif
 };
 
+// Standard input and readable opens of /dev/serial consume the same stream.
+// The open description determines the device even after dup2 redirects fd 0.
 static SpecialFile special_files[] = {
     [FD_STDIN] = {.name = "stdin", .permissions = 0666u, .read = serial_read},
     [FD_STDOUT] = {.name = "stdout", .permissions = 0666u, .write = serial_write},
@@ -138,7 +136,7 @@ enum
 
 typedef FsOpen OpenFile;
 
-/* Open descriptions are shared by fork/dup; descriptor numbers remain local. */
+// Fork and dup share open descriptions. Descriptor numbers remain local.
 #define FS_MAX_OPEN_DESCRIPTIONS 512
 static OpenFile open_files[FS_MAX_OPEN_DESCRIPTIONS];
 static FsProcess boot_files;
@@ -157,9 +155,11 @@ static int find_special_file(const char *pathname)
     return -1;
 }
 
-/* Resolve parents before choosing a mount, so /bin/../sd enters the card
+/**
+ * @brief Resolve parents before choosing a mount, so /bin/../sd enters the card
  * and /sd/.. returns to the system root. Check each directory before
- * dropping it: /missing/../file must not become a successful open. */
+ * dropping it so that /missing/../file cannot become a successful open.
+ */
 static const char *resolve_path(const char *name, char *buf, size_t capacity)
 {
     const char *path = fs_normalise_path(name, buf, capacity);
@@ -178,7 +178,7 @@ static const char *resolve_path(const char *name, char *buf, size_t capacity)
     if (!*p)
         return path;
 
-    /* The output never overtakes the input, including when path == buf. */
+    // The output never overtakes the input, including when path == buf.
     size_t used = 0;
     p = path;
     while (*p)
@@ -246,8 +246,10 @@ static bool same_open_entry(const OpenFile *open, const FsMetadata *entry)
            open->metadata.volume.dev == entry->volume.dev && open->metadata.is_dir == entry->is_dir && open->metadata.inode == entry->inode;
 }
 
-/* Independent opens have their own offsets but must agree on the card file's
- * length and cluster chain, including after another handle truncates it. */
+/**
+ * @brief Independent opens have their own offsets but must agree on the card file's
+ * length and cluster chain, including after another handle truncates it.
+ */
 static void publish_card_file(FsVolume volume, const FsFile *file)
 {
     if (!volume.dev || volume.read_only)
@@ -265,8 +267,10 @@ static void publish_card_file(FsVolume volume, const FsFile *file)
     }
 }
 
-/* FAT32 descriptors keep the physical directory slot for metadata writes.
- * Moving or reusing that slot while it is open could overwrite another file. */
+/**
+ * @brief FAT32 descriptors keep the physical directory slot for metadata writes.
+ * Moving or reusing that slot while it is open could overwrite another file.
+ */
 static bool card_entry_open(FsVolume volume, const char *path)
 {
     FsMetadata entry;
@@ -283,11 +287,9 @@ static bool card_entry_open(FsVolume volume, const char *path)
     return false;
 }
 
-/*
- * Fill a project-owned syscall stat record from backend-neutral metadata.
- * Nanos-lite deliberately writes NanosStat instead of newlib's struct stat:
- * libos performs the libc-specific translation after the syscall returns, which
- * keeps the kernel filesystem independent from newlib's current RV32 layout.
+/**
+ * @brief Fill a project-owned syscall stat record from backend-neutral metadata.
+ * @note libos converts NanosStat to the target Newlib layout after the trap returns.
  */
 static void fill_stat_from_metadata(NanosStat *buf, const FsMetadata *metadata)
 {
@@ -300,18 +302,16 @@ static void fill_stat_from_metadata(NanosStat *buf, const FsMetadata *metadata)
         buf->mode &= ~0222u;
     }
 
-    /* Report a directory's own entry and "." without counting child ".." links. */
+    // Report a directory's own entry and "." without counting child ".." links.
     buf->nlink = metadata->is_dir ? 2u : 1u;
     buf->size = (int64_t)metadata->size;
-    /* Both stat helpers estimate st_blocks in 512-byte units, rounding up
-     * the final partial block regardless of the backend's cluster size. */
+    // Both stat helpers estimate st_blocks in 512-byte units, rounding up
+    // the final partial block regardless of the backend's cluster size.
     buf->blksize = 512;
     buf->blocks = (int64_t)(((uint64_t)metadata->size + 511u) / 512u);
 }
 
-/*
- * Fill a project-owned syscall stat record for a special file descriptor.
- */
+/** @brief Fill a project-owned syscall stat record for a special file descriptor. */
 static void fill_stat_from_special(NanosStat *buf, int fd)
 {
     memset(buf, 0, sizeof(*buf));
@@ -346,6 +346,10 @@ static int vacant_descriptor(const FsProcess *process, int minimum)
     return -FS_EMFILE;
 }
 
+/**
+ * @brief Pair a vacant descriptor with a new open description.
+ * @return A descriptor or a negative error distinguishing process and system limits.
+ */
 static int allocate_fd(OpenKind kind, int flags)
 {
     int fd = vacant_descriptor(active_files, 0);
@@ -376,6 +380,7 @@ static int allocate_fd(OpenKind kind, int flags)
     return -FS_ENFILE;
 }
 
+/** @brief Drop one descriptor reference and release the underlying endpoint on the final close. */
 static void release_description(OpenFile *open)
 {
     assert(open != NULL && open->references > 0);
@@ -414,6 +419,7 @@ static void release_description(OpenFile *open)
     memset(open, 0, sizeof(*open));
 }
 
+/** @brief Invalidate the local slot even if a duplicate still holds the open description. */
 static void close_descriptor(FsProcess *process, int fd)
 {
     FsDescriptor *descriptor = &process->entries[fd];
@@ -421,8 +427,8 @@ static void close_descriptor(FsProcess *process, int fd)
     if (descriptor->open != NULL)
     {
         release_description(descriptor->open);
-        /* Wait registrations refer to the fd and its generation. Closing a
-         * descriptor cancels them even if open or dup2 immediately reuses it. */
+        // Wait registrations refer to the fd and its generation. Closing a
+        // descriptor cancels them even if open or dup2 immediately reuses it.
         unsigned next = descriptor->generation + 1;
         *descriptor = (FsDescriptor){.generation = next};
     }
@@ -492,7 +498,7 @@ void fs_process_exec(FsProcess *process)
 
 void init_fs(void)
 {
-    /* Only visible pixels are addressable, even if the GPU reserves more RAM. */
+    // Only visible pixels are addressable, even if the GPU reserves more RAM.
     special_files[FD_FRAMEBUFFER].size = framebuffer_size();
     assert(regular_fs_backend.init() == 0);
     assert(fs_process_init(&boot_files) == 0);
@@ -508,7 +514,7 @@ int fs_open(const char *pathname, int flags, int mode)
         return -FS_EINVAL;
     }
 
-    /* Legacy stdio aliases are matched before normalising ordinary paths. */
+    // Legacy stdio aliases are matched before normalising ordinary paths.
     int special = find_special_file(pathname);
     const char *path = pathname;
 
@@ -561,7 +567,7 @@ int fs_open(const char *pathname, int flags, int mode)
         return fd;
     }
 
-    /* Check the mount before O_CREAT can fall through to the system disk. */
+    // Check the mount before O_CREAT can fall through to the system disk.
     const FsVolume volume = path_volume(path);
     if (volume.read_only && (flags & (FS_O_ACCMODE | FS_O_CREAT | FS_O_TRUNC | FS_O_APPEND)))
         return -FS_EROFS;
@@ -867,6 +873,7 @@ int fs_close(int fd)
     return 0;
 }
 
+/** @brief Share the source description with the first free slot at or above the requested minimum. */
 static int duplicate_from(int fd, int minimum, unsigned descriptor_flags)
 {
     OpenFile *open = open_file(fd);
@@ -909,7 +916,7 @@ int fs_dup2(int fd, int destination)
 
     if (fd != destination)
     {
-        /* Retain first: both numbers may already name the same description. */
+        // Retain first because both numbers may already name the same description.
         open->references++;
         close_descriptor(active_files, destination);
         active_files->entries[destination].open = open;
@@ -942,19 +949,19 @@ int fs_fcntl(int fd, int command, uintptr_t argument)
 
     switch (command)
     {
-    case 0: /* F_DUPFD */
+    case 0: // F_DUPFD
         return duplicate_from(fd, (int)argument, 0);
-    case 1: /* F_GETFD */
+    case 1: // F_GETFD
         return (int)active_files->entries[fd].flags;
-    case 2: /* F_SETFD */
+    case 2: // F_SETFD
         active_files->entries[fd].flags = (unsigned)argument & FS_FD_CLOEXEC;
         return 0;
-    case 3: /* F_GETFL */
+    case 3: // F_GETFL
         return open->flags;
-    case 4: /* F_SETFL: access mode is fixed when the description is opened. */
+    case 4: // F_SETFL preserves the access mode chosen at open time.
         open->flags = (open->flags & ~(FS_O_APPEND | FS_O_NONBLOCK)) | ((int)argument & (FS_O_APPEND | FS_O_NONBLOCK));
         return 0;
-    case 14: /* F_DUPFD_CLOEXEC */
+    case 14: // F_DUPFD_CLOEXEC
         return duplicate_from(fd, (int)argument, FS_FD_CLOEXEC);
     default:
         return -FS_EINVAL;
@@ -1010,6 +1017,7 @@ bool fs_is_nonblocking(int fd)
     return open != NULL && (open->flags & FS_O_NONBLOCK) != 0;
 }
 
+/** @brief Check whether this special-file description can consume the shared UART input. */
 static bool serial_input(const OpenFile *open)
 {
     return open->readable && (open->special == FD_STDIN || open->special == FD_SERIAL);
@@ -1021,9 +1029,9 @@ bool fs_would_block(int fd, bool writing, size_t length)
 
     if (open && open->kind == OPEN_SPECIAL)
     {
-        /* After EAGAIN, let the wait path recheck readiness. Sampling the
-         * UART here could leak EAGAIN to a blocking reader if a byte arrived
-         * between the failed read and this check. */
+        // After EAGAIN, let the wait path recheck readiness. Sampling the
+        // UART here could leak EAGAIN to a blocking reader if a byte arrived
+        // between the failed read and this check.
         return writing ? open->special == FD_AUDIO : length && serial_input(open);
     }
 
@@ -1058,6 +1066,7 @@ int fs_poll_events(const FsProcess *process, int fd, int events, size_t length, 
     {
         if (serial_input(open))
         {
+            // EOF or a receive error must leave a duplex handle writable.
             ready = (ready & POLLOUT) | device_serial_events();
         }
         else if (open->special == FD_KEYBOARD || open->special == FD_MOUSE)
@@ -1113,6 +1122,7 @@ int fs_check_socket(int fd)
     return open->kind == OPEN_SOCKET ? 0 : -ENOTSOCK;
 }
 
+/** @brief Check the socket descriptor before validating the IPv4 record size and address. */
 static int check_socket_address(int fd, const NanosSockAddr4 *address, size_t length)
 {
     const int error = fs_check_socket(fd);
@@ -1156,8 +1166,8 @@ int fs_accept(int fd, NanosSockAddr4 *peer)
         return error;
     }
 
-    /* Reserve a fresh open description before consuming the queue head.
-     * EMFILE and ENFILE must leave the pending connection available. */
+    // Reserve a fresh open description before consuming the queue head.
+    // EMFILE and ENFILE must leave the pending connection available.
     const int client = allocate_fd(OPEN_SOCKET, FS_O_RDWR);
     if (client < 0)
     {
@@ -1194,13 +1204,14 @@ int fs_memfd_create(const char *name, unsigned flags)
         return -FS_EFAULT;
     }
 
-    /* Bit 0 (MFD_CLOEXEC) is the only supported memfd_create flag. */
+    // Bit 0 (MFD_CLOEXEC) is the only supported memfd_create flag.
     if ((flags & ~1u) != 0)
     {
         return -FS_EINVAL;
     }
 
-    /* Labels need not be unique and never participate in path lookup. */
+    // Check the bound before reading the byte. A maximum-length label has
+    // its NUL exactly at the limit and may end at the last mapped byte.
     size_t length = 0;
 
     while (length <= FS_MEMFD_NAME_MAX && name[length] != '\0')
@@ -1241,7 +1252,7 @@ int fs_memfd_acquire(int fd, size_t offset, size_t length, int prot, void **obje
         return -FS_EBADF;
     }
 
-    /* PROT_READ/PROT_WRITE use the shared userspace values 1 and 2. */
+    // PROT_READ/PROT_WRITE use the shared userspace values 1 and 2.
     if (open->kind != OPEN_MEMORY || object == NULL || !open->readable ||
         ((prot & 2) != 0 && !open->writable) || (prot & ~3) != 0)
     {
@@ -1260,9 +1271,6 @@ int fs_memfd_acquire(int fd, size_t offset, size_t length, int prot, void **obje
     return 0;
 }
 
-/*
- * Fill metadata for a path.
- */
 int fs_stat(const char *pathname, NanosStat *buf)
 {
     int fd;
@@ -1275,10 +1283,8 @@ int fs_stat(const char *pathname, NanosStat *buf)
         return -1;
     }
 
-    /*
-     * Preserve support for legacy non-absolute special names before applying
-     * root-based normalisation to regular filesystem paths.
-     */
+    // Preserve support for legacy non-absolute special names before applying
+    // root-based normalisation to regular filesystem paths.
     fd = find_special_file(pathname);
 
     if (fd >= 0)
@@ -1294,10 +1300,8 @@ int fs_stat(const char *pathname, NanosStat *buf)
         return -1;
     }
 
-    /*
-     * Also accept app-relative special paths such as "dev/framebuffer" by
-     * matching the rooted form against the special-file table.
-     */
+    // Also accept app-relative special paths such as "dev/framebuffer" by
+    // matching the rooted form against the special-file table.
     fd = find_special_file(path);
 
     if (fd >= 0)
@@ -1352,7 +1356,7 @@ int fs_fstat(int fd, NanosStat *buffer)
 
     if (open->kind == OPEN_PIPE_READ || open->kind == OPEN_PIPE_WRITE)
     {
-        buffer->mode = 0010000u | 0600u; /* S_IFIFO */
+        buffer->mode = 0010000u | 0600u; // S_IFIFO
     }
 #ifdef NANOS_NET
     else if (open->kind == OPEN_SOCKET)
@@ -1364,8 +1368,8 @@ int fs_fstat(int fd, NanosStat *buffer)
     return 0;
 }
 
-/*
- * Copy one backend-neutral directory entry into the fixed Nanos syscall record.
+/**
+ * @brief Copy one backend-neutral directory entry into the fixed Nanos syscall record.
  * The record is larger than most names need, but it avoids embedding a libc
  * variable-length dirent layout in the kernel.  libos later packs this record
  * into whatever struct dirent shape newlib currently uses.
@@ -1387,9 +1391,6 @@ static int fill_nanos_dirent(NanosDirent *dent, const FsDirent *entry, int64_t n
     return 0;
 }
 
-/*
- * Return fixed-size NanosDirent records for an open directory descriptor.
- */
 int fs_getdents(int fd, void *buf, int len)
 {
     unsigned char *dst = buf;
@@ -1425,7 +1426,7 @@ int fs_getdents(int fd, void *buf, int len)
             break;
         }
 
-        /* A raw getdents destination may start at any mapped byte. */
+        // A raw getdents destination may start at any mapped byte.
         NanosDirent record;
         if (fill_nanos_dirent(&record, &entry, next_offset) != 0)
         {
@@ -1478,9 +1479,6 @@ int fs_ftruncate(int fd, size_t size)
     return result;
 }
 
-/*
- * Resize a regular file by pathname.
- */
 int fs_truncate(const char *pathname, size_t size)
 {
     FsFile file;
@@ -1488,10 +1486,7 @@ int fs_truncate(const char *pathname, size_t size)
     char path_buf[FS_NORMALISED_PATH_MAX];
     const char *path;
 
-    /*
-     * Path-based operations all normalise at the VFS boundary.  Backends keep
-     * their simpler contract: they only ever receive absolute Navy paths.
-     */
+    // Normalise here so every backend receives an absolute Navy path.
     path = resolve_path(pathname, path_buf, sizeof(path_buf));
 
     if (path && path_volume(path).read_only)
@@ -1510,9 +1505,6 @@ int fs_truncate(const char *pathname, size_t size)
     return ret;
 }
 
-/*
- * Remove a regular file.
- */
 int fs_unlink(const char *pathname)
 {
     char path_buf[FS_NORMALISED_PATH_MAX];
@@ -1530,10 +1522,6 @@ int fs_unlink(const char *pathname)
     return card_entry_open(volume, path) ? -FS_EBUSY : regular_fs_backend.unlink(path);
 }
 
-/*
- * Create a directory.  mode is accepted for POSIX compatibility but FAT32
- * cannot persist Unix permission bits.
- */
 int fs_mkdir(const char *pathname, int mode)
 {
     char path_buf[FS_NORMALISED_PATH_MAX];
@@ -1551,9 +1539,6 @@ int fs_mkdir(const char *pathname, int mode)
     return path_volume(path).read_only ? -FS_EROFS : regular_fs_backend.mkdir(path);
 }
 
-/*
- * Remove an empty directory.
- */
 int fs_rmdir(const char *pathname)
 {
     char path_buf[FS_NORMALISED_PATH_MAX];
@@ -1571,19 +1556,14 @@ int fs_rmdir(const char *pathname)
     return card_entry_open(volume, path) ? -FS_EBUSY : regular_fs_backend.rmdir(path);
 }
 
-/*
- * Rename a regular file or supported directory entry.
- */
 int fs_rename(const char *old_path, const char *new_path)
 {
     char old_buf[FS_NORMALISED_PATH_MAX];
     char new_buf[FS_NORMALISED_PATH_MAX];
 
-    /*
-     * Each side of rename may be relative.  Use two buffers because
-     * resolve_path() returns the caller-provided buffer for relative input;
-     * sharing one buffer would let the second path overwrite the first.
-     */
+    // Each side of rename may be relative.  Use two buffers because
+    // resolve_path() returns the caller-provided buffer for relative input.
+    // Sharing one buffer would let the second path overwrite the first.
     const char *normalised_old = resolve_path(old_path, old_buf, sizeof(old_buf));
     const char *normalised_new = resolve_path(new_path, new_buf, sizeof(new_buf));
 

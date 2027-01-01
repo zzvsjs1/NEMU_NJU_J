@@ -8,9 +8,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* A 4 KiB page leaves 12 offset bits. Sv32 and Sv39 store the physical
- * page number above ten flag/software bits. x86 and AM's MIPS32 tables
- * keep the physical base in bits 31..12 and use low bits for attributes. */
+// A 4 KiB page leaves 12 offset bits. Sv32 and Sv39 store the physical
+// page number above ten flag/software bits. x86 and AM's MIPS32 tables
+// keep the physical base in bits 31..12 and use low bits for attributes.
 #define PAGE_SHIFT 12u
 #define PAGE_SIZE ((uintptr_t)1u << PAGE_SHIFT)
 #define PTE_V ((uintptr_t)1u << 0)
@@ -31,9 +31,9 @@
 #define NANOS_PAGEWALK_IS_MIPS32
 #endif
 
-/* A 4 KiB table holds 1024 four-byte entries (10 index bits) or 512
- * eight-byte entries (9 bits). Two or three levels respectively cover
- * 32 or 39 virtual address bits once the page offset is included. */
+// A 4 KiB table holds 1024 four-byte entries (10 index bits) or 512
+// eight-byte entries (9 bits). Two or three levels respectively cover
+// 32 or 39 virtual address bits once the page offset is included.
 #if defined(NANOS_PAGEWALK_IS_MIPS32)
 typedef uint32_t NanosPte;
 #define PAGEWALK_LEVELS 2
@@ -104,11 +104,10 @@ static int pte_is_owned_user_entry(NanosPte pte)
     }
 
 #if defined(__ISA_X86__)
-    /* protect() borrows supervisor kernel subtrees, including MMIO inside
-     * the advertised user interval. AM sets U on private user directories
-     * and leaves, so ownership needs this bit as well as the address range.
-     * Reject a supervisor directory before touching any of its descendants.
-     */
+    // protect() borrows supervisor kernel subtrees, including MMIO inside
+    // the advertised user interval. AM sets U on private user directories
+    // and leaves, so ownership needs this bit as well as the address range.
+    // Reject a supervisor directory before touching any of its descendants.
     return (pte & X86_PTE_U) != 0;
 #else
     return 1;
@@ -116,10 +115,9 @@ static int pte_is_owned_user_entry(NanosPte pte)
 }
 
 #if defined(__ISA_X86__) || defined(NANOS_PAGEWALK_IS_MIPS32)
-/* x86 marks both directory and leaf entries present with bit 0. MIPS likewise
- * permits a read-only leaf to contain only the same V bit as a directory entry.
- * For both formats, the level therefore decides when the walk reaches a leaf.
- */
+// x86 marks both directory and leaf entries present with bit 0. MIPS likewise
+// permits a read-only leaf to contain only the same V bit as a directory entry.
+// For both formats, the level therefore decides when the walk reaches a leaf.
 #else
 static int pte_is_leaf(NanosPte pte)
 {
@@ -127,6 +125,11 @@ static int pte_is_leaf(NanosPte pte)
 }
 #endif
 
+/**
+ * @brief Resolve a virtual address without checking ownership or access rights.
+ * @pre The root is valid and the address is within the supported virtual range.
+ * @return Physical page base without the byte offset, or NULL if an entry is missing.
+ */
 void *nanos_pagewalk_lookup_page(void *root, uintptr_t vaddr)
 {
     assert(root != NULL);
@@ -152,8 +155,8 @@ void *nanos_pagewalk_lookup_page(void *root, uintptr_t vaddr)
 #else
         if (pte_is_leaf(pte))
         {
-            // AM maps user pages as 4 KiB leaves; upper-level leaves would be
-            // superpages, which the Nanos loader does not create or need.
+            // AM maps user pages as 4 KiB leaves. An upper-level leaf would
+            // describe a superpage, which the Nanos loader does not create.
             assert(level == 0);
             return (void *)pte_page_base(pte);
         }
@@ -174,9 +177,8 @@ static int pte_leaf_at_level(NanosPte pte, int level)
 #else
     if (pte_is_leaf(pte))
     {
-        /* AM creates only base pages. Refuse to reinterpret a superpage as a
-         * table: doing so would corrupt application data during destruction.
-         */
+        // Interpreting a superpage as a table would corrupt application
+        // data during destruction. AM creates only base pages.
         assert(level == 0);
         return 1;
     }
@@ -185,6 +187,7 @@ static int pte_leaf_at_level(NanosPte pte, int level)
 #endif
 }
 
+/** @brief Translate the leaf's write permission to the AM flags used by fork and buffer checks. */
 static int pte_protection(NanosPte pte)
 {
     int writable;
@@ -197,11 +200,18 @@ static int pte_protection(NanosPte pte)
     writable = (pte & PTE_W) != 0;
 #endif
 
-    /* Visitors expect AM's MMAP_READ (1) and MMAP_WRITE (2) flags.
-     * Every loader page is readable. Preserve its write permission on fork. */
+    // All Nanos user mappings are readable. Use the numeric AM values for
+    // MMAP_READ and MMAP_WRITE so the host walker can compile without AM.
     return 1 | (writable ? 2 : 0);
 }
 
+/**
+ * @brief Check whether a new user leaf can be installed without replacing a mapping.
+ * @param root Page-table root of the destination image.
+ * @param va Page base within the caller's permitted user range.
+ * @return One for a vacant path with no borrowed ancestors, otherwise zero.
+ * @note The caller must also check reservations without PTEs, such as stack guards.
+ */
 int nanos_pagewalk_can_map_user_page(void *root, uintptr_t va)
 {
     const unsigned address_bits = PAGE_SHIFT + PAGEWALK_LEVELS * VPN_BITS;
@@ -218,18 +228,16 @@ int nanos_pagewalk_can_map_user_page(void *root, uintptr_t va)
         const uintptr_t vpn = (va >> (PAGE_SHIFT + (uintptr_t)level * VPN_BITS)) & VPN_MASK;
         const NanosPte pte = table[vpn];
 
-        /* A missing entry ends the path: AM can allocate a private subtree
-         * here because every ancestor examined so far belongs to the user.
-         */
+        // AM can build a private subtree at the first missing entry because
+        // every ancestor examined so far belongs to the user.
         if (!pte_is_valid(pte))
         {
             return 1;
         }
 
-        /* Lookup alone cannot distinguish an empty leaf inside a borrowed
-         * x86 table from an empty private slot. Refuse that directory before
-         * descending, and refuse every existing leaf regardless of its owner.
-         */
+        // Lookup alone cannot distinguish an empty leaf inside a borrowed
+        // x86 table from an empty private slot. Refuse that directory before
+        // descending, and refuse every existing leaf regardless of its owner.
         if (!pte_is_owned_user_entry(pte) || pte_leaf_at_level(pte, level))
         {
             return 0;
@@ -247,9 +255,8 @@ static int valid_walk_range(uintptr_t start, uintptr_t end)
     const unsigned address_bits = PAGE_SHIFT + PAGEWALK_LEVELS * VPN_BITS;
     const uint64_t address_limit = UINT64_C(1) << address_bits;
 
-    /* uint64_t keeps the top of the 32-bit virtual interval representable on
-     * host tests as well as on the guest. Nanos uses the low Sv39 interval.
-     */
+    // The exclusive limit for a 32-bit walk is 2^32, which needs a wider
+    // type even on a 32-bit guest. Nanos uses the low Sv39 interval.
     return start <= end && ((start | end) & (PAGE_SIZE - 1u)) == 0 && (uint64_t)end <= address_limit;
 }
 
@@ -258,6 +265,8 @@ static int visit_table(NanosPte *table, int level, uint64_t table_base, uint64_t
 {
     const unsigned shift = PAGE_SHIFT + (unsigned)level * VPN_BITS;
     const uint64_t entry_span = UINT64_C(1) << shift;
+    // The caller clips a non-empty interval to this table. Use the last
+    // included byte so a boundary-aligned end never indexes the next table.
     const size_t first = (size_t)((start - table_base) >> shift);
     const size_t last = (size_t)(((end - 1u) - table_base) >> shift);
 
@@ -297,6 +306,15 @@ static int visit_table(NanosPte *table, int level, uint64_t table_base, uint64_t
     return 0;
 }
 
+/**
+ * @brief Visit owned leaves in ascending address order, skipping gaps and borrowed subtrees.
+ * @param root Page-table root to traverse.
+ * @param start First page base in the user range.
+ * @param end Exclusive page-aligned upper bound.
+ * @param visitor Callback receiving each virtual base, physical page, AM flags and opaque data.
+ * @param opaque Caller state passed unchanged to the callback.
+ * @return Zero on completion, -1 for invalid arguments or the first non-zero callback result.
+ */
 int nanos_pagewalk_visit(void *root, uintptr_t start, uintptr_t end, NanosPageVisitor visitor, void *opaque)
 {
     if (root == NULL || visitor == NULL || !valid_walk_range(start, end))
@@ -309,12 +327,15 @@ int nanos_pagewalk_visit(void *root, uintptr_t start, uintptr_t end, NanosPageVi
         return 0;
     }
 
-    /* Descend only through present entries. Walking a sparse 1 GiB user area
-     * therefore costs its page-table entries, rather than 262144 lookups.
-     */
+    // An absent upper-level entry skips its entire span in one step.
     return visit_table((NanosPte *)root, PAGEWALK_LEVELS - 1, 0, start, end, visitor, opaque);
 }
 
+/**
+ * @brief Clear a single owned leaf while retaining the page and its intermediate tables.
+ * @pre The caller has bounded va to the user interval.
+ * @return Zero if the leaf was removed, otherwise -1.
+ */
 int nanos_pagewalk_unmap(void *root, uintptr_t va)
 {
     if (root == NULL || (va & (PAGE_SIZE - 1u)) != 0)
@@ -382,8 +403,8 @@ static void release_range(NanosPte *table, int level, uintptr_t start, uintptr_t
         }
         else
         {
-            /* Visit a child table once for the entire interval. In particular
-             * a large stack needs one emptiness check per table, not per leaf. */
+            // Release the entire overlap before checking whether the child
+            // is empty. A large stack then needs just one check per table.
             assert(!pte_leaf_at_level(entry, level));
             release_range(page, level - 1, start, next, release);
             if (table_empty(page))
@@ -397,6 +418,14 @@ static void release_range(NanosPte *table, int level, uintptr_t start, uintptr_t
     }
 }
 
+/**
+ * @brief Drop a mapped range and reclaim the intermediate tables it empties.
+ * @pre Every page in the aligned half-open interval [start, end) is present and owned.
+ * @param root Address-space root, retained even if it becomes empty.
+ * @param start First page base, excluding any unmapped guard.
+ * @param end Exclusive upper bound.
+ * @param release Callback dropping a reference to each removed page or table.
+ */
 void nanos_pagewalk_release_range(void *root, uintptr_t start, uintptr_t end, void (*release)(void *))
 {
     assert(root != NULL && release != NULL && valid_walk_range(start, end));
@@ -433,6 +462,14 @@ static void release_table(NanosPte *table, int level, void (*release)(void *))
     release(table);
 }
 
+/**
+ * @brief Free an inactive root and its owned user subtrees, including sparse ranges.
+ * @pre The interval [start, end) covers the user portion in whole root entries.
+ * @param root Inactive root that the caller must no longer use.
+ * @param start First user address.
+ * @param end Exclusive upper bound of the user range.
+ * @param release Callback dropping each owned leaf and table, with the root released last.
+ */
 void nanos_pagewalk_destroy(void *root, uintptr_t start, uintptr_t end, void (*release)(void *))
 {
     const unsigned root_shift = PAGE_SHIFT + (PAGEWALK_LEVELS - 1u) * VPN_BITS;
@@ -460,8 +497,7 @@ void nanos_pagewalk_destroy(void *root, uintptr_t start, uintptr_t end, void (*r
         release_table((NanosPte *)pte_page_base(pte), PAGEWALK_LEVELS - 2, release);
     }
 
-    /* Entries outside [first, limit), and x86 supervisor entries within it,
-     * are borrowed. The process owns its root page, but not those subtrees.
-     */
+    // Entries outside [first, limit), and x86 supervisor entries within it,
+    // are borrowed. The process owns its root page, but not those subtrees.
     release(root);
 }

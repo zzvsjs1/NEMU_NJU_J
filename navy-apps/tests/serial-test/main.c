@@ -6,10 +6,16 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
+/**
+ * @brief Check serial access modes and echo binary guest input until EOF.
+ *
+ * On Nanos, stdin and both serial opens share one receiver. Polling one
+ * descriptor must leave the first byte available through another.
+ */
 static void test_input(void)
 {
 #ifdef __ISA_NATIVE__
-    /* Navy's Linux adapter still exposes a write-only console. */
+    // Navy's Linux adapter still exposes a write-only console.
     assert(open("/dev/serial", O_RDONLY) == -1 && errno == EACCES);
     assert(open("/dev/serial", O_RDWR) == -1 && errno == EACCES);
 #else
@@ -18,7 +24,7 @@ static void test_input(void)
     assert(input >= 0 && console >= 0);
     assert(write(input, "x", 1) == -1 && errno == EBADF);
 
-    /* An unaligned span large enough to cross multiple DMA pages. */
+    // Start one byte into a page so a full buffer spans three DMA pages.
     static char storage[8194] __attribute__((aligned(4096)));
     char *data = storage + 1;
     assert(read(console, data, 0) == 0);
@@ -26,8 +32,8 @@ static void test_input(void)
     if (n < 0)
     {
         assert(errno == EAGAIN);
-        /* The interactive test waits for this unterminated prompt, then
-         * sends one byte to stdin before exercising blocking device reads. */
+        // The interactive test waits for this unterminated prompt, then
+        // sends one byte to stdin before exercising blocking device reads.
         assert(write(console, "uart> ", 6) == 6);
         struct pollfd port = {.fd = input, .events = POLLIN};
         assert(poll(&port, 1, -1) == 1 && (port.revents & (POLLIN | POLLHUP)));
@@ -44,6 +50,7 @@ static void test_input(void)
 #endif
 }
 
+/** @brief Exercise serial descriptor flags, duplication and output after redirecting stderr. */
 int main(void)
 {
     int fd = open("/dev/serial", O_WRONLY | O_CLOEXEC);
@@ -71,14 +78,14 @@ int main(void)
     assert(copy >= 0 && close(fd) == 0);
     assert(write(fd, "x", 1) == -1 && errno == EBADF);
 
-    /* The serial console must remain independent of application stderr. */
+    // Redirect stderr to a pipe. Its reader should see EOF with no serial data.
     int saved_error = dup(STDERR_FILENO);
     int capture[2];
     assert(saved_error >= 0 && pipe(capture) == 0);
     assert(dup2(capture[1], STDERR_FILENO) == STDERR_FILENO);
     assert(close(capture[1]) == 0);
 
-    /* Joining these writes checks that both opens reach the same console. */
+    // Joining these writes checks that both opens reach the same console.
     const char prefix[] = "SERIAL_TEST: ";
     const char suffix[] = "output\n";
     ssize_t written = write(copy, prefix, sizeof(prefix) - 1);

@@ -4,8 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Use the real device callbacks and AM register layouts with a deterministic
- * clock, display and input source. No host SDL device is needed. */
+// Use the real device callbacks and AM register layouts with a deterministic
+// clock, display and input source. No host SDL device is needed.
 #define __PLATFORM_NEMU
 #define __ARCH_RISCV32_NEMU
 #define ARCH_H "stdint.h"
@@ -77,7 +77,7 @@ void putch(char ch)
     putchar(ch);
 }
 
-/* Exercise the NEMU submit path too, including its MMIO space check. */
+// Exercise the NEMU submit path too, including its MMIO space check.
 static uint32_t inl(uintptr_t address);
 static void outl(uintptr_t address, uint32_t value);
 
@@ -152,6 +152,7 @@ void ioe_read(int reg, void *data)
     }
 }
 
+/** @brief Model a finite console buffer and count submissions independently of accepted bytes. */
 size_t putbuf(const void *data, size_t size)
 {
     const size_t available = sizeof(serial_output) - serial_output_size;
@@ -192,6 +193,7 @@ void ioe_write(int reg, void *data)
     assert(0);
 }
 
+/** @brief Complete the emulated framebuffer capture before handing the devices to another group. */
 static void change_focus(int group)
 {
     device_capture_foreground_before_switch();
@@ -216,6 +218,7 @@ bool switch_fg_pcb(int index)
     return true;
 }
 
+/** @brief Verify binary reads, temporary exhaustion and delivery of queued bytes before EOF or error. */
 static void test_serial_input(void)
 {
     uint8_t data[4] = {0};
@@ -229,7 +232,7 @@ static void test_serial_input(void)
     assert(serial_read(data, 0, sizeof(data)) == 2 && data[0] == 0 && data[1] == '\n');
     assert(device_serial_events() == 0);
 
-    /* Read buffered bytes before reporting a terminal condition. */
+    // A readiness snapshot can report a readable byte and a hangup together.
     serial_end = 4;
     serial_eof = true;
     assert(device_serial_events() == (POLLIN | POLLHUP));
@@ -245,6 +248,7 @@ static void test_serial_input(void)
     assert(serial_read(NULL, 0, 0) == 0);
 }
 
+/** @brief Distinguish a successful short submission from a write that makes no progress. */
 static void test_serial_output(void)
 {
     const uint8_t bytes[] = {'x', 0, 0xff, '\n'};
@@ -270,8 +274,8 @@ static void test_input(void)
     assert(keyboard_read(data, 0, sizeof(data)) == 5 && !memcmp(data, "kd A\n", 5));
     assert(mouse_read(data, 0, sizeof(data)) == 14 && !memcmp(data, "md LEFT 3 2 1\n", 14));
 
-    /* A timer tick must switch even if neither process is reading input.
-     * Release the old target's held state before routing any fresh input. */
+    // A timer tick must switch even if neither process is reading input.
+    // Release the old target's held state before routing any fresh input.
     keys[key_count++] = (AM_INPUT_KEYBRD_T){.keycode = AM_KEY_F5, .keydown = true};
     keys[key_count++] = (AM_INPUT_KEYBRD_T){.keycode = AM_KEY_F5};
     keys[key_count++] = (AM_INPUT_KEYBRD_T){.keycode = AM_KEY_A};
@@ -288,7 +292,7 @@ static void test_input(void)
     assert(keyboard_read(data, 0, 4) == 4 && !memcmp(data, "kd B", 4));
     assert(!device_input_pending(4, false));
 
-    /* A repeat flood must be bounded per tick and leave space for key-up. */
+    // A repeat flood must be bounded per tick and leave space for key-up.
     for (int i = 0; i < 400; ++i)
         keys[key_count++] = (AM_INPUT_KEYBRD_T){.keycode = AM_KEY_B, .keydown = true};
 
@@ -320,8 +324,8 @@ static void test_framebuffer(void)
     owner = 1;
     assert((intptr_t)framebuffer_write(NULL, 0, 4) == -FS_EFAULT);
     assert(framebuffer_write(pixels, 12, 12) == 12);
-    /* A legacy device leaves unknown commands untouched. Nanos must then
-     * fall back to updating the same backing bytes itself. */
+    // A legacy device leaves unknown commands untouched. Nanos must then
+    // fall back to updating the same backing bytes itself.
     assert(control[NEMU_VGACTL_BLIT_CMD] == NEMU_VGACTL_BLIT_CMD_BACKING);
     assert(control[NEMU_VGACTL_BLIT_POS] == (uintptr_t)pages[1] + 12);
     assert(control[NEMU_VGACTL_BLIT_SIZE] == 12);
@@ -340,14 +344,14 @@ static void test_framebuffer(void)
     assert((intptr_t)framebuffer_write(pixels, 0, sizeof(pixels)) == -FS_EACCES);
     assert(screen[0][1] == 1 && draws == 3);
     device_release_group(1);
-    /* Exit invalidates the old screen in constant time. Its backing pages
-     * remain private until a future restore establishes a clean display. */
+    // Exit invalidates the old screen in constant time. Its backing pages
+    // remain private until a future restore establishes a clean display.
     assert(!memcmp(pages[1] + 12, pixels, 12));
     change_focus(1);
     assert(!memcmp(screen, (uint8_t[sizeof(screen)]){0}, sizeof(screen)));
 
-    /* Reusing a retired display for a partial background write must also
-     * discard every untouched pixel belonging to the old application. */
+    // Reusing a retired display for a partial background write must also
+    // discard every untouched pixel belonging to the old application.
     device_release_group(0);
     owner = 0;
     assert(framebuffer_write(pixels, 4, 4) == 4);
@@ -358,8 +362,8 @@ static void test_framebuffer(void)
 
 static void test_ioctl(void)
 {
-    /* A valid host address that the mock kernel denies catches accidental
-     * dereferences without relying on a host segmentation fault. */
+    // A valid host address that the mock kernel denies catches accidental
+    // dereferences without relying on a host segmentation fault.
     union
     {
         AudioConfig config;
@@ -415,8 +419,8 @@ static void test_audio(void)
     assert(audio_write(samples, 0, sizeof(samples)) == CAPACITY && queued == CAPACITY);
     assert((intptr_t)audio_write(samples, 0, 1) == -FS_EAGAIN && !device_audio_writable(1));
 
-    /* Eight thousand mono S16 frames/s drain sixteen bytes per millisecond.
-     * Frequent observations must preserve fractional consumption. */
+    // Eight thousand mono S16 frames/s drain sixteen bytes per millisecond.
+    // Frequent observations must preserve fractional consumption.
     for (int i = 0; i < 100; ++i)
     {
         now_us += 10;

@@ -37,6 +37,7 @@
         ioe_write(reg, &__io_param); \
     })
 
+// C++ has a built-in static_assert that also accepts a diagnostic string.
 #ifndef __cplusplus
 #define static_assert(const_cond) static char CONCAT(_static_assert_, __LINE__)[(const_cond) ? 1 : -1] __attribute__((unused))
 #endif

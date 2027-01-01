@@ -31,14 +31,15 @@ using namespace std::chrono_literals;
 
 static std::atomic<unsigned> initialisations;
 static std::atomic<unsigned> destructors;
+// Keep the lock-free counter at word width on RV32, RV32E and RV64.
 static std::atomic<std::uint32_t> total;
 static std::mutex mutex;
 static std::condition_variable condition;
 static unsigned waiting;
 static bool start;
 
-/* All three fields share an LR/SC word. Updating one byte or the halfword
- * must preserve the neighbours even when the other thread is preempted. */
+// All three fields share an LR/SC word. Updating one byte or the halfword
+// must preserve the neighbours even when the other thread is preempted.
 struct alignas(4) PackedCounters
 {
     std::atomic<unsigned char> bytes[2];
@@ -72,6 +73,11 @@ static int shared_value()
     return value;
 }
 
+/**
+ * @brief Suspend inside an exception handler, then exercise atomic updates with a sibling.
+ * @param id One-based worker number, also used to select the private byte counter.
+ * @param[out] result Receives the value rethrown after the condition variable wakes this worker.
+ */
 static void worker(unsigned id, std::unique_ptr<unsigned> &result)
 {
     CHECK(local.value == 23);
@@ -85,8 +91,8 @@ static void worker(unsigned id, std::unique_ptr<unsigned> &result)
     {
         CHECK(value == id);
 
-        /* Both threads must retain their own caught exception whilst blocked
-         * in libstdc++. A process-wide exception stack breaks the rethrow. */
+        // Both threads must retain their own caught exception whilst blocked
+        // in libstdc++. A process-wide exception stack breaks the rethrow.
         std::unique_lock lock(mutex);
         ++waiting;
         condition.notify_all();
@@ -110,6 +116,7 @@ static void worker(unsigned id, std::unique_ptr<unsigned> &result)
         total.fetch_add(1, std::memory_order_relaxed);
     }
 
+    // Each byte wraps once to 1. The shared halfword must preserve all 514 increments.
     for (unsigned i = 0; i < 257; ++i)
     {
         packed.bytes[id - 1].fetch_add(1, std::memory_order_relaxed);
@@ -117,6 +124,7 @@ static void worker(unsigned id, std::unique_ptr<unsigned> &result)
     }
 }
 
+/** @brief Check thread-local exception state, one-time initialisation and atomic totals after both joins. */
 static void test_workers()
 {
     static_assert(decltype(total)::is_always_lock_free);
@@ -210,8 +218,8 @@ static void test_once_contention()
     {
         if (++attempts == 1)
         {
-            /* Let the other threads contend for this flag before unwinding.
-             * One contender must retry while the others wait for publication. */
+            // Let the other threads contend for this flag before unwinding.
+            // One contender must retry while the others wait for publication.
             std::unique_lock lock(mutex);
             condition.wait(lock, [&] { return arrived == workers.size(); });
             throw 7;
@@ -277,8 +285,8 @@ static void test_exit_notification()
             std::notify_all_at_thread_exit(condition, std::move(held));
         });
 
-    /* The waiter must not observe the intermediate value before the TLS
-     * destructor runs, even if the implementation uses a thread key. */
+    // The waiter must not observe the intermediate value before the TLS
+    // destructor runs, even if the implementation uses a thread key.
     condition.wait(lock, [&] { return state.load() != 0; });
     CHECK(state.load() == 2);
     lock.unlock();
@@ -292,8 +300,8 @@ static void test_synchronisation()
     CHECK(lock.owns_lock());
     lock.unlock();
 
-    /* libstdc++ can leave a statically initialised native mutex with a
-     * trivial destructor. An idle mutex must release any external storage. */
+    // libstdc++ can leave a statically initialised native mutex with a
+    // trivial destructor. An idle mutex must release any external storage.
     for (unsigned i = 0; i < 1200; ++i)
     {
         std::mutex temporary;
@@ -368,8 +376,8 @@ static void test_implicit_flush()
     CHECK(reader && writer);
     CHECK(std::setvbuf(reader, nullptr, _IONBF, 0) == 0 && std::setvbuf(writer, nullptr, _IOLBF, 128) == 0);
 
-    /* The C++ sysroot walks a different stream table on input refill.
-     * Only an available line-buffered writer should be flushed. */
+    // The C++ sysroot walks a different stream table on input refill.
+    // Only an available line-buffered writer should be flushed.
     CHECK(std::fputc('X', writer) == 'X' && std::fgetc(reader) == 'X');
     CHECK(std::fputs("Y\n", writer) >= 0);
     flockfile(writer);
@@ -377,8 +385,8 @@ static void test_implicit_flush()
     worker.join();
     funlockfile(writer);
 
-    /* Newlib holds the stream table throughout fclose. Its close callback
-     * lets us exercise a fresh reader while the table is unavailable. */
+    // Newlib holds the stream table throughout fclose. Its close callback
+    // lets us exercise a fresh reader while the table is unavailable.
     auto read_eof = [](void *, char *, int) { return 0; };
     auto close_reader = [](void *cookie)
     {
@@ -400,8 +408,8 @@ static void test_exit_paths()
     check_order();
     exit_order = 0;
 
-    /* Direct std::exit bypasses return from main. Isolate that path in a
-     * child and check its status without ending the remaining tests. */
+    // Direct std::exit bypasses return from main. Isolate that path in a
+    // child and check its status without ending the remaining tests.
     pid_t child = fork();
     CHECK(child >= 0);
     if (child == 0)
@@ -409,8 +417,8 @@ static void test_exit_paths()
         prepare_exit();
         CHECK(std::atexit(check_order) == 0);
 
-        /* Newlib 4.6 uses a separate global stdio exit hook.
-         * Its stream walk must also skip an indefinitely blocked reader. */
+        // Newlib 4.6 uses a separate global stdio exit hook.
+        // Its stream walk must also skip an indefinitely blocked reader.
         int input[2];
         CHECK(pipe(input) == 0);
         FILE *stream = fdopen(input[0], "r");
@@ -428,8 +436,8 @@ static void test_exit_paths()
             std::this_thread::yield();
         }
 
-        /* An explicit all-output flush must also leave the busy reader
-         * alone, while reporting a failed write through this thread's errno. */
+        // An explicit all-output flush must also leave the busy reader
+        // alone, while reporting a failed write through this thread's errno.
         int output[2];
         CHECK(pipe(output) == 0);
         FILE *writer = fdopen(output[1], "w");
@@ -460,8 +468,8 @@ int main()
     test_workers();
     test_synchronisation();
 
-    /* Thread-local objects must be destroyed before process callbacks,
-     * including a callback registered after the objects were constructed. */
+    // Thread-local objects must be destroyed before process callbacks,
+    // including a callback registered after the objects were constructed.
     prepare_exit();
     CHECK(std::atexit(check_exit) == 0);
 }

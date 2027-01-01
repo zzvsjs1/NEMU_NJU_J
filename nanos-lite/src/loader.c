@@ -6,9 +6,9 @@
 #include "loader_checks.h"
 #include "pagewalk.h"
 
-/* A fresh Sv39 mapping can consume a root, two lower-level tables and
- * one data page. Keep this conservative margin before protect() and each
- * new ELF page, and leave it available after allocating the stack pages. */
+// A fresh Sv39 mapping can consume a root, two lower-level tables and
+// one data page. Keep this conservative margin before protect() and each
+// new ELF page, and leave it available after allocating the stack pages.
 enum { LOADER_PAGE_RESERVE = 4 };
 
 #ifdef __LP64__
@@ -27,7 +27,7 @@ enum { LOADER_PAGE_RESERVE = 4 };
 #define EXPECT_TYPE EM_MIPS
 #elif defined(__ISA_RISCV32__) || defined(__ISA_RISCV32E__) || defined(__ISA_RISCV64__)
 #define EXPECT_TYPE EM_RISCV
-/* Navy's pinned elf.h predates the RISC-V psABI flags. */
+// Navy's pinned elf.h predates the RISC-V psABI flags.
 #ifndef EF_RISCV_RVE
 #define EF_RISCV_RVE 0x0008
 #endif
@@ -47,10 +47,10 @@ static uintptr_t align_up(uintptr_t x, uintptr_t a)
     return (x + a - 1) & ~(a - 1);
 }
 
-/*
- * Keep the stack reservation in one place.  The ELF loader and the stack
- * mapper must agree on this boundary or a PT_LOAD page could be mistaken for
- * an already allocated stack or kernel mapping.
+/**
+ * @brief Find the first mapped byte of the initial user stack.
+ * @return The shared boundary used by the stack mapper and ELF loader.
+ *         The guard occupies the page immediately below it.
  */
 static uintptr_t user_stack_base(const AddrSpace *as)
 {
@@ -77,7 +77,7 @@ static int stack_vector_count(char *const vector[])
 
     while (vector[count] != NULL)
     {
-        /* The final array slot is reserved for the vector terminator. */
+        // The final array slot is reserved for the vector terminator.
         assert(count < USTACK_VECTOR_SLOTS - 1);
         count++;
     }
@@ -108,9 +108,9 @@ static size_t checked_add_size(size_t left, size_t right)
     return left + right;
 }
 
-/*
- * The preflight check catches oversized argument vectors, while this helper
- * makes each later subtraction safe if the stack layout changes in future.
+/**
+ * @brief Move the virtual and physical stack cursors down by the same byte count.
+ * @pre Both cursors have enough space above their respective lower bounds.
  */
 static void reserve_stack_bytes(uintptr_t *sp_va, uintptr_t va_base, uintptr_t *sp_pa, uintptr_t pa_base, size_t bytes)
 {
@@ -132,11 +132,16 @@ static int elf_load_prot(uint32_t flags)
 
 static bool read_at(int fd, size_t offset, void *destination, size_t size)
 {
-    /* A failed seek can be any negative errno cast to size_t. Requiring the
-     * exact position also catches backends which clamp a seek at EOF. */
+    // A failed seek can be any negative errno cast to size_t. Requiring the
+    // exact position also catches backends which clamp a seek at EOF.
     return offset <= INTPTR_MAX && size <= INTPTR_MAX - offset && fs_lseek(fd, offset, SEEK_SET) == offset && fs_read(fd, destination, size) == size;
 }
 
+/**
+ * @brief Save a single PT_TLS template for the initial thread and future threads.
+ * @return Zero on success, -ENOEXEC for an invalid or unreadable template,
+ *         or -ENOMEM if the initialiser cannot be allocated.
+ */
 static int load_tls(PCB *pcb, int fd, const Elf_Phdr *phdr)
 {
     const size_t alignment = phdr->p_align ? phdr->p_align : 1;
@@ -152,8 +157,8 @@ static int load_tls(PCB *pcb, int fd, const Elf_Phdr *phdr)
 
     if (phdr->p_filesz != 0)
     {
-        /* The initial thread can modify its TLS immediately. Keep one
-         * immutable copy independent of every live thread and of the fd. */
+        // The initial thread can modify its TLS immediately. Keep one
+        // immutable copy independent of every live thread and of the fd.
         pcb->tls.initial = new_page(ROUNDUP(phdr->p_filesz, PGSIZE) / PGSIZE);
         if (pcb->tls.initial == NULL)
         {
@@ -178,6 +183,15 @@ static int record_user_page(uintptr_t address, void *page, int protection, void 
     return 0;
 }
 
+/**
+ * @brief Load one PT_LOAD segment into a partially constructed process image.
+ * @param pcb Destination image whose break tracks the highest segment end.
+ * @param fd Open executable file.
+ * @param phdr Segment header with a non-overflowing file range and p_filesz no larger than p_memsz.
+ * @param entry ELF entry address.
+ * @param[in,out] entry_mapped Set to true if this executable segment covers the entry instruction.
+ * @return Zero on success, -ENOEXEC for a bad image or -ENOMEM for insufficient pages.
+ */
 static int load_mapped(PCB *pcb, int fd, const Elf_Phdr *phdr, uintptr_t entry, bool *entry_mapped)
 {
     const uintptr_t user_va_base = (uintptr_t)pcb->as.area.start;
@@ -186,17 +200,15 @@ static int load_mapped(PCB *pcb, int fd, const Elf_Phdr *phdr, uintptr_t entry, 
     uintptr_t mem_va_end;
     const int prot = elf_load_prot(phdr->p_flags);
 
-    /* A zero-sized load segment has no image bytes or address-space effect. */
+    // A zero-sized load segment has no image bytes or address-space effect.
     if (phdr->p_memsz == 0)
     {
         return 0;
     }
 
-    /*
-     * protect() copies kernel mappings into pcb->as.  Validate this range
-     * before page-table lookup so an ELF header can never make the loader
-     * reuse and overwrite one of those inherited kernel pages.
-     */
+    // protect() copies kernel mappings into pcb->as. Validate this range
+    // before page-table lookup so an ELF header can never make the loader
+    // reuse and overwrite one of those inherited kernel pages.
     const size_t reserved = NANOS_STACK_RESERVED;
     if (!nanos_loader_load_range_fits(user_va_base, (uintptr_t)pcb->as.area.end, reserved, seg_va, phdr->p_memsz, &mem_va_end) ||
         !nanos_loader_checked_add_uintptr(seg_va, phdr->p_filesz, &file_va_end))
@@ -223,8 +235,8 @@ static int load_mapped(PCB *pcb, int fd, const Elf_Phdr *phdr, uintptr_t entry, 
 
     for (uintptr_t page_va = page_va_begin; page_va < page_va_end; page_va += PGSIZE)
     {
-        /* An address inside the user interval may still be reserved.
-         * Only reuse pages already owned by this user image. */
+        // An address inside the user interval may still be reserved.
+        // Only reuse pages already owned by this user image.
         void *page_pa = NULL;
         if (nanos_pagewalk_can_map_user_page(pcb->as.ptr, page_va))
         {
@@ -245,8 +257,8 @@ static int load_mapped(PCB *pcb, int fd, const Elf_Phdr *phdr, uintptr_t entry, 
                 return -ENOEXEC;
             }
 
-            /* Adjacent segments may share a page. Upgrade the same page to
-             * preserve the bytes copied for the preceding segment. */
+            // Adjacent segments may share a page. Upgrade the same page to
+            // preserve the bytes copied for the preceding segment.
             if (prot & MMAP_WRITE)
             {
                 assert(nanos_pagewalk_unmap(pcb->as.ptr, page_va) == 0);
@@ -254,7 +266,8 @@ static int load_mapped(PCB *pcb, int fd, const Elf_Phdr *phdr, uintptr_t entry, 
             }
         }
 
-        // Load file bytes that overlap with this page.
+        // Copy only the intersection with the file-backed range to preserve
+        // adjacent segments and leave the zero-filled tail intact.
         uintptr_t page_begin = page_va;
         uintptr_t page_end = page_va + PGSIZE;
 
@@ -277,6 +290,13 @@ static int load_mapped(PCB *pcb, int fd, const Elf_Phdr *phdr, uintptr_t entry, 
     return 0;
 }
 
+/**
+ * @brief Check the ELF ABI and load the segments required to start the executable.
+ * @param pcb Fresh image. The caller owns its partially loaded state on failure.
+ * @param fd Open executable, retained by the caller.
+ * @param[out] entry Start address, published only after an executable segment covers it.
+ * @return Zero on success or a negative loader error.
+ */
 static int load_image(PCB *pcb, int fd, uintptr_t *entry)
 {
     Elf_Ehdr header;
@@ -289,8 +309,8 @@ static int load_image(PCB *pcb, int fd, uintptr_t *entry)
     }
 
 #if EXPECT_TYPE == EM_RISCV
-    /* RV32 and RV32E share the machine ID and ELF class. Their syscall
-     * numbers arrive in different registers, even for a binary without TLS. */
+    // RV32 and RV32E share the machine ID and ELF class. Their syscall
+    // numbers arrive in different registers, even for a binary without TLS.
     bool reduced_registers = (header.e_flags & EF_RISCV_RVE) != 0;
     if (reduced_registers != (NR_REGS == 16))
     {
@@ -356,6 +376,12 @@ static int loader(PCB *pcb, const char *filename, uintptr_t *entry)
     return result;
 }
 
+/**
+ * @brief Build the crt0 argument block and strings in a contiguous physical stack.
+ * @pre Both half-open ranges describe the same stack, and the argument and
+ *      environment vectors fit the staging arrays and the reserved stack.
+ * @return User virtual address of argc, followed by the NULL-terminated argv and envp vectors.
+ */
 static uintptr_t build_user_stack(uintptr_t ustack_va_base, uintptr_t ustack_va_end, uintptr_t ustack_pa_base, uintptr_t ustack_pa_end,
                                   char *const argv[], char *const envp[])
 {
@@ -370,22 +396,17 @@ static uintptr_t build_user_stack(uintptr_t ustack_va_base, uintptr_t ustack_va_
     uintptr_t expected_sp_va;
     uintptr_t expected_sp_pa;
 
-    /*
-     * Account for both NULL terminators and argc in pointer_words.  This must
-     * happen before copying strings because the adjacent physical page
-     * may belong to another allocation even with a virtual guard page.
-     */
+    // The three extra words hold argc and both vector terminators. Check
+    // the full layout before copying strings because physical writes can
+    // cross into another allocation despite the virtual guard page.
     assert(nanos_loader_stack_layout_fits(ustack_va_base, ustack_va_end, string_bytes, pointer_words, &expected_sp_va));
     assert(nanos_loader_stack_layout_fits(ustack_pa_base, ustack_pa_end, string_bytes, pointer_words, &expected_sp_pa));
 
     uintptr_t sp_va = ustack_va_end;
     uintptr_t sp_pa = ustack_pa_end;
 
-    // Copy strings into the stack memory.
-    // Writes go to physical addresses because the kernel is building another
-    // address space. The saved argv/envp pointers must be user virtual
-    // addresses, because crt0 will dereference them after trap return in that
-    // process address space.
+    // Write through physical addresses while the new root is inactive.
+    // Save user virtual addresses for crt0 to dereference after trap return.
     for (int i = 0; i < argc; i++)
     {
         size_t len = strlen(argv[i]);
@@ -439,7 +460,6 @@ static uintptr_t build_user_stack(uintptr_t ustack_va_base, uintptr_t ustack_va_
 
     assert(sp_va == expected_sp_va && sp_pa == expected_sp_pa);
 
-    // Return the user virtual address of argc, this is the initial user SP as well.
     return sp_va;
 }
 
@@ -458,10 +478,12 @@ int context_uload(PCB *pcb, const char *filename, char *const argv[], char *cons
         return result;
     }
 
-    /* Leave a guard page between the initial stack and private mappings. */
+    // Leave a guard page between the initial stack and private mappings.
     uintptr_t ustack_va_end = (uintptr_t)pcb->as.area.end;
     uintptr_t ustack_va_base = user_stack_base(&pcb->as);
 
+    // Keep space for page tables. Fragmentation can still prevent the
+    // contiguous allocation required by the physical stack cursor.
     void *ustack_pa_base = free_page_count() >= NANOS_STACK_PAGES + LOADER_PAGE_RESERVE ? new_page(NANOS_STACK_PAGES) : NULL;
     if (ustack_pa_base == NULL)
     {
@@ -476,6 +498,8 @@ int context_uload(PCB *pcb, const char *filename, char *const argv[], char *cons
             MMAP_READ | MMAP_WRITE);
     }
 
+    // Passing the mapped stack explicitly lets the leader allocate just TLS.
+    // The stack remains part of the image even if the leader exits first.
     Thread *thread = pcb->leader;
     result = mm_thread_allocate(pcb, &thread->memory, ustack_va_base, NANOS_STACK_PAGES * PGSIZE, 0);
     if (result < 0)
@@ -486,8 +510,8 @@ int context_uload(PCB *pcb, const char *filename, char *const argv[], char *cons
     uintptr_t ustack_pa_end = (uintptr_t)ustack_pa_base + (uintptr_t)NANOS_STACK_PAGES * PGSIZE;
     uintptr_t args_va = build_user_stack(ustack_va_base, ustack_va_end, (uintptr_t)ustack_pa_base, ustack_pa_end, argv, envp);
 
-    /* AM needs a kernel-owned trap frame even before this image is active.
-     * crt0 receives the argument block, unlike a pthread entry function. */
+    // AM needs a kernel-owned trap frame even before this image is active.
+    // crt0 receives the argument block, unlike a pthread entry function.
     thread->cp = ucontext(&pcb->as, thread->kernel_stack, (void *)entry);
     thread->cp->GPRSP = args_va;
     thread->cp->GPRx = args_va;

@@ -31,10 +31,11 @@ void WindowManager::handle_event(const char *evt)
 // ---------- EVENT HANDLERS ----------
 
 #if defined(__NAVY__) && !defined(__ISA_NATIVE__)
+/** @brief Drain available child statuses without blocking the event loop. */
 static void reap_clients(WindowManager &manager)
 {
-    /* Reap adopted children too. Only a window's original child supplies
-     * the exit status checked by the smoke test. */
+    // Reap adopted children too. Only the original child PID identifies
+    // the window whose leader status must be recorded.
     for (;;)
     {
         int status;
@@ -113,7 +114,7 @@ void WindowManager::evt_timer(const char *evt)
 
         if (!focus)
         {
-            /* A small departing window may not cover either overlay. */
+            // A small departing window may not cover either overlay.
             if (!display_appfinder)
             {
                 appfinder->draw();
@@ -139,9 +140,9 @@ void WindowManager::evt_timer(const char *evt)
 
 static bool send_input(Window *win, const char *buf, size_t length)
 {
-    /* Both Nanos and native pipes accept these short records atomically.
-     * Keep the desktop live when a pipe fills. The caller retains pending
-     * releases and the next timer tick reaps any departed reader. */
+    // Both Nanos and native pipes accept these short records atomically.
+    // Keep the desktop live when a pipe fills. The caller retains pending
+    // releases and the next timer tick reaps any departed reader.
     ssize_t n;
 
     do
@@ -191,8 +192,8 @@ void Window::flush_releases()
 
 void Window::release_key(const KeyName &name)
 {
-    /* No new presses are sent while releases are outstanding, so one
-     * reserved record per accepted key suffices even for a stalled pipe. */
+    // No new presses are sent while releases are outstanding, so one
+    // reserved record per accepted key suffices even for a stalled pipe.
     assert(pending_count < key_capacity);
     strcpy(pending_keys[(pending_head + pending_count) % key_capacity], name);
     ++pending_count;
@@ -240,7 +241,7 @@ void WindowManager::launch_selected_app()
     if (command == nullptr)
         return;
 
-    /* Mouse and keyboard activation share the same spawn and visibility rules. */
+    // Mouse and keyboard activation share the same spawn and visibility rules.
     display_appfinder = spawn(command, (const char **)appfinder->getargv()) == nullptr;
     appfinder->draw();
 }
@@ -249,8 +250,8 @@ void WindowManager::leave_client()
 {
     if ((mouse_inside || client_buttons) && focus && focus->write_fd >= 0)
     {
-        /* The existing event stream has no leave record. Clear hover and
-         * cancel a drag without synthesising a release that commits it. */
+        // The existing event stream has no leave record. Clear hover and
+        // cancel a drag without synthesising a release that commits it.
         focus->leave_pending = true;
         focus->flush_releases();
     }
@@ -265,8 +266,8 @@ void WindowManager::update_cursor()
 
     if ((mouse_inside || mouse_captured) && focus && focus->cursor_events && focus->fb && !display_appfinder && !display_switcher)
     {
-        /* The client can update this aligned word independently of the pixels.
-         * Read it once before validating it against the device ABI. */
+        // The client can update this aligned word independently of the pixels.
+        // Read it once before validating it against the device ABI.
         const volatile uint32_t *shared = focus->fb;
         uint32_t requested = shared[focus->fw * focus->fh];
 
@@ -284,7 +285,7 @@ void WindowManager::update_cursor()
 
 void WindowManager::evt_mouse(const char *evt)
 {
-    /* The dispatcher consumes the common 'm' prefix of md, mu, mm and mw. */
+    // The dispatcher consumes the common 'm' prefix of md, mu, mm and mw.
     const char type = *evt;
     char button[16];
     int x, y, buttons, dx, dy;
@@ -337,8 +338,8 @@ void WindowManager::evt_mouse(const char *evt)
             return;
     }
 
-    /* Only expose buttons pressed in this client. A drag started in
-     * another window must not resume when its physical button is held. */
+    // Only expose buttons pressed in this client. A drag started in
+    // another window must not resume when its physical button is held.
     int mask = 0;
     if (type == 'd' || type == 'u')
     {
@@ -359,8 +360,8 @@ void WindowManager::evt_mouse(const char *evt)
     if (type == 'd')
         buttons |= mask;
 
-    /* Only the manager translates managed canvas coordinates. A left drag
-     * started here continues across the title bar and other windows. */
+    // Only the manager translates managed canvas coordinates. A left drag
+    // started here continues across the title bar and other windows.
     x -= focus->x + focus->dx;
     y -= focus->y + focus->dy;
 
@@ -477,8 +478,8 @@ void WindowManager::evt_keydown(const char *evt)
         }
         else if (focus && index < Window::key_capacity)
         {
-            /* Auto-repeat is delivered to the original client without
-             * reserving a second slot for the same physical key. */
+            // Auto-repeat is delivered to the original client without
+            // reserving a second slot for the same physical key.
             if (focus->press_key(key) && index == key_count)
             {
                 strcpy(held_keys[index].name, key);

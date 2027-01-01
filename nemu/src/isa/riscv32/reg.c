@@ -25,22 +25,21 @@ static const csr_disp_t csr_list[] = {
     {RISCV_CSR_MCAUSE, "mcause"}, {RISCV_CSR_MTVAL, "mtval"},
 };
 
-/* Keep the CSR table length derived from the table itself to avoid drift. */
+/** @brief Keep the CSR table length derived from the table itself to avoid drift. */
 static size_t csr_list_len(void)
 {
     return sizeof(csr_list) / sizeof(csr_list[0]);
 }
 
-/* Small equality wrapper keeps NULL handling explicit at the call sites. */
+/** @brief Small equality wrapper keeps NULL handling explicit at the call sites. */
 static bool str_eq(const char *a, const char *b)
 {
     return strcmp(a, b) == 0;
 }
 
-/*
- * Convert a monitor/debugger register name to a GPR index.  ABI names are
- * accepted first because they are what isa_reg_display() prints; xN names are
- * accepted afterwards for users who think in architectural register numbers.
+/**
+ * @brief Resolve an ABI register name or an architectural xN name to a GPR index.
+ * @return An index in the configured register file or -1 for an unknown name.
  */
 static int reg_name_to_index(const char *name)
 {
@@ -62,11 +61,8 @@ static int reg_name_to_index(const char *name)
         }
     }
 
-    /*
-     * Accept architectural xN aliases as a small RISC-V quality-of-life path.
-     * ABI aliases above remain the primary display names, matching the RV32
-     * monitor output.
-     */
+    // Bound each architectural xN alias by the configured register count.
+    // The same parser serves the full and reduced register files.
     if (name[0] == 'x' && name[1] >= '0' && name[1] <= '9')
     {
         int idx = 0;
@@ -95,8 +91,8 @@ static int reg_name_to_index(const char *name)
     return -1;
 }
 
-/*
- * Convert a supported CSR display name to its numeric address.  Only CSRs that
+/**
+ * @brief Convert a supported CSR display name to its numeric address.  Only CSRs that
  * are modelled in CPU_state are accepted, so the monitor never fabricates state
  * for unimplemented registers.
  */
@@ -119,8 +115,8 @@ static bool csr_name_to_address(const char *name, word_t *addr)
     return false;
 }
 
-/*
- * Read a CSR by architectural value.  FP control CSRs are overlapping views of
+/**
+ * @brief Read a CSR by architectural value.  FP control CSRs are overlapping views of
  * one fcsr slot, so a pointer API cannot represent them without duplicated
  * state.  Ordinary CSRs continue to use their direct backing storage below.
  */
@@ -138,6 +134,8 @@ word_t getCSRValue(const word_t address)
 #endif
     case RISCV_CSR_MISA:
     {
+        // All supported NEMU RISC-V profiles implement A. RV32E changes
+        // the base register set advertised below while retaining word atomics.
         word_t misa = ((word_t)RISCV_MISA_MXL_ENCODING << RISCV_MISA_MXL_SHIFT) |
                       (1u << ('A' - 'A')) | (1u << ('M' - 'A')) | (1u << ('S' - 'A')) | (1u << ('U' - 'A'));
 #ifdef CONFIG_RVE
@@ -160,8 +158,8 @@ word_t getCSRValue(const word_t address)
     return (word_t)(*getCSRAddress(address));
 }
 
-/*
- * Write one implemented CSR after the instruction path has checked privilege,
+/**
+ * @brief Write one implemented CSR after the instruction path has checked privilege,
  * read-only status, and FS permission.  FP alias writes update only their
  * visible field and mark the shared floating-point state Dirty.
  */
@@ -172,11 +170,8 @@ void setCSRValue(const word_t address, word_t value)
     {
         const word_t mode = (value & RISCV64_SATP_MODE_MASK) >> RISCV64_SATP_MODE_SHIFT;
 
-        /*
-         * Sv39 and Bare are the only implemented modes.  An unsupported MODE
-         * must discard the whole CSR write, including its ASID and root PPN;
-         * retaining only the old MODE would silently change an address space.
-         */
+        // Sv39 and Bare are the only implemented modes. An unsupported MODE
+        // leaves the entire CSR unchanged, including its ASID and root PPN.
         if (mode != RISCV_SATP_MODE_BARE && mode != RISCV64_SATP_MODE_SV39)
         {
             return;
@@ -190,7 +185,7 @@ void setCSRValue(const word_t address, word_t value)
     if (address == RISCV_CSR_MEPC)
         value = riscv_mepc_value(value);
 
-    /* The implemented extensions are fixed. Ignore WARL attempts to change them. */
+    // The implemented extensions are fixed. Ignore WARL attempts to change them.
     if (address == RISCV_CSR_MISA)
         return;
 
@@ -218,10 +213,10 @@ void setCSRValue(const word_t address, word_t value)
     *csr = address == RISCV_CSR_MSTATUS ? riscv_mstatus_normalise(value) : value;
 }
 
-/*
- * Return the storage location for an implemented CSR.  Instruction execution
+/**
+ * @brief Return the storage location for an implemented CSR.  Instruction execution
  * should use value-based get/set helpers.  This legacy accessor remains for
- * ordinary storage-backed CSRs only; the Assert catches attempts to represent
+ * ordinary storage-backed CSRs. An assertion catches attempts to represent
  * an aliased FP CSR as a standalone pointer.
  */
 rtlreg_t *getCSRAddress(const word_t address)
@@ -248,7 +243,7 @@ rtlreg_t *getCSRAddress(const word_t address)
     }
 }
 
-/* Check whether the CSR exists in this simplified RISC-V model. */
+/** @brief Check whether the CSR exists in this simplified RISC-V model. */
 bool isCSRImplemented(const word_t address)
 {
     for (size_t i = 0; i < csr_list_len(); i++)
@@ -262,21 +257,18 @@ bool isCSRImplemented(const word_t address)
     return false;
 }
 
+/** @brief Check whether the access class encoded in a CSR address permits writes. */
 bool isCSRWriteable(const word_t csrAddr)
 {
-    /*
-     * This check deliberately examines the access-class field encoded in the
-     * CSR address rather than maintaining a second per-CSR permission table.
-     * Privilege is encoded in the neighbouring address field and is checked by
-     * the instruction path before this helper is called.
-     */
+    // The instruction path has already checked privilege using the
+    // neighbouring address field. Only the access class remains to check.
     const uint32_t access_type = (csrAddr >> RISCV_CSR_ACCESS_SHIFT) & RISCV_CSR_ACCESS_MASK;
     return access_type != RISCV_CSR_ACCESS_READ_ONLY;
 }
 
-/*
- * Print GPRs, pc, and modelled CSRs in hexadecimal plus signed/unsigned decimal.
- * This is diagnostic output only; it must not normalise x0 or mutate CSR state.
+/**
+ * @brief Print GPRs, pc, and modelled CSRs in hexadecimal plus signed/unsigned decimal.
+ * @note Diagnostic reads must leave x0 and CSR state unchanged.
  */
 void isa_reg_display()
 {
@@ -304,8 +296,8 @@ void isa_reg_display()
     printf("\n\n");
 }
 
-/*
- * Resolve a monitor expression token such as "$a0", "pc", or "mstatus" to the
+/**
+ * @brief Resolve a monitor expression token such as "$a0", "pc", or "mstatus" to the
  * current value.  Unknown names report failure through the success flag and keep
  * the sentinel return value for legacy callers.
  */
@@ -350,8 +342,8 @@ word_t isa_reg_str2val(const char *s, bool *success)
     return (word_t)-1;
 }
 
-/*
- * Debugger-side register write.  It accepts the same names as reads, preserves
+/**
+ * @brief Debugger-side register write.  It accepts the same names as reads, preserves
  * x0 as the hard-wired zero register, and applies mstatus normalisation for CSR
  * writes so monitor changes obey the same WARL rule as guest instructions.
  */

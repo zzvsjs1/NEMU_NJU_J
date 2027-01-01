@@ -5,11 +5,19 @@
 
 _Static_assert(sizeof(struct pollfd) == 8, "guest and kernel poll descriptors must agree");
 
+/**
+ * @brief Read the descriptor generation in the owner's table.
+ * @return Zero for an out-of-range number. The poll path handles invalid descriptors.
+ */
 static unsigned generation(const PCB *process, int fd)
 {
     return fd >= 0 && fd < FS_MAX_DESCRIPTORS ? process->files.entries[fd].generation : 0;
 }
 
+/**
+ * @brief Probe a saved interest without consulting the currently running process.
+ * @return POLLNVAL for a replaced descriptor, otherwise the matching readiness and error bits.
+ */
 static int events_for(const PCB *process, const WaitDescriptor *watch, size_t length)
 {
     if (watch->generation != generation(process, watch->fd))
@@ -37,6 +45,7 @@ bool wait_io_ready(const Thread *thread)
 bool wait_io_valid(int fd)
 {
     const WaitDescriptor *watch = &current_thread->wait.descriptors[0];
+    // Only WAIT_IO uses this check. Poll reports replacement per entry in revents.
     return watch->fd == fd && watch->generation == generation(current, fd);
 }
 
@@ -67,8 +76,8 @@ int wait_poll(uintptr_t records, size_t count, int timeout_ms)
     if (!wait->restarting)
     {
         wait->count = count;
-        /* poll probes readiness for a single byte. A negative timeout
-         * means no deadline. Retries keep the original absolute time. */
+        // poll probes readiness for a single byte. A negative timeout
+        // means no deadline. Retries keep the original absolute time.
         wait->length = 1;
         wait->deadline_us = timeout_ms < 0 ? 0 : now + (uint64_t)timeout_ms * 1000;
     }
@@ -80,8 +89,8 @@ int wait_poll(uintptr_t records, size_t count, int timeout_ms)
         void *address = (void *)(records + i * sizeof(fd));
         memcpy(&fd, address, sizeof(fd));
 
-        /* Snapshot interests and generations on entry. A concurrent close
-         * and reuse is reported as POLLNVAL, even after a wake-before-run. */
+        // Snapshot interests and generations on entry. A concurrent close
+        // and reuse is reported as POLLNVAL, even after a wake-before-run.
         WaitDescriptor *watch = &wait->descriptors[i];
         if (!wait->restarting)
         {
@@ -114,8 +123,8 @@ int wait_sleep(const NanosTimespec *duration)
     }
 
     uint64_t now = io_read(AM_TIMER_UPTIME).us;
-    /* Round nanoseconds up to AM microseconds so a sub-microsecond sleep
-     * cannot become a zero-delay request. */
+    // Round nanoseconds up to AM microseconds so a sub-microsecond sleep
+    // cannot become a zero-delay request.
     uint64_t fraction = ((unsigned)duration->nsec + 999u) / 1000u;
     if ((uint64_t)duration->sec > (UINT64_MAX - now - fraction) / 1000000u)
     {

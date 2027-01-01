@@ -53,6 +53,7 @@ static void *lut[128] = {
     [AM_NET_CONFIG] = __am_net_config,
 };
 
+/** @brief Enable native IOE on the boot CPU and defer device setup until first use. */
 bool ioe_init()
 {
     panic_on(cpu_current() != 0, "call ioe_init() in other CPUs");
@@ -66,6 +67,7 @@ static void fail(void *buf)
     panic("access nonexist register");
 }
 
+/** @brief Initialise native devices and route unimplemented register accesses to fail(). */
 void __am_ioe_init()
 {
     for (int i = 0; i < LENGTH(lut); i++)
@@ -81,6 +83,7 @@ void __am_ioe_init()
     ioe_init_done = true;
 }
 
+/** @brief Run lazy device setup before dispatching the first access, including UART status probes. */
 static void do_io(int reg, void *buf)
 {
     if (!ioe_init_done)
